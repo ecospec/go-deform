@@ -56,6 +56,7 @@ type Client struct {
 	dialect        dialect.Dialect
 	schemaOverride string
 	hooks          []Hook
+	withCTEs       []WithSource
 	txResolver     txResolver
 }
 
@@ -119,4 +120,11 @@ func (c *Client) resolveExecutor(ctx context.Context) (Executor, bool) {
 	}
 	_, inTx := c.exec.(TxSession)
 	return c.exec, inTx
+}
+
+// With adds CTE definitions without changing the original client.
+func (c *Client) With(ctes ...WithSource) *Client {
+	clone := *c
+	clone.withCTEs = append(ast.CloneSlice(c.withCTEs), ctes...)
+	return &clone
 }

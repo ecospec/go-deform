@@ -18,6 +18,8 @@ type selectJoin struct {
 // SelectQuery is immutable; each builder call returns an independent query.
 type SelectQuery[R any] struct {
 	client                        *Client
+	ctes                          []WithSource
+	setOps                        []selectSetOp
 	fn                            func(*Row) R
 	columns                       []ast.Node
 	factories                     []func() scanSlot
@@ -34,7 +36,7 @@ type SelectQuery[R any] struct {
 func (c *Client) Select[R any](fn func(*Row) R) *SelectQuery[R] {
 	plan := &Row{mode: modePlan}
 	fn(plan)
-	return &SelectQuery[R]{client: c, fn: fn, columns: plan.exprs, factories: plan.factories}
+	return &SelectQuery[R]{client: c, ctes: ast.CloneSlice(c.withCTEs), fn: fn, columns: plan.exprs, factories: plan.factories}
 }
 
 func (c *Client) SelectCol[V any](expr Expr[V]) *ColQuery[V] {
@@ -137,6 +139,17 @@ func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
 }
 
 func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
+	defer w.PushScope()()
+	if err := appendCTEs(w, q.ctes); err != nil {
+		return err
+	}
+	if err := q.appendSetSQL(w, len(q.setOps)); err != nil {
+		return err
+	}
+	return q.appendSelectTail(w)
+}
+
+func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 	if len(q.columns) == 0 {
 		return fmt.Errorf("deform: SELECT requires a projection")
 	}
@@ -153,7 +166,7 @@ func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 		w.RegisterTable(q.from.TableAST())
 	}
 	for _, join := range q.joins {
-		if join.kind == "FULL JOIN" && w.Dialect().Name() == "mysql" {
+		if (join.kind == "FULL JOIN" && w.Dialect().Name() == "mysql") || ((join.kind == "JOIN LATERAL" || join.kind == "LEFT JOIN LATERAL") && w.Dialect().Name() == "sqlite") {
 			return ErrUnsupportedByDialect
 		}
 		w.RegisterTable(join.source.TableAST())
@@ -213,9 +226,13 @@ func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	if len(q.orders) > 0 {
 		w.WriteString(" ORDER BY ")
-		if err := appendSQLList(w, q.orders); err != nil {
+		if err := q.appendOrders(w); err != nil {
 			return err
 		}
 	}
@@ -394,3 +411,16 @@ func (q *ColQuery[V]) DistinctOn(exprs ...ast.Node) *ColQuery[V] {
 }
 func (q *ColQuery[V]) ForUpdate() *ColQuery[V] { return &ColQuery[V]{q.SelectQuery.ForUpdate()} }
 func (q *ColQuery[V]) ForShare() *ColQuery[V]  { return &ColQuery[V]{q.SelectQuery.ForShare()} }
+
+func (q *SelectQuery[R]) JoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
+	return q.join("JOIN LATERAL", source, on)
+}
+func (q *SelectQuery[R]) LeftJoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
+	return q.join("LEFT JOIN LATERAL", source, on)
+}
+func (q *ColQuery[V]) JoinLateral(source TableSource, on BoolExpr) *ColQuery[V] {
+	return &ColQuery[V]{q.SelectQuery.JoinLateral(source, on)}
+}
+func (q *ColQuery[V]) LeftJoinLateral(source TableSource, on BoolExpr) *ColQuery[V] {
+	return &ColQuery[V]{q.SelectQuery.LeftJoinLateral(source, on)}
+}

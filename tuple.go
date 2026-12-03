@@ -295,3 +295,35 @@ func (q *Tuple5Query[A, B, C, D, E]) ForUpdate() *Tuple5Query[A, B, C, D, E] {
 func (q *Tuple5Query[A, B, C, D, E]) ForShare() *Tuple5Query[A, B, C, D, E] {
 	return &Tuple5Query[A, B, C, D, E]{q.SelectQuery.ForShare()}
 }
+
+func (q *Tuple2Query[A, B]) JoinLateral(s TableSource, on BoolExpr) *Tuple2Query[A, B] {
+	return &Tuple2Query[A, B]{q.SelectQuery.JoinLateral(s, on)}
+}
+
+func (q *Tuple2Query[A, B]) LeftJoinLateral(s TableSource, on BoolExpr) *Tuple2Query[A, B] {
+	return &Tuple2Query[A, B]{q.SelectQuery.LeftJoinLateral(s, on)}
+}
+
+func (q *Tuple3Query[A, B, C]) JoinLateral(s TableSource, on BoolExpr) *Tuple3Query[A, B, C] {
+	return &Tuple3Query[A, B, C]{q.SelectQuery.JoinLateral(s, on)}
+}
+
+func (q *Tuple3Query[A, B, C]) LeftJoinLateral(s TableSource, on BoolExpr) *Tuple3Query[A, B, C] {
+	return &Tuple3Query[A, B, C]{q.SelectQuery.LeftJoinLateral(s, on)}
+}
+
+func (q *Tuple4Query[A, B, C, D]) JoinLateral(s TableSource, on BoolExpr) *Tuple4Query[A, B, C, D] {
+	return &Tuple4Query[A, B, C, D]{q.SelectQuery.JoinLateral(s, on)}
+}
+
+func (q *Tuple4Query[A, B, C, D]) LeftJoinLateral(s TableSource, on BoolExpr) *Tuple4Query[A, B, C, D] {
+	return &Tuple4Query[A, B, C, D]{q.SelectQuery.LeftJoinLateral(s, on)}
+}
+
+func (q *Tuple5Query[A, B, C, D, E]) JoinLateral(s TableSource, on BoolExpr) *Tuple5Query[A, B, C, D, E] {
+	return &Tuple5Query[A, B, C, D, E]{q.SelectQuery.JoinLateral(s, on)}
+}
+
+func (q *Tuple5Query[A, B, C, D, E]) LeftJoinLateral(s TableSource, on BoolExpr) *Tuple5Query[A, B, C, D, E] {
+	return &Tuple5Query[A, B, C, D, E]{q.SelectQuery.LeftJoinLateral(s, on)}
+}

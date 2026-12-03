@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,14 @@ func (w *Writer) WriteTableIdent(ident TableIdent) {
 	w.SchemaOverride = ""
 	w.dialect.WriteTableRef(w, schema, ident.Name, ident.Alias)
 	w.SchemaOverride = prev
+}
+
+// PushScope isolates inner table registrations from leaking outward while
+// inheriting outer scope collisions for correlated subqueries.
+func (w *Writer) PushScope() func() {
+	prev := w.tables
+	w.tables = maps.Clone(prev)
+	return func() { w.tables = prev }
 }
 
 func (w *Writer) RegisterTable(ident TableIdent) {
