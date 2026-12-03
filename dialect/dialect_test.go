@@ -220,13 +220,13 @@ func TestWriter_SchemaOverride(t *testing.T) {
 		{sqlite.New(sqlite.WithSchemaMode(sqlite.SchemaAsAttached)), `"tenant"."users" "explicit"."users" "tenant"."users"."id" "explicit"."users"."id"`},
 	} {
 		sql, args, err := ast.CompileWithSchema(tt.d, "tenant", ast.NodeFunc(func(w *ast.Writer) error {
-			implicit := ast.TableIdent{Name: "users"}
-			explicit := ast.TableIdent{Schema: "explicit", Name: "users"}
+			implicit := ast.TableIdent{Schema: "auth", Name: "users"}
+			explicit := ast.TableIdent{Schema: "explicit", Name: "users", SchemaExplicit: true}
 			w.RegisterTable(implicit)
 			w.RegisterTable(explicit)
-			tt.d.WriteTableRef(w, "", "users", "")
+			w.WriteTableIdent(implicit)
 			w.WriteString(" ")
-			tt.d.WriteTableRef(w, "explicit", "users", "")
+			w.WriteTableIdent(explicit)
 			w.WriteString(" ")
 			w.WriteColumnRef(implicit, "id")
 			w.WriteString(" ")
@@ -311,6 +311,27 @@ func TestCloneSlice_CopyOnWrite(t *testing.T) {
 	}
 	if ast.CloneSlice([]int(nil)) != nil {
 		t.Fatal("nil slice changed")
+	}
+}
+
+func TestDialect_ThreeTierSchemaPrecedence(t *testing.T) {
+	staticTable := ast.TableIdent{Schema: "auth", Name: "users"}
+	explicitTable := ast.TableIdent{Schema: "tenant_2", Name: "users", SchemaExplicit: true}
+	explicitEmpty := ast.TableIdent{Schema: "", Name: "users", SchemaExplicit: true}
+
+	// Client SchemaOverride overrides static Meta schema, but explicit InSchema wins over SchemaOverride.
+	node := ast.NodeFunc(func(w *ast.Writer) error {
+		w.WriteTableIdent(staticTable)
+		w.WriteString(", ")
+		w.WriteTableIdent(explicitTable)
+		w.WriteString(", ")
+		w.WriteTableIdent(explicitEmpty)
+		return nil
+	})
+	got, _, err := ast.CompileWithSchema(postgres.New(), "tenant_1", node)
+	want := `"tenant_1"."users", "tenant_2"."users", "users"`
+	if err != nil || got != want {
+		t.Fatalf("got %q err=%v, want %q", got, err, want)
 	}
 }
 

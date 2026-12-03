@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -26,6 +27,7 @@ type tableSchemas struct {
 
 func (w *Writer) Dialect() DialectSpec { return w.dialect }
 func (w *Writer) WriteString(s string) { w.buf = append(w.buf, s...) }
+func (w *Writer) WriteInt(n int)       { w.buf = strconv.AppendInt(w.buf, int64(n), 10) }
 func (w *Writer) WriteByte(b byte) error {
 	w.buf = append(w.buf, b)
 	return nil
@@ -43,11 +45,32 @@ func (w *Writer) ResolveSchema(schema string) string {
 	return w.SchemaOverride
 }
 
+// ResolveTableSchema applies the spec's 3-tier schema precedence:
+// InSchema (SchemaExplicit) > client.WithSchema (SchemaOverride) > Meta schema.
+func (w *Writer) ResolveTableSchema(ident TableIdent) string {
+	if ident.SchemaExplicit {
+		return ident.Schema
+	}
+	if w.SchemaOverride != "" {
+		return w.SchemaOverride
+	}
+	return ident.Schema
+}
+
+// WriteTableIdent emits a table reference using 3-tier schema precedence.
+func (w *Writer) WriteTableIdent(ident TableIdent) {
+	schema := w.ResolveTableSchema(ident)
+	prev := w.SchemaOverride
+	w.SchemaOverride = ""
+	w.dialect.WriteTableRef(w, schema, ident.Name, ident.Alias)
+	w.SchemaOverride = prev
+}
+
 func (w *Writer) RegisterTable(ident TableIdent) {
 	if ident.Alias != "" {
 		return
 	}
-	schema, table := w.dialect.TableQualifier(w.ResolveSchema(ident.Schema), ident.Name)
+	schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
 	// Case folding conservatively also disambiguates case-insensitive dialects.
 	table = strings.ToLower(table)
 	if w.tables == nil {
@@ -66,7 +89,7 @@ func (w *Writer) WriteColumnRef(ident TableIdent, col string) {
 	if ident.Alias != "" {
 		w.dialect.WriteIdent(w, ident.Alias)
 	} else {
-		schema, table := w.dialect.TableQualifier(w.ResolveSchema(ident.Schema), ident.Name)
+		schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
 		if schema != "" && w.tables[strings.ToLower(table)].collision {
 			w.dialect.WriteIdent(w, schema)
 			w.WriteByte('.')

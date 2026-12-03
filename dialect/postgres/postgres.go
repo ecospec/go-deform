@@ -3,7 +3,6 @@ package postgres
 
 import (
 	"encoding/json/v2"
-	"strconv"
 	"strings"
 
 	"github.com/go-deform/deform/dialect"
@@ -29,7 +28,7 @@ func (postgres) WriteIdent(w *ast.Writer, ident string) {
 
 func (postgres) WritePlaceholder(w *ast.Writer, index int) {
 	w.WriteByte('$')
-	w.WriteString(strconv.Itoa(index))
+	w.WriteInt(index)
 }
 
 func (d postgres) WriteTableRef(w *ast.Writer, schema, table, alias string) {

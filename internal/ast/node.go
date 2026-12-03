@@ -19,8 +19,12 @@ type NodeFunc func(w *Writer) error
 func (f NodeFunc) AppendSQL(w *Writer) error { return f(w) }
 
 // TableIdent is comparable so table metadata can use unique.Handle[TableIdent].
+// SchemaExplicit is true when set via per-table override (e.g. deform.InSchema),
+// which takes precedence over Writer.SchemaOverride; otherwise SchemaOverride
+// overrides the table's static Meta schema.
 type TableIdent struct {
 	Schema, Name, Alias string
+	SchemaExplicit      bool
 }
 
 type JSONValueKind uint8
