@@ -65,11 +65,17 @@ func NewClient(db any, d dialect.Dialect, opts ...ClientOption) *Client {
 	c := NewBuilder(d, opts...)
 	switch db := db.(type) {
 	case *sql.DB:
-		c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
+		if db != nil {
+			c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
+		}
 	case *sql.Conn:
-		c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
+		if db != nil {
+			c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
+		}
 	case *sql.Tx:
-		c.exec = &stdlibTx{stdlibExecutor: stdlibExecutor{db}, tx: db}
+		if db != nil {
+			c.exec = &stdlibTx{stdlibExecutor: stdlibExecutor{db}, tx: db}
+		}
 	case Executor:
 		c.exec = db
 	case nil:

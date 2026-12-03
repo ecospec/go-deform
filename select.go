@@ -130,6 +130,9 @@ func (q *SelectQuery[R]) ForShare() *SelectQuery[R] {
 }
 
 func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
+	if q.client == nil || q.client.dialect == nil {
+		return "", nil, fmt.Errorf("deform: query has no dialect configured")
+	}
 	return ast.CompileWithSchema(q.client.dialect, q.client.schemaOverride, q)
 }
 
@@ -284,6 +287,9 @@ func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
 }
 
 func (q *SelectQuery[R]) read(ctx context.Context, yield func(R) bool, requireRow bool) (err error) {
+	if q.client == nil {
+		return ErrNoExecutor
+	}
 	exec, inTx := q.client.resolveExecutor(ctx)
 	if exec == nil {
 		return ErrNoExecutor
