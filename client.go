@@ -1,0 +1,116 @@
+package deform
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"sync/atomic"
+
+	"github.com/go-deform/deform/dialect"
+	"github.com/go-deform/deform/internal/ast"
+)
+
+type Rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+	Close() error
+}
+
+type Result interface {
+	LastInsertId() (int64, error)
+	RowsAffected() (int64, error)
+}
+
+type Executor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (Rows, error)
+}
+
+type TxOptions struct {
+	Isolation sql.IsolationLevel
+	ReadOnly  bool
+}
+
+type TxSession interface {
+	Executor
+	Commit(ctx context.Context) error
+	Rollback(ctx context.Context) error
+}
+
+type TxBeginner interface {
+	Executor
+	BeginTx(ctx context.Context, opts *TxOptions) (TxSession, error)
+}
+
+var clientIDs atomic.Uint64
+
+// txResolver supplies an active context transaction for a root client ID.
+type txResolver func(context.Context, uint64) (Executor, bool)
+
+type Client struct {
+	rootID         uint64
+	exec           Executor
+	explicitExec   bool
+	dialect        dialect.Dialect
+	schemaOverride string
+	hooks          []Hook
+	txResolver     txResolver
+}
+
+type ClientOption func(*Client)
+
+func NewClient(db any, d dialect.Dialect, opts ...ClientOption) *Client {
+	c := NewBuilder(d, opts...)
+	switch db := db.(type) {
+	case *sql.DB:
+		c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
+	case *sql.Conn:
+		c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
+	case *sql.Tx:
+		c.exec = &stdlibTx{stdlibExecutor: stdlibExecutor{db}, tx: db}
+	case Executor:
+		c.exec = db
+	case nil:
+	default:
+		panic(fmt.Sprintf("deform: unsupported executor %T", db))
+	}
+	_, c.explicitExec = c.exec.(TxSession)
+	return c
+}
+
+func NewBuilder(d dialect.Dialect, opts ...ClientOption) *Client {
+	c := &Client{rootID: clientIDs.Add(1), dialect: d}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
+}
+
+func (c *Client) WithSchema(ns string) *Client {
+	clone := *c
+	clone.schemaOverride = ns
+	return &clone
+}
+
+func (c *Client) WithExecutor(exec Executor) *Client {
+	clone := *c
+	clone.exec, clone.explicitExec = exec, true
+	return &clone
+}
+
+func WithHooks(hooks ...Hook) ClientOption {
+	hooks = slices.Clone(hooks)
+	return func(c *Client) { c.hooks = append(ast.CloneSlice(c.hooks), hooks...) }
+}
+
+func (c *Client) resolveExecutor(ctx context.Context) (Executor, bool) {
+	if !c.explicitExec && c.txResolver != nil {
+		if exec, ok := c.txResolver(ctx, c.rootID); ok {
+			return exec, true
+		}
+	}
+	_, inTx := c.exec.(TxSession)
+	return c.exec, inTx
+}
