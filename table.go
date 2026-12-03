@@ -1,0 +1,149 @@
+package deform
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"unique"
+
+	"github.com/go-deform/deform/internal/ast"
+)
+
+// TableSource is a table reference with an interned ownership identity.
+type TableSource interface {
+	TableAST() ast.TableIdent
+	TableHandle() unique.Handle[ast.TableIdent]
+	AppendTableSQL(*ast.Writer) error
+}
+
+// Meta is embedded in a table definition with table and optional schema tags.
+type Meta struct {
+	ident  ast.TableIdent
+	handle unique.Handle[ast.TableIdent]
+}
+
+func (m Meta) TableAST() ast.TableIdent                   { return m.ident }
+func (m Meta) TableHandle() unique.Handle[ast.TableIdent] { return m.handle }
+func (m Meta) AppendTableSQL(w *ast.Writer) error         { w.WriteTableIdent(m.ident); return nil }
+
+type columnSetter interface {
+	setColumn(columnMeta)
+	columnInfo() columnMeta
+}
+
+type tableField struct {
+	index int
+	info  columnMeta
+}
+type tableLayout struct {
+	metaIndex int
+	ident     ast.TableIdent
+	columns   []tableField
+}
+
+var tableLayouts sync.Map // reflect.Type -> func() tableLayout, evaluated once.
+
+func layoutFor[S any]() tableLayout {
+	typ := reflect.TypeFor[S]()
+	if cached, ok := tableLayouts.Load(typ); ok {
+		return cached.(func() tableLayout)()
+	}
+	cached, _ := tableLayouts.LoadOrStore(typ, sync.OnceValue(func() tableLayout { return inspectTable(typ) }))
+	return cached.(func() tableLayout)()
+}
+
+func inspectTable(typ reflect.Type) tableLayout {
+	if typ.Kind() != reflect.Struct {
+		panic("deform: NewTable requires a struct value")
+	}
+	layout := tableLayout{metaIndex: -1}
+	for field := range typ.Fields() {
+		if field.Type == reflect.TypeFor[Meta]() {
+			if !field.Anonymous || layout.metaIndex >= 0 {
+				panic("deform: table requires one embedded Meta")
+			}
+			layout.metaIndex = field.Index[0]
+			layout.ident = ast.TableIdent{Schema: field.Tag.Get("schema"), Name: field.Tag.Get("table")}
+			if strings.TrimSpace(layout.ident.Name) == "" {
+				panic("deform: Meta requires a nonempty table tag")
+			}
+			continue
+		}
+		if field.PkgPath != "" || !reflect.PointerTo(field.Type).Implements(reflect.TypeFor[columnSetter]()) {
+			panic(fmt.Sprintf("deform: field %s must be an exported column", field.Name))
+		}
+		tag, ok := field.Tag.Lookup("db")
+		if !ok {
+			panic(fmt.Sprintf("deform: column %s requires a db tag", field.Name))
+		}
+		name, flags, _ := strings.Cut(tag, ",")
+		if strings.TrimSpace(name) == "" {
+			panic(fmt.Sprintf("deform: column %s requires a name", field.Name))
+		}
+		info := columnMeta{name: name}
+		if strings.Contains(tag, ",") {
+			for flag := range strings.SplitSeq(flags, ",") {
+				switch flag {
+				case "pk":
+					info.pk = true
+				case "auto":
+					info.auto = true
+				case "default":
+					info.hasDefault = true
+				default:
+					panic(fmt.Sprintf("deform: invalid db flag %q on %s", flag, field.Name))
+				}
+			}
+		}
+		layout.columns = append(layout.columns, tableField{index: field.Index[0], info: info})
+	}
+	if layout.metaIndex < 0 {
+		panic("deform: table requires an embedded Meta")
+	}
+	return layout
+}
+
+// NewTable initializes a table value. Tag inspection is cached per schema type.
+func NewTable[S any](schema S) S {
+	layout := layoutFor[S]()
+	value := reflect.ValueOf(&schema).Elem()
+	meta := Meta{ident: layout.ident, handle: unique.Make(layout.ident)}
+	value.Field(layout.metaIndex).Set(reflect.ValueOf(meta))
+	for _, field := range layout.columns {
+		info := field.info
+		info.ident, info.handle = meta.ident, meta.handle
+		value.Field(field.index).Addr().Interface().(columnSetter).setColumn(info)
+	}
+	return schema
+}
+
+// Alias clones a table and rebinds its columns to alias.
+func Alias[S any](schema S, alias string) S {
+	return rebindTable(schema, func(ident *ast.TableIdent) { ident.Alias = alias })
+}
+
+// InSchema clones a table with an explicit schema, including an empty schema.
+func InSchema[S any](schema S, ns string) S {
+	return rebindTable(schema, func(ident *ast.TableIdent) { ident.Schema = ns; ident.SchemaExplicit = true })
+}
+
+// Reflection is confined to table setup and cloning; SQL nodes contain values only.
+func rebindTable[S any](schema S, update func(*ast.TableIdent)) S {
+	layout := layoutFor[S]()
+	value := reflect.ValueOf(&schema).Elem()
+	meta := value.Field(layout.metaIndex).Interface().(Meta)
+	if meta.handle == (unique.Handle[ast.TableIdent]{}) {
+		panic("deform: initialize tables with NewTable before cloning")
+	}
+	update(&meta.ident)
+	meta.handle = unique.Make(meta.ident)
+	value.Field(layout.metaIndex).Set(reflect.ValueOf(meta))
+	for _, field := range layout.columns {
+		col := value.Field(field.index).Addr().Interface().(columnSetter)
+		info := col.columnInfo()
+		info.ident, info.handle = meta.ident, meta.handle
+		col.setColumn(info)
+	}
+	return schema
+}
