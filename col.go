@@ -71,6 +71,9 @@ type NullCol[V any] struct{ column[V] }
 // JSONCol is a column containing a typed JSON value.
 type JSONCol[T any] struct{ column[JSON[T]] }
 
+func (NullCol[V]) nullableCol() {}
+func (JSONCol[T]) nullableCol() {}
+
 func (e ScalarExpr[V]) Eq(v V) BoolExpr             { return e.EqCol(Val(v)) }
 func (e ScalarExpr[V]) Neq(v V) BoolExpr            { return e.NeqCol(Val(v)) }
 func (e ScalarExpr[V]) EqCol(rhs Expr[V]) BoolExpr  { return compare(e, " = ", rhs) }
