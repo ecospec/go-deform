@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/go-deform/deform/internal/ast"
 )
 
 var (
@@ -13,7 +15,7 @@ var (
 	ErrEmptyUpdateSet       = errors.New("deform: empty update set")
 	ErrUnsafeMissingWhere   = errors.New("deform: update or delete requires a WHERE clause")
 	ErrForeignColumn        = errors.New("deform: column does not belong to target table")
-	ErrUnsupportedByDialect = errors.New("deform: operation unsupported by dialect")
+	ErrUnsupportedByDialect = ast.ErrUnsupportedByDialect
 	ErrInconsistentRowRead  = errors.New("deform: row reads do not match the projection plan")
 	ErrRawArgMismatch       = errors.New("deform: raw SQL placeholder and argument counts do not match")
 )
