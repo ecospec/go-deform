@@ -627,3 +627,11 @@ func TestWrite_SQLiteInsertSelectConflictDisambiguation(t *testing.T) {
 	q := c.InsertFrom(u).Cols(u.Name).Query(SubSelect(u.Name).From(u)).OnConflict(u.Name).DoUpdate().SetExcluded(u.Name)
 	checkWrite(t, q, `INSERT INTO "users" ("name") SELECT * FROM (SELECT "users"."name" FROM "users") AS "_deform_insert" WHERE 1 = 1 ON CONFLICT ("name") DO UPDATE SET "name" = EXCLUDED."name"`)
 }
+
+func TestWrite_CrossSchemaUpdateReturningDisambiguation(t *testing.T) {
+	authUsers := usersForExpr()
+	auditUsers := InSchema(authUsers, "audit")
+	c := NewBuilder(postgres.New())
+	q := c.Update(authUsers).From(auditUsers).Set(authUsers.Name, "synced").Where(authUsers.ID.EqCol(auditUsers.ID)).ReturningCol(authUsers.ID)
+	checkWrite(t, q, `UPDATE "auth"."users" SET "name" = $1 FROM "audit"."users" WHERE "auth"."users"."id" = "audit"."users"."id" RETURNING "auth"."users"."id"`, "synced")
+}

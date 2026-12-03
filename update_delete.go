@@ -133,6 +133,9 @@ func (q *UpdateQuery) writeChunks() ([]ast.Node, error) {
 	}
 	return []ast.Node{q}, nil
 }
+func (q *UpdateQuery) registerTables(w *ast.Writer) {
+	registerWriteTables(w, q.table, q.from, q.joins)
+}
 func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
@@ -144,10 +147,10 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 		return ErrUnsafeMissingWhere
 	}
 	defer w.PushScope()()
-	registerWriteTables(w, q.table, q.from, q.joins)
 	if err := appendCTEs(w, q.ctes); err != nil {
 		return err
 	}
+	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
 	multi := q.from != nil || len(q.joins) > 0
 	w.WriteString("UPDATE ")
@@ -256,6 +259,9 @@ func (q *DeleteQuery) writeChunks() ([]ast.Node, error) {
 	}
 	return []ast.Node{q}, nil
 }
+func (q *DeleteQuery) registerTables(w *ast.Writer) {
+	registerWriteTables(w, q.table, q.using, q.joins)
+}
 func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
@@ -268,10 +274,10 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 		return ErrUnsupportedByDialect
 	}
 	defer w.PushScope()()
-	registerWriteTables(w, q.table, q.using, q.joins)
 	if err := appendCTEs(w, q.ctes); err != nil {
 		return err
 	}
+	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
 	w.WriteString("DELETE ")
 	if mysql && multi {

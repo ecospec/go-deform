@@ -245,6 +245,8 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 	if err := query.AppendSQL(w); err != nil {
 		return err
 	}
+	defer w.PushScope()()
+	q.query.registerTables(w)
 	w.WriteString(" RETURNING ")
 	return appendSQLList(w, q.columns)
 }

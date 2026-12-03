@@ -49,6 +49,7 @@ type writeQuery interface {
 	ast.Node
 	writeInfo() writeBase
 	writeChunks() ([]ast.Node, error)
+	registerTables(*ast.Writer)
 }
 
 func compileWrite(b writeBase, node ast.Node) (string, []any, error) {
@@ -131,6 +132,11 @@ func (q *insertState) writeChunks() ([]ast.Node, error) {
 	}
 	return []ast.Node{q}, nil
 }
+func (q *insertState) registerTables(w *ast.Writer) {
+	if q.table != nil {
+		w.RegisterTable(q.table.TableAST())
+	}
+}
 func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
@@ -139,10 +145,10 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		return ErrEmptyValues
 	}
 	defer w.PushScope()()
-	w.RegisterTable(q.table.TableAST())
 	if err := appendCTEs(w, q.ctes); err != nil {
 		return err
 	}
+	q.registerTables(w)
 	w.WriteString("INSERT INTO ")
 	if err := q.table.AppendTableSQL(w); err != nil {
 		return err
