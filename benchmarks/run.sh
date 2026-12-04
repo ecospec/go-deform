@@ -3,6 +3,7 @@
 #
 #   ./benchmarks/run.sh            # COUNT=10 by default
 #   COUNT=20 ./benchmarks/run.sh   # tighter confidence intervals
+#   SKIP_COMPETITORS=1 ./benchmarks/run.sh  # only go-deform before vs. after
 #
 # Requires Go 1.27+. benchstat is installed on first run. No database needed:
 # library comparisons run through database/sql against the in-memory fakedb.
@@ -21,11 +22,13 @@ BENCHSTAT="$(command -v benchstat || echo "$(go env GOPATH)/bin/benchstat")"
   echo "go:     $(go version)"
   echo "cpu:    $(sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
   echo "commit: $(git -C "$ROOT" rev-parse --short HEAD)"
-} | tee "$OUT/env.txt"
+} | tee "$OUT/env${SKIP_COMPETITORS:+-self}.txt"
 
-echo "== 1/2 go-deform vs. competitors (benchmarks module) =="
-(cd "$ROOT/benchmarks" && go test -run '^$' -bench . -benchmem -count "$COUNT" -timeout 2h) | tee "$OUT/competitors.txt"
-"$BENCHSTAT" -col /lib -row .name,/shape,/rows "$OUT/competitors.txt" | tee "$OUT/competitors.benchstat.txt"
+if [[ -z "${SKIP_COMPETITORS:-}" ]]; then
+  echo "== 1/2 go-deform vs. competitors (benchmarks module) =="
+  (cd "$ROOT/benchmarks" && go test -run '^$' -bench . -benchmem -count "$COUNT" -timeout 2h) | tee "$OUT/competitors.txt"
+  (cd "$OUT" && "$BENCHSTAT" -col /lib -row .name,/shape,/rows competitors.txt) | tee "$OUT/competitors.benchstat.txt"
+fi
 
 echo "== 2/2 go-deform before ($BASE_REF) vs. after (working tree) =="
 # The public API is unchanged, so the current benchmark file compiles against
@@ -34,6 +37,13 @@ BASE_DIR="$(mktemp -d)/deform-base"
 git -C "$ROOT" worktree add --detach "$BASE_DIR" "$BASE_REF" >/dev/null
 trap 'git -C "$ROOT" worktree remove --force "$BASE_DIR"' EXIT
 cp "$ROOT/bench_test.go" "$BASE_DIR/bench_test.go"
-(cd "$BASE_DIR" && go test -run '^$' -bench . -benchmem -count "$COUNT") | tee "$OUT/self-before.txt"
-(cd "$ROOT" && go test -run '^$' -bench . -benchmem -count "$COUNT") | tee "$OUT/self-after.txt"
-"$BENCHSTAT" "$OUT/self-before.txt" "$OUT/self-after.txt" | tee "$OUT/self.benchstat.txt"
+(cd "$BASE_DIR" && go test -c -o "$OUT/.before.test" .)
+(cd "$ROOT" && go test -c -o "$OUT/.after.test" .)
+# Interleave before/after runs so thermal or background drift hits both sides equally.
+: > "$OUT/self-before.txt"; : > "$OUT/self-after.txt"
+for _ in $(seq "$COUNT"); do
+  "$OUT/.before.test" -test.run '^$' -test.bench . -test.benchmem >> "$OUT/self-before.txt"
+  "$OUT/.after.test" -test.run '^$' -test.bench . -test.benchmem >> "$OUT/self-after.txt"
+done
+rm -f "$OUT/.before.test" "$OUT/.after.test"
+(cd "$OUT" && "$BENCHSTAT" before=self-before.txt after=self-after.txt) | tee "$OUT/self.benchstat.txt"
