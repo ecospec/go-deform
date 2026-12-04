@@ -169,17 +169,12 @@ func (e ScalarExpr[V]) between(lo, hi V, op string) BoolExpr {
 		return nil
 	})
 }
-func (e ScalarExpr[V]) IsNull() BoolExpr {
+func (e ScalarExpr[V]) IsNull() BoolExpr    { return e.postfix(" IS NULL") }
+func (e ScalarExpr[V]) IsNotNull() BoolExpr { return e.postfix(" IS NOT NULL") }
+func (e ScalarExpr[V]) postfix(op string) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
 		w.Check(appendOperand(w, e.node))
-		w.WriteString(" IS NULL")
-		return nil
-	})
-}
-func (e ScalarExpr[V]) IsNotNull() BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e.node))
-		w.WriteString(" IS NOT NULL")
+		w.WriteString(op)
 		return nil
 	})
 }

@@ -297,13 +297,14 @@ func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield
 	return scanRows(ctx, b.client, exec, info, q.factories, q.fn, yield, requireRow)
 }
 
-func (q *InsertQuery) withConflict(clause conflictClause) *InsertQuery {
-	clone := *q
-	clone.conflict = &clause
-	if clone.err == nil {
-		clone.err = clause.err
+func (s *insertState) setConflict(c conflictClause) {
+	s.conflict = &c
+	if s.err == nil {
+		s.err = c.err
 	}
-	return &clone
+}
+func (q *InsertQuery) withConflict(c conflictClause) *InsertQuery {
+	return with(q, func(n *InsertQuery) { n.setConflict(c) })
 }
 func (q *InsertQuery) OnConflict(cols ...ColumnRef) *ConflictBuilder[*InsertQuery] {
 	return newConflict(q, cols, "", false)
@@ -312,13 +313,8 @@ func (q *InsertQuery) OnConflictConstraint(name string) *ConflictBuilder[*Insert
 	return newConflict(q, nil, name, true)
 }
 
-func (q *BatchInsertQuery) withConflict(clause conflictClause) *BatchInsertQuery {
-	clone := *q
-	clone.conflict = &clause
-	if clone.err == nil {
-		clone.err = clause.err
-	}
-	return &clone
+func (q *BatchInsertQuery) withConflict(c conflictClause) *BatchInsertQuery {
+	return with(q, func(n *BatchInsertQuery) { n.setConflict(c) })
 }
 func (q *BatchInsertQuery) OnConflict(cols ...ColumnRef) *ConflictBuilder[*BatchInsertQuery] {
 	return newConflict(q, cols, "", false)
@@ -327,13 +323,8 @@ func (q *BatchInsertQuery) OnConflictConstraint(name string) *ConflictBuilder[*B
 	return newConflict(q, nil, name, true)
 }
 
-func (q *InsertFromQuery) withConflict(clause conflictClause) *InsertFromQuery {
-	clone := *q
-	clone.conflict = &clause
-	if clone.err == nil {
-		clone.err = clause.err
-	}
-	return &clone
+func (q *InsertFromQuery) withConflict(c conflictClause) *InsertFromQuery {
+	return with(q, func(n *InsertFromQuery) { n.setConflict(c) })
 }
 func (q *InsertFromQuery) OnConflict(cols ...ColumnRef) *ConflictBuilder[*InsertFromQuery] {
 	return newConflict(q, cols, "", false)
