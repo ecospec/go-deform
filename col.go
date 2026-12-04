@@ -38,7 +38,10 @@ type columnMeta struct {
 	override             ast.Node
 }
 
-func (m columnMeta) AppendSQL(w *ast.Writer) error {
+func (m *columnMeta) AppendSQL(w *ast.Writer) error {
+	if m == nil {
+		return nil
+	}
 	if m.override != nil {
 		return m.override.AppendSQL(w)
 	}
@@ -46,23 +49,84 @@ func (m columnMeta) AppendSQL(w *ast.Writer) error {
 	return nil
 }
 
-func (m columnMeta) appendOperandSQL(w *ast.Writer) error {
+func (m *columnMeta) appendOperandSQL(w *ast.Writer) error {
+	if m == nil {
+		return nil
+	}
 	if m.override != nil {
 		return appendOperand(w, m.override)
 	}
 	return m.AppendSQL(w)
 }
 
+// column holds a single pointer so Col, NullCol, and JSONCol satisfy Expr[V]
+// and ast.Node as direct-interface values with zero heap allocation per call.
 type column[V any] struct {
-	ScalarExpr[V]
-	meta columnMeta
+	meta *columnMeta
 }
 
-func (c *column[V]) setColumn(info columnMeta) {
-	c.meta = info
-	c.ScalarExpr = ScalarExpr[V]{node: info}
+func (column[V]) exprType(V) {}
+func (c column[V]) expr() ScalarExpr[V] {
+	return ScalarExpr[V]{node: c.meta}
 }
-func (c column[V]) columnInfo() columnMeta { return c.meta }
+func (c column[V]) AppendSQL(w *ast.Writer) error        { return c.meta.AppendSQL(w) }
+func (c column[V]) appendOperandSQL(w *ast.Writer) error { return c.meta.appendOperandSQL(w) }
+func (c column[V]) orderColumn() (string, bool) {
+	if c.meta == nil {
+		return "", false
+	}
+	return c.meta.name, c.meta.override == nil && c.meta.name != ""
+}
+func (c *column[V]) setColumn(info columnMeta) {
+	m := info
+	c.meta = &m
+}
+func (c column[V]) columnInfo() columnMeta {
+	if c.meta == nil {
+		return columnMeta{}
+	}
+	return *c.meta
+}
+
+func (c column[V]) Eq(v V) BoolExpr                    { return c.expr().Eq(v) }
+func (c column[V]) Neq(v V) BoolExpr                   { return c.expr().Neq(v) }
+func (c column[V]) EqCol(rhs Expr[V]) BoolExpr         { return c.expr().EqCol(rhs) }
+func (c column[V]) NeqCol(rhs Expr[V]) BoolExpr        { return c.expr().NeqCol(rhs) }
+func (c column[V]) EqOpt(v *V) BoolExpr                { return c.expr().EqOpt(v) }
+func (c column[V]) Gt(v V) BoolExpr                    { return c.expr().Gt(v) }
+func (c column[V]) Gte(v V) BoolExpr                   { return c.expr().Gte(v) }
+func (c column[V]) Lt(v V) BoolExpr                    { return c.expr().Lt(v) }
+func (c column[V]) Lte(v V) BoolExpr                   { return c.expr().Lte(v) }
+func (c column[V]) GtExpr(rhs Expr[V]) BoolExpr        { return c.expr().GtExpr(rhs) }
+func (c column[V]) GteExpr(rhs Expr[V]) BoolExpr       { return c.expr().GteExpr(rhs) }
+func (c column[V]) LtExpr(rhs Expr[V]) BoolExpr        { return c.expr().LtExpr(rhs) }
+func (c column[V]) LteExpr(rhs Expr[V]) BoolExpr       { return c.expr().LteExpr(rhs) }
+func (c column[V]) Between(lo, hi V) BoolExpr          { return c.expr().Between(lo, hi) }
+func (c column[V]) NotBetween(lo, hi V) BoolExpr       { return c.expr().NotBetween(lo, hi) }
+func (c column[V]) IsNull() BoolExpr                   { return c.expr().IsNull() }
+func (c column[V]) IsNotNull() BoolExpr                { return c.expr().IsNotNull() }
+func (c column[V]) IsDistinctFrom(v V) BoolExpr        { return c.expr().IsDistinctFrom(v) }
+func (c column[V]) IsNotDistinctFrom(v V) BoolExpr     { return c.expr().IsNotDistinctFrom(v) }
+func (c column[V]) In(values ...V) BoolExpr            { return c.expr().In(values...) }
+func (c column[V]) NotIn(values ...V) BoolExpr         { return c.expr().NotIn(values...) }
+func (c column[V]) InSub(q ColSubquery[V]) BoolExpr    { return c.expr().InSub(q) }
+func (c column[V]) NotInSub(q ColSubquery[V]) BoolExpr { return c.expr().NotInSub(q) }
+func (c column[V]) Like(pattern string) BoolExpr       { return c.expr().Like(pattern) }
+func (c column[V]) NotLike(pattern string) BoolExpr    { return c.expr().NotLike(pattern) }
+func (c column[V]) ILike(pattern string) BoolExpr      { return c.expr().ILike(pattern) }
+func (c column[V]) Add(v V) ScalarExpr[V]              { return c.expr().Add(v) }
+func (c column[V]) Sub(v V) ScalarExpr[V]              { return c.expr().Sub(v) }
+func (c column[V]) Mul(v V) ScalarExpr[V]              { return c.expr().Mul(v) }
+func (c column[V]) Div(v V) ScalarExpr[V]              { return c.expr().Div(v) }
+func (c column[V]) AddExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().AddExpr(v) }
+func (c column[V]) SubExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().SubExpr(v) }
+func (c column[V]) MulExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().MulExpr(v) }
+func (c column[V]) DivExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().DivExpr(v) }
+func (c column[V]) As(alias string) ScalarExpr[V]      { return c.expr().As(alias) }
+func (c column[V]) Asc() OrderExpr                     { return c.expr().Asc() }
+func (c column[V]) Desc() OrderExpr                    { return c.expr().Desc() }
+func (c column[V]) AscNullsFirst() OrderExpr           { return c.expr().AscNullsFirst() }
+func (c column[V]) DescNullsLast() OrderExpr           { return c.expr().DescNullsLast() }
 
 // Col is a non-nullable column; NullCol preserves the same expression value type.
 type Col[V any] struct{ column[V] }

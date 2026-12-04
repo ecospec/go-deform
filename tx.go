@@ -178,11 +178,44 @@ func (c *Client) BeginTx(ctx context.Context, opts ...TxOption) (TxSession, cont
 		return nil, ctx, errors.New("deform: executor does not implement TxBeginner")
 	}
 	cfg := configureTx(opts)
-	session, err := beginner.BeginTx(ctx, &cfg.TxOptions)
+	txCtx, afterBegin := runHooks(ctx, c.hooks, &HookInfo{
+		Operation: OpTxBegin, Dialect: c.dialectName(), Schema: c.schemaOverride, InTx: true,
+	})
+	session, err := beginner.BeginTx(txCtx, &cfg.TxOptions)
+	afterBegin(HookResult{Err: err})
 	if err != nil {
 		return nil, ctx, err
 	}
-	return session, withCtxTx(ctx, c.rootID, &txState{session: session}), nil
+	wrapped := &hookedTxSession{session: session, client: c}
+	return wrapped, withCtxTx(txCtx, c.rootID, &txState{session: wrapped}), nil
+}
+
+type hookedTxSession struct {
+	session TxSession
+	client  *Client
+}
+
+func (s *hookedTxSession) ExecContext(ctx context.Context, query string, args ...any) (Result, error) {
+	return s.session.ExecContext(ctx, query, args...)
+}
+func (s *hookedTxSession) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
+	return s.session.QueryContext(ctx, query, args...)
+}
+func (s *hookedTxSession) Commit(ctx context.Context) error {
+	hCtx, after := runHooks(ctx, s.client.hooks, &HookInfo{
+		Operation: OpTxCommit, Dialect: s.client.dialectName(), Schema: s.client.schemaOverride, InTx: true,
+	})
+	err := s.session.Commit(hCtx)
+	after(HookResult{Err: err})
+	return err
+}
+func (s *hookedTxSession) Rollback(ctx context.Context) error {
+	hCtx, after := runHooks(ctx, s.client.hooks, &HookInfo{
+		Operation: OpTxRollback, Dialect: s.client.dialectName(), Schema: s.client.schemaOverride, InTx: true,
+	})
+	err := s.session.Rollback(hCtx)
+	after(HookResult{Err: err})
+	return err
 }
 
 // InTx reports whether queries on this client use a transaction in ctx.

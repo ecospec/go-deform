@@ -3,6 +3,7 @@ package deform
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/go-deform/deform/internal/ast"
 )
@@ -263,6 +264,14 @@ func (r rawNode) AppendSQL(w *ast.Writer) error {
 			continue
 		}
 		switch arg := r.args[argIndex].(type) {
+		case *SubQuery:
+			if arg.cte || strings.TrimSpace(arg.ident.Name) != "" {
+				if err := arg.AppendTableSQL(w); err != nil {
+					return err
+				}
+			} else if err := arg.AppendSQL(w); err != nil {
+				return err
+			}
 		case ast.Node:
 			if err := arg.AppendSQL(w); err != nil {
 				return err

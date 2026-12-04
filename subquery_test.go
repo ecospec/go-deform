@@ -188,7 +188,7 @@ func TestSelect_CountSQLAndCopyOnWrite(t *testing.T) {
 		{"distinct", base.Distinct(), `SELECT COUNT(*) FROM (SELECT DISTINCT "ids"."id" FROM "ids" WHERE "ids"."id" > $2) AS "_deform_cnt"`, []any{"cte", int64(1)}},
 		{"distinct on", base.DistinctOn(id), `SELECT COUNT(*) FROM (SELECT DISTINCT ON ("ids"."id") "ids"."id" FROM "ids" WHERE "ids"."id" > $2) AS "_deform_cnt"`, []any{"cte", int64(1)}},
 		{"group", base.GroupBy(id).Having(CountAll().Gt(2)), `SELECT COUNT(*) FROM (SELECT "ids"."id" FROM "ids" WHERE "ids"."id" > $2 GROUP BY "ids"."id" HAVING COUNT(*) > $3) AS "_deform_cnt"`, []any{"cte", int64(1), int64(2)}},
-		{"union", base.Union(SelectCol(Val(int64(9)))), `SELECT COUNT(*) FROM (SELECT "ids"."id" FROM "ids" WHERE "ids"."id" > $2 UNION SELECT $3) AS "_deform_cnt"`, []any{"cte", int64(1), int64(9)}},
+		{"union", c.SelectCol(id).From(cte).Where(id.Gt(1)).Union(SelectCol(Val(int64(9)))).OrderBy(id.Desc()).Limit(5).Offset(2).ForUpdate(), `SELECT COUNT(*) FROM (SELECT "ids"."id" FROM "ids" WHERE "ids"."id" > $2 UNION SELECT $3) AS "_deform_cnt"`, []any{"cte", int64(1), int64(9)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, beforeArgs, err := tc.q.ToSQL()
@@ -424,7 +424,7 @@ func TestSelect_CountDropsOnlyTopLevelParameters(t *testing.T) {
 	if err != nil || sql != `SELECT COUNT(*) FROM "auth"."users" WHERE "users"."name" = $1` || !slices.Equal(args, []any{"where"}) {
 		t.Fatal(sql, args, err)
 	}
-	wrapped := base.Distinct().Union(c.SelectCol(Val("rhs")).OrderBy(Val("rhs order").Asc()).Limit(1))
+	wrapped := c.SelectCol(Val("projection")).From(u).Where(u.Name.Eq("where")).Distinct().Union(c.SelectCol(Val("rhs")).OrderBy(Val("rhs order").Asc()).Limit(1)).OrderBy(Val("order").Asc()).Limit(2).Offset(1).ForUpdate()
 	sql, args, err = wrapped.ToCountSQL()
 	if err != nil || !slices.Equal(args, []any{"projection", "where", "rhs", "rhs order"}) || !strings.Contains(sql, "LIMIT 1") || strings.Contains(sql, "LIMIT 2") || strings.Contains(sql, "FOR UPDATE") {
 		t.Fatal(sql, args, err)

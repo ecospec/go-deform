@@ -2,6 +2,7 @@ package deform
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/go-deform/deform/internal/ast"
 )
@@ -15,6 +16,9 @@ func appendWriteWhere(w *ast.Writer, where BoolExpr) error {
 }
 func appendWriteJoins(w *ast.Writer, joins []selectJoin) error {
 	for _, join := range joins {
+		if join.source == nil {
+			return fmt.Errorf("deform: JOIN requires a table source")
+		}
 		w.WriteByte(' ')
 		w.WriteString(join.kind)
 		w.WriteByte(' ')
@@ -33,12 +37,16 @@ func appendWriteJoins(w *ast.Writer, joins []selectJoin) error {
 	return nil
 }
 func registerWriteTables(w *ast.Writer, target, source TableSource, joins []selectJoin) {
-	w.RegisterTable(target.TableAST())
+	if target != nil {
+		w.RegisterTable(target.TableAST())
+	}
 	if source != nil {
 		w.RegisterTable(source.TableAST())
 	}
 	for _, join := range joins {
-		w.RegisterTable(join.source.TableAST())
+		if join.source != nil {
+			w.RegisterTable(join.source.TableAST())
+		}
 	}
 }
 
@@ -140,11 +148,19 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
 	}
+	if q.table == nil {
+		return fmt.Errorf("deform: UPDATE requires a target table")
+	}
 	if len(q.sets) == 0 {
 		return ErrEmptyUpdateSet
 	}
 	if isNoOp(q.where) && !q.allowGlobal {
 		return ErrUnsafeMissingWhere
+	}
+	for _, join := range q.joins {
+		if join.source == nil {
+			return fmt.Errorf("deform: JOIN requires a table source")
+		}
 	}
 	defer w.PushScope()()
 	if err := appendCTEs(w, q.ctes); err != nil {
@@ -266,8 +282,16 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
 	}
+	if q.table == nil {
+		return fmt.Errorf("deform: DELETE requires a target table")
+	}
 	if isNoOp(q.where) && !q.allowGlobal {
 		return ErrUnsafeMissingWhere
+	}
+	for _, join := range q.joins {
+		if join.source == nil {
+			return fmt.Errorf("deform: JOIN requires a table source")
+		}
 	}
 	multi := q.using != nil || len(q.joins) > 0
 	if multi && !w.Dialect().SupportsDeleteUsing() {
@@ -285,7 +309,11 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 		if ident.Alias != "" {
 			w.Dialect().WriteIdent(w, ident.Alias)
 		} else {
-			_, name := w.Dialect().TableQualifier(w.ResolveTableSchema(ident), ident.Name)
+			schema, name := w.Dialect().TableQualifier(w.ResolveTableSchema(ident), ident.Name)
+			if schema != "" {
+				w.Dialect().WriteIdent(w, schema)
+				w.WriteByte('.')
+			}
 			w.Dialect().WriteIdent(w, name)
 		}
 		w.WriteByte(' ')

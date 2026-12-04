@@ -13,10 +13,11 @@ var writerPool = sync.Pool{New: func() any {
 
 // Writer belongs to one compilation. Register all tables before emitting columns.
 type Writer struct {
-	buf     []byte
-	args    []any
-	dialect DialectSpec
-	tables  map[string]tableSchemas
+	buf             []byte
+	args            []any
+	dialect         DialectSpec
+	tables          map[string]tableSchemas
+	unqualifiedCols bool
 	// SchemaOverride supplies a default for tables with no explicit schema.
 	SchemaOverride string
 }
@@ -71,8 +72,21 @@ func (w *Writer) WriteTableIdent(ident TableIdent) {
 // inheriting outer scope collisions for correlated subqueries.
 func (w *Writer) PushScope() func() {
 	prev := w.tables
+	prevUnqual := w.unqualifiedCols
 	w.tables = maps.Clone(prev)
-	return func() { w.tables = prev }
+	w.unqualifiedCols = false
+	return func() {
+		w.tables = prev
+		w.unqualifiedCols = prevUnqual
+	}
+}
+
+// PushUnqualifiedColumns forces column references in the current clause (such
+// as SQLite RETURNING) to emit bare column names without table or schema prefixes.
+func (w *Writer) PushUnqualifiedColumns() func() {
+	prev := w.unqualifiedCols
+	w.unqualifiedCols = true
+	return func() { w.unqualifiedCols = prev }
 }
 
 func (w *Writer) RegisterTable(ident TableIdent) {
@@ -95,6 +109,10 @@ func (w *Writer) RegisterTable(ident TableIdent) {
 }
 
 func (w *Writer) WriteColumnRef(ident TableIdent, col string) {
+	if w.unqualifiedCols {
+		w.dialect.WriteIdent(w, col)
+		return
+	}
 	if ident.Alias != "" {
 		w.dialect.WriteIdent(w, ident.Alias)
 	} else {
@@ -128,6 +146,7 @@ func (w *Writer) release() {
 	w.args = nil // The returned argument slice belongs to the caller, never the pool.
 	w.dialect = nil
 	w.SchemaOverride = ""
+	w.unqualifiedCols = false
 	clear(w.tables)
 	if cap(w.buf) > 65536 {
 		w.buf = nil

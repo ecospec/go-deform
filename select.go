@@ -19,6 +19,7 @@ type selectJoin struct {
 type SelectQuery[R any] struct {
 	client                        *Client
 	ctes                          []WithSource
+	leftWrapped                   ast.Node
 	setOps                        []selectSetOp
 	fn                            func(*Row) R
 	columns                       []ast.Node
@@ -166,6 +167,9 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 		w.RegisterTable(q.from.TableAST())
 	}
 	for _, join := range q.joins {
+		if join.source == nil {
+			return fmt.Errorf("deform: JOIN requires a table source")
+		}
 		if (join.kind == "FULL JOIN" && w.Dialect().Name() == "mysql") || ((join.kind == "JOIN LATERAL" || join.kind == "LEFT JOIN LATERAL") && w.Dialect().Name() == "sqlite") {
 			return ErrUnsupportedByDialect
 		}
@@ -230,6 +234,12 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 }
 
 func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
+	if (q.hasLimit && q.limit < 0) || (q.hasOffset && q.offset < 0) {
+		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")
+	}
+	if q.lock != "" && w.Dialect().Name() == "sqlite" {
+		return ErrUnsupportedByDialect
+	}
 	if len(q.orders) > 0 {
 		w.WriteString(" ORDER BY ")
 		if err := q.appendOrders(w); err != nil {

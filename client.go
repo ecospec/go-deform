@@ -107,10 +107,17 @@ func (c *Client) WithSchema(ns string) *Client {
 
 func (c *Client) WithExecutor(exec Executor) *Client {
 	clone := *c
-	clone.exec, clone.explicitExec = exec, true
+	clone.rootID = clientIDs.Add(1)
+	clone.exec = exec
 	clone.explicitTx = nil
-	if session, ok := exec.(TxSession); ok {
-		clone.explicitTx = &txState{session: session}
+	if _, isBeginner := exec.(TxBeginner); isBeginner {
+		clone.explicitExec = false
+		clone.txResolver = resolveCtxTx
+	} else {
+		clone.explicitExec = true
+		if session, ok := exec.(TxSession); ok {
+			clone.explicitTx = &txState{session: session}
+		}
 	}
 	return &clone
 }

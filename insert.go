@@ -59,12 +59,15 @@ func compileWrite(b writeBase, node ast.Node) (string, []any, error) {
 	return ast.CompileWithSchema(b.client.dialect, b.client.schemaOverride, node)
 }
 func (b writeBase) hookInfo(sql string, args []any, inTx bool) *HookInfo {
-	ident := b.table.TableAST()
-	schema := ident.Schema
-	if !ident.SchemaExplicit && b.client.schemaOverride != "" {
-		schema = b.client.schemaOverride
+	var schema, table string
+	if b.table != nil {
+		ident := b.table.TableAST()
+		schema, table = ident.Schema, ident.Name
+		if !ident.SchemaExplicit && b.client.schemaOverride != "" {
+			schema = b.client.schemaOverride
+		}
 	}
-	return &HookInfo{Operation: b.operation, Dialect: b.client.dialect.Name(), Schema: schema, Table: ident.Name, SQL: sql, Args: args, InTx: inTx}
+	return &HookInfo{Operation: b.operation, Dialect: b.client.dialect.Name(), Schema: schema, Table: table, SQL: sql, Args: args, InTx: inTx}
 }
 
 type zeroResult struct{}
@@ -141,12 +144,21 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
 	}
+	if q.table == nil {
+		return fmt.Errorf("deform: INSERT requires a target table")
+	}
 	if len(q.cols) == 0 || (q.source == nil && len(q.rows) == 0) {
 		return ErrEmptyValues
 	}
+	mysql := w.Dialect().Name() == "mysql"
+	if mysql && len(q.ctes) > 0 && q.source == nil {
+		return ErrUnsupportedByDialect
+	}
 	defer w.PushScope()()
-	if err := appendCTEs(w, q.ctes); err != nil {
-		return err
+	if !mysql {
+		if err := appendCTEs(w, q.ctes); err != nil {
+			return err
+		}
 	}
 	q.registerTables(w)
 	w.WriteString("INSERT INTO ")
@@ -167,6 +179,11 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if q.source != nil {
 		// SQLite otherwise parses ON CONFLICT as a SELECT join's ON clause.
 		wrap := q.conflict != nil && w.Dialect().Name() == "sqlite"
+		if mysql && len(q.ctes) > 0 {
+			if err := appendCTEs(w, q.ctes); err != nil {
+				return err
+			}
+		}
 		if wrap {
 			w.WriteString("SELECT * FROM (")
 		}

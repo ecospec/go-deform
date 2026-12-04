@@ -246,7 +246,12 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		return err
 	}
 	defer w.PushScope()()
-	q.query.registerTables(w)
+	if w.Dialect().Name() == "sqlite" {
+		// SQLite RETURNING only allows unqualified column references of the modified table.
+		defer w.PushUnqualifiedColumns()()
+	} else {
+		q.query.registerTables(w)
+	}
 	w.WriteString(" RETURNING ")
 	return appendSQLList(w, q.columns)
 }
