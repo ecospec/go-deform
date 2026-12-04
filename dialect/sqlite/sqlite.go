@@ -2,6 +2,9 @@
 package sqlite
 
 import (
+	"database/sql"
+	"time"
+
 	"github.com/ecospec/go-deform/dialect"
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -13,10 +16,19 @@ const (
 	SchemaAsAttached
 )
 
-type sqlite struct{ schemaMode SchemaMode }
+const sqliteTimeLayout = "2006-01-02 15:04:05.999999999"
+
+type sqlite struct {
+	schemaMode      SchemaMode
+	preserveTimeArg bool
+}
 type Option func(*sqlite)
 
 func WithSchemaMode(mode SchemaMode) Option { return func(d *sqlite) { d.schemaMode = mode } }
+
+// WithPreserveTimeArg disables UTC SQLite string normalization for time.Time
+// bind parameters, passing raw time.Time values straight to the driver.
+func WithPreserveTimeArg() Option { return func(d *sqlite) { d.preserveTimeArg = true } }
 
 func New(opts ...Option) dialect.Dialect {
 	d := &sqlite{}
@@ -44,6 +56,35 @@ func (*sqlite) QuoteChar() byte                        { return '"' }
 func (*sqlite) PlaceholderStyle() ast.PlaceholderStyle { return ast.PlaceholderQuestion }
 func (d *sqlite) IdentityQualifier() bool              { return d.schemaMode == SchemaAsAttached }
 
+// NormalizeArg converts time.Time values to SQLite's canonical UTC text layout
+// ("2006-01-02 15:04:05.999999999") so Go non-UTC zones and driver defaults
+// compare and roundtrip consistently against SQLite CURRENT_TIMESTAMP.
+func (d *sqlite) NormalizeArg(v any) any {
+	if d.preserveTimeArg {
+		return v
+	}
+	switch t := v.(type) {
+	case time.Time:
+		return t.UTC().Format(sqliteTimeLayout)
+	case *time.Time:
+		if t == nil {
+			return nil
+		}
+		return t.UTC().Format(sqliteTimeLayout)
+	case sql.NullTime:
+		if !t.Valid {
+			return nil
+		}
+		return t.Time.UTC().Format(sqliteTimeLayout)
+	case sql.Null[time.Time]:
+		if !t.Valid {
+			return nil
+		}
+		return t.V.UTC().Format(sqliteTimeLayout)
+	}
+	return v
+}
+
 func (*sqlite) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('"', ident) }
 
 func (*sqlite) WritePlaceholder(w *ast.Writer, _ int) { w.WriteByte('?') }
@@ -53,7 +94,7 @@ func (d *sqlite) WriteTableRef(w *ast.Writer, schema, table, alias string) {
 }
 
 func (*sqlite) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {
-	if _, err := ast.JSONPathParts(path, kind); err != nil {
+	if err := ast.ValidateJSONPath(path, kind); err != nil {
 		return err
 	}
 	if kind == ast.JSONRaw {

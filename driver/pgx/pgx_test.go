@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ecospec/go-deform"
 	"github.com/ecospec/go-deform/dialect/postgres"
@@ -22,8 +25,10 @@ type fakeDB struct {
 	query             string
 	args              []any
 	execs, queries    int
+	prepares          int
 	rows              pgx.Rows
 	execErr, queryErr error
+	prepareErr        error
 	tx                *fakeTx
 	opts              pgx.TxOptions
 	begins            int
@@ -40,6 +45,15 @@ func (db *fakeDB) Query(ctx context.Context, query string, args ...any) (pgx.Row
 	db.ctx, db.query, db.args = ctx, query, args
 	db.queries++
 	return db.rows, db.queryErr
+}
+
+func (db *fakeDB) Prepare(ctx context.Context, _ string, sql string) (*pgconn.StatementDescription, error) {
+	db.ctx, db.query = ctx, sql
+	db.prepares++
+	if db.prepareErr != nil {
+		return nil, db.prepareErr
+	}
+	return &pgconn.StatementDescription{SQL: sql}, nil
 }
 
 func (db *fakeDB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
@@ -77,6 +91,13 @@ func (tx *fakeTx) Rollback(ctx context.Context) error {
 	tx.rollbacks++
 	tx.rollbackCtx = ctx
 	return tx.rollbackErr
+}
+
+func (tx *fakeTx) Prepare(ctx context.Context, _ string, sql string) (*pgconn.StatementDescription, error) {
+	if tx.db == nil {
+		return &pgconn.StatementDescription{SQL: sql}, nil
+	}
+	return tx.db.Prepare(ctx, "", sql)
 }
 
 type fakeRows struct {
@@ -402,4 +423,243 @@ func TestAdapterErrors(t *testing.T) {
 			t.Fatalf("WithinTx = %v, tx=%+v", err, tx)
 		}
 	})
+}
+
+// busyTx simulates pgx.Tx's single-flight wire invariant: overlapping ops or
+// unclosed rows return "conn busy" and mutate non-atomic counters (caught by -race).
+type busyTx struct {
+	pgx.Tx
+	active   atomic.Int32
+	ops      int
+	rowOpens atomic.Int32
+}
+
+type busyRows struct {
+	pgx.Rows
+	tx    *busyTx
+	index int
+	done  bool
+}
+
+func (r *busyRows) Next() bool {
+	if r.index > 0 {
+		return false
+	}
+	r.index++
+	return true
+}
+
+func (r *busyRows) Scan(dest ...any) error {
+	*dest[0].(*int64) = 42
+	return nil
+}
+
+func (r *busyRows) Err() error { return nil }
+func (r *busyRows) Close() {
+	if !r.done {
+		r.done = true
+		r.tx.active.Add(-1)
+	}
+}
+
+func (tx *busyTx) enter() error {
+	if tx.active.Add(1) != 1 {
+		tx.active.Add(-1)
+		return errors.New("conn busy")
+	}
+	return nil
+}
+
+func (tx *busyTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	if err := tx.enter(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer tx.active.Add(-1)
+	tx.ops++
+	time.Sleep(time.Millisecond)
+	return pgconn.NewCommandTag("UPDATE 1"), nil
+}
+
+func (tx *busyTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	if err := tx.enter(); err != nil {
+		return nil, err
+	}
+	tx.ops++
+	tx.rowOpens.Add(1)
+	time.Sleep(time.Millisecond)
+	return &busyRows{tx: tx}, nil
+}
+
+func (tx *busyTx) Prepare(_ context.Context, _ string, sql string) (*pgconn.StatementDescription, error) {
+	if err := tx.enter(); err != nil {
+		return nil, err
+	}
+	defer tx.active.Add(-1)
+	tx.ops++
+	return &pgconn.StatementDescription{SQL: sql}, nil
+}
+
+func (tx *busyTx) Commit(context.Context) error {
+	if err := tx.enter(); err != nil {
+		return err
+	}
+	defer tx.active.Add(-1)
+	return nil
+}
+
+func (tx *busyTx) Rollback(context.Context) error {
+	if err := tx.enter(); err != nil {
+		return err
+	}
+	defer tx.active.Add(-1)
+	return nil
+}
+
+type busyDB struct{ tx pgx.Tx }
+
+func (d *busyDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+func (d *busyDB) Query(context.Context, string, ...any) (pgx.Rows, error) { return nil, nil }
+func (d *busyDB) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)  { return d.tx, nil }
+
+func TestTxSession_ConcurrentRaceSafe(t *testing.T) {
+	tx := &busyTx{}
+	client := pgxdeform.NewClient(&busyDB{tx: tx})
+	compiled := deform.MustCompileSelect(func(p *deform.Params[int64]) *deform.SelectQuery[int64] {
+		return pgxdeform.NewClient(nil).SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value())).SelectQuery
+	}).WithClient(client)
+
+	err := client.WithinTx(t.Context(), func(txCtx context.Context) error {
+		const workers = 6
+		var wg sync.WaitGroup
+		errs := make(chan error, workers*3)
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := client.Delete(users).Where(users.ID.Eq(1)).Exec(txCtx); err != nil {
+					errs <- err
+				}
+				if _, err := client.SelectCol(users.ID).From(users).All(txCtx); err != nil {
+					errs <- err
+				}
+				stmt, err := compiled.Prepare(txCtx)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if _, err := stmt.One(txCtx, 42); err != nil {
+					errs <- err
+				}
+				if err := stmt.Close(); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("concurrent tx failed: %v", err)
+	}
+	if tx.rowOpens.Load() != 12 {
+		t.Fatalf("rowOpens = %d, want 12", tx.rowOpens.Load())
+	}
+}
+
+func TestAdapterAndTx_StmtPreparer(t *testing.T) {
+	db := &fakeDB{
+		rows: &fakeRows{data: [][]any{{int64(9)}}},
+		tx:   &fakeTx{db: &fakeDB{rows: &fakeRows{data: [][]any{{int64(11)}}}}},
+	}
+	client := pgxdeform.NewClient(db)
+	compiled := deform.MustCompileSelect(func(p *deform.Params[int64]) *deform.SelectQuery[int64] {
+		return client.SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value())).SelectQuery
+	})
+
+	stmt, err := compiled.Prepare(t.Context())
+	if err != nil {
+		t.Fatalf("Prepare(db): %v", err)
+	}
+	if db.prepares != 1 {
+		t.Fatalf("db.prepares = %d, want 1", db.prepares)
+	}
+	got, err := stmt.One(t.Context(), 9)
+	if err != nil || got != 9 {
+		t.Fatalf("stmt.One(db) = %d, %v", got, err)
+	}
+	// Prepared on adapter can still run inside WithinTx.
+	if err := client.WithinTx(t.Context(), func(txCtx context.Context) error {
+		v, err := stmt.One(txCtx, 11)
+		if err != nil || v != 11 {
+			return fmt.Errorf("tx One = %d, %v", v, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stmt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stmt.One(t.Context(), 9); !errors.Is(err, deform.ErrStmtClosed) {
+		t.Fatalf("post-Close = %v, want ErrStmtClosed", err)
+	}
+
+	// Prepare error propagates cleanly.
+	prepErr := errors.New("syntax error")
+	badClient := pgxdeform.NewClient(&fakeDB{prepareErr: prepErr})
+	if _, err := compiled.WithClient(badClient).Prepare(t.Context()); !errors.Is(err, prepErr) {
+		t.Fatalf("Prepare error = %v, want %v", err, prepErr)
+	}
+
+	// Statement prepared inside WithinTx fails with ErrStmtClosed post-commit.
+	db.tx.db.rows = &fakeRows{data: [][]any{{int64(11)}}}
+	var txStmt *deform.PreparedQuery[int64, int64]
+	var staleTxCtx context.Context
+	if err := client.WithinTx(t.Context(), func(txCtx context.Context) error {
+		staleTxCtx = txCtx
+		var err error
+		txStmt, err = compiled.Prepare(txCtx)
+		if err != nil {
+			return err
+		}
+		v, err := txStmt.One(txCtx, 11)
+		if err != nil || v != 11 {
+			return fmt.Errorf("in-tx One = %d, %v", v, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txStmt.One(t.Context(), 11); !errors.Is(err, deform.ErrStmtClosed) {
+		t.Fatalf("post-commit outer ctx = %v, want ErrStmtClosed", err)
+	}
+	if _, err := txStmt.One(staleTxCtx, 11); !errors.Is(err, deform.ErrStmtClosed) {
+		t.Fatalf("post-commit stale tx ctx = %v, want ErrStmtClosed", err)
+	}
+}
+
+func TestWrapTx_DirectCommitPreparedReuseReturnsErrStmtClosed(t *testing.T) {
+	ftx := &fakeTx{db: &fakeDB{rows: &fakeRows{data: [][]any{{int64(11)}}}}}
+	sess := pgxdeform.WrapTx(ftx)
+	txClient := deform.NewClient(sess, postgres.New())
+	compiled := deform.MustCompileSelect(func(p *deform.Params[int64]) *deform.SelectQuery[int64] {
+		return txClient.SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value())).SelectQuery
+	})
+	stmt, err := compiled.Prepare(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if err := sess.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stmt.One(t.Context(), 11); !errors.Is(err, deform.ErrStmtClosed) {
+		t.Fatalf("post-WrapTx.Commit reuse = %v, want ErrStmtClosed", err)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"strings"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -50,23 +51,30 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 	if c.err != nil {
 		return c.err
 	}
+	pg := w.Dialect().Name() == "postgresql"
 	mysql := w.Dialect().Name() == "mysql"
-	if (c.named && w.Dialect().Name() != "postgresql") || (mysql && (!isNoOp(c.indexWhere) || !isNoOp(c.where))) {
+	if (c.named && !pg) || (mysql && (!isNoOp(c.indexWhere) || !isNoOp(c.where))) {
 		return ErrUnsupportedByDialect
 	}
 	if c.update && c.setLen == 0 {
 		return ErrEmptyUpdateSet
 	}
+	if c.update && pg && !c.named && len(c.cols) == 0 {
+		return ErrUnsupportedByDialect
+	}
 	if mysql {
 		if c.update && !fromSelect && !w.Dialect().MySQLUseLegacyValues() {
 			w.WriteString(" AS ")
-			w.Dialect().WriteIdent(w, "_excluded")
+			w.WriteValidatedIdent("_excluded")
 		}
 		w.WriteString(" ON DUPLICATE KEY UPDATE ")
 		if !c.update {
 			col := firstCol
 			if len(c.cols) > 0 {
 				col = c.cols[0].columnMeta()
+			}
+			if col == nil {
+				return fmt.Errorf("deform: conflict DO NOTHING requires a target column on mysql")
 			}
 			col.writeName(w)
 			w.WriteString(" = ")
@@ -77,7 +85,7 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 		w.WriteString(" ON CONFLICT")
 		if c.named {
 			w.WriteString(" ON CONSTRAINT ")
-			w.Dialect().WriteIdent(w, c.constraint)
+			w.WriteValidatedIdent(c.constraint)
 		} else if len(c.cols) > 0 {
 			w.WriteString(" (")
 			for i, col := range c.cols {
@@ -98,8 +106,10 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 	w.Check(appendSetLinks(w, c.head, c.setLen, false, fromSelect))
 	return appendWriteWhere(w, c.where)
 }
-func appendSetLinks(w *ast.Writer, head *setLink, n int, qualified, fromSelect bool) error {
-	var stackBuf [16]*setLink
+
+// collectSetLinks collects reverse-linked assignments into insertion order,
+// deduplicating repeated column writes with last-write-wins at first position.
+func collectSetLinks(head *setLink, n int, stackBuf *[16]*setLink) []*setLink {
 	links := stackBuf[:n]
 	if n > len(stackBuf) {
 		links = make([]*setLink, n)
@@ -107,6 +117,46 @@ func appendSetLinks(w *ast.Writer, head *setLink, n int, qualified, fromSelect b
 	for i, cur := n-1, head; cur != nil; i, cur = i-1, cur.prev {
 		links[i] = cur
 	}
+	if n <= 1 {
+		return links
+	}
+	out := 0
+	if n <= 16 {
+		for i := 0; i < n; i++ {
+			cur := links[i]
+			name := cur.col.name
+			dup := false
+			for j := 0; j < out; j++ {
+				if links[j].col.name == name {
+					links[j] = cur
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				links[out] = cur
+				out++
+			}
+		}
+		return links[:out]
+	}
+	seen := make(map[string]int, n)
+	for i := 0; i < n; i++ {
+		cur := links[i]
+		if idx, exists := seen[cur.col.name]; exists {
+			links[idx] = cur
+			continue
+		}
+		seen[cur.col.name] = out
+		links[out] = cur
+		out++
+	}
+	return links[:out]
+}
+
+func appendSetLinks(w *ast.Writer, head *setLink, n int, qualified, fromSelect bool) error {
+	var stackBuf [16]*setLink
+	links := collectSetLinks(head, n, &stackBuf)
 	for i, link := range links {
 		if i > 0 {
 			w.WriteString(", ")
@@ -122,7 +172,7 @@ func appendSetLinks(w *ast.Writer, head *setLink, n int, qualified, fromSelect b
 		} else if excluded, ok := link.rhs.(excludedValue); ok {
 			w.Check(excluded.appendSQL(w, fromSelect))
 		} else if expr, ok := link.rhs.(ast.Node); ok && expr != nil {
-			w.Append(expr)
+			w.Check(appendNode(w, expr))
 		} else {
 			return fmt.Errorf("deform: assignment requires an expression")
 		}
@@ -142,22 +192,51 @@ type ConflictBuilder[Q conflictQuery[Q]] struct {
 }
 
 func newConflict[Q conflictQuery[Q]](q Q, cols []ColumnRef, name string, named bool) *ConflictBuilder[Q] {
-	clause := conflictClause{cols: append(ast.CloneSlice([]ColumnRef(nil)), cols...), constraint: name, named: named}
-	for _, col := range cols {
-		if err := q.writeInfo().checkColumn(col); err != nil {
-			clause.err = err
-			break
+	if any(q) == nil || q.isNil() {
+		return &ConflictBuilder[Q]{query: q, clause: conflictClause{err: errNilQuery}}
+	}
+	base := q.writeInfo()
+	err := base.err
+	if err == nil && base.client != nil && base.client.err != nil {
+		err = base.client.err
+	}
+	clause := conflictClause{cols: append(ast.CloneSlice([]ColumnRef(nil)), cols...), constraint: name, named: named, err: err}
+	if clause.err == nil && named {
+		if strings.IndexByte(name, 0) >= 0 {
+			clause.err = errNULIdentifier
+		} else if strings.TrimSpace(name) == "" {
+			clause.err = fmt.Errorf("deform: conflict constraint name must be nonempty")
+		}
+	}
+	if clause.err == nil {
+		for _, col := range cols {
+			if err := base.checkColumn(col); err != nil {
+				clause.err = err
+				break
+			}
 		}
 	}
 	return &ConflictBuilder[Q]{query: q, clause: clause}
 }
 func (b *ConflictBuilder[Q]) IndexWhere(cond BoolExpr) *ConflictBuilder[Q] {
+	if b == nil {
+		return &ConflictBuilder[Q]{clause: conflictClause{err: errNilQuery}}
+	}
 	return with(b, func(clone *ConflictBuilder[Q]) {
 		clone.clause.indexWhere = combineCond(" AND ", b.clause.indexWhere, cond)
 	})
 }
-func (b *ConflictBuilder[Q]) DoNothing() Q { return b.query.withConflict(b.clause) }
+func (b *ConflictBuilder[Q]) DoNothing() Q {
+	if b == nil {
+		var zero Q
+		return zero
+	}
+	return b.query.withConflict(b.clause)
+}
 func (b *ConflictBuilder[Q]) DoUpdate() *ConflictUpdate[Q] {
+	if b == nil {
+		return &ConflictUpdate[Q]{clause: conflictClause{err: errNilQuery}}
+	}
 	clause := b.clause
 	clause.update = true
 	return &ConflictUpdate[Q]{query: b.query, clause: clause}
@@ -170,8 +249,15 @@ type ConflictUpdate[Q conflictQuery[Q]] struct {
 }
 
 func (q *ConflictUpdate[Q]) setVal(col *columnMeta, val any) *ConflictUpdate[Q] {
+	if q == nil {
+		return &ConflictUpdate[Q]{clause: conflictClause{err: errNilQuery}}
+	}
 	clone := *q
 	if clone.clause.err != nil {
+		return &clone
+	}
+	if any(q.query) == nil || q.query.isNil() {
+		clone.clause.err = errNilQuery
 		return &clone
 	}
 	clone.clause.err = q.query.writeInfo().checkMeta(col)
@@ -182,8 +268,19 @@ func (q *ConflictUpdate[Q]) setVal(col *columnMeta, val any) *ConflictUpdate[Q] 
 	return &clone
 }
 func (q *ConflictUpdate[Q]) setExpr(col *columnMeta, expr ast.Node) *ConflictUpdate[Q] {
+	if q == nil {
+		return &ConflictUpdate[Q]{clause: conflictClause{err: errNilQuery}}
+	}
 	clone := *q
 	if clone.clause.err != nil {
+		return &clone
+	}
+	if any(q.query) == nil || q.query.isNil() {
+		clone.clause.err = errNilQuery
+		return &clone
+	}
+	if expr == nil {
+		clone.clause.err = fmt.Errorf("deform: assignment requires an expression")
 		return &clone
 	}
 	clone.clause.err = q.query.writeInfo().checkMeta(col)
@@ -194,15 +291,22 @@ func (q *ConflictUpdate[Q]) setExpr(col *columnMeta, expr ast.Node) *ConflictUpd
 	return &clone
 }
 func (q *ConflictUpdate[Q]) Set[V any](col WritableCol[V], val V) *ConflictUpdate[Q] {
-	return q.setVal(colMeta(col), val)
+	return q.setVal(writableColMeta(col), val)
 }
 func (q *ConflictUpdate[Q]) SetOpt[V any](col WritableCol[V], ptr *V) *ConflictUpdate[Q] {
+	if q == nil {
+		return &ConflictUpdate[Q]{clause: conflictClause{err: errNilQuery}}
+	}
 	if ptr != nil {
-		return q.setVal(colMeta(col), *ptr)
+		return q.setVal(writableColMeta(col), *ptr)
 	}
 	clone := *q
 	if clone.clause.err == nil {
-		clone.clause.err = q.query.writeInfo().checkMeta(colMeta(col))
+		if any(q.query) == nil || q.query.isNil() {
+			clone.clause.err = errNilQuery
+		} else {
+			clone.clause.err = q.query.writeInfo().checkMeta(writableColMeta(col))
+		}
 	}
 	return &clone
 }
@@ -217,22 +321,60 @@ func (q *ConflictUpdate[Q]) SetExcluded(col ColumnRef) *ConflictUpdate[Q] {
 	return q.setExpr(m, excludedValue{m})
 }
 func (q *ConflictUpdate[Q]) SetExpr[V any](col WritableCol[V], expr Expr[V]) *ConflictUpdate[Q] {
-	return q.setExpr(colMeta(col), expr)
+	unwrapped, _ := unwrapExpr(expr)
+	return q.setExpr(writableColMeta(col), unwrapped)
 }
 func (q *ConflictUpdate[Q]) Where(conds ...BoolExpr) *ConflictUpdate[Q] {
+	if q == nil {
+		return &ConflictUpdate[Q]{clause: conflictClause{err: errNilQuery}}
+	}
 	return with(q, func(clone *ConflictUpdate[Q]) {
 		clone.clause.where = combineCond(" AND ", q.clause.where, joinConditions(" AND ", conds))
 	})
 }
-func (q *ConflictUpdate[Q]) Done() Q { return q.query.withConflict(q.clause) }
+func (q *ConflictUpdate[Q]) Done() Q {
+	if q == nil {
+		var zero Q
+		return zero
+	}
+	if any(q.query) == nil || q.query.isNil() {
+		return q.query
+	}
+	return q.query.withConflict(q.clause)
+}
 func (q *ConflictUpdate[Q]) ToSQL() (string, []any, error) {
+	if q == nil {
+		return "", nil, errNilQuery
+	}
+	if q.clause.err != nil {
+		return "", nil, q.clause.err
+	}
 	query := q.Done()
+	if any(query) == nil || query.isNil() {
+		return "", nil, errNilQuery
+	}
 	return compileWrite(query.writeInfo(), query)
 }
 func (q *ConflictUpdate[Q]) Exec(ctx context.Context) (Result, error) {
-	return execWrite(ctx, q.Done())
+	if q == nil {
+		return zeroResult{}, errNilQuery
+	}
+	if q.clause.err != nil {
+		return zeroResult{}, q.clause.err
+	}
+	query := q.Done()
+	if any(query) == nil || query.isNil() {
+		return zeroResult{}, errNilQuery
+	}
+	return execWrite(ctx, query)
 }
 func (q *ConflictUpdate[Q]) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
+	if q == nil {
+		return &ReturningQuery[R]{err: errNilQuery}
+	}
+	if q.clause.err != nil {
+		return &ReturningQuery[R]{err: q.clause.err}
+	}
 	return newReturning(q.Done(), fn)
 }
 func (q *ConflictUpdate[Q]) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
@@ -245,21 +387,39 @@ type ReturningQuery[R any] struct {
 	fn        func(*Row) R
 	columns   []ast.Node
 	factories []slotFactory
+	err       error
 }
 
 func newReturning[R any](q writeQuery, fn func(*Row) R) *ReturningQuery[R] {
+	if q == nil || q.isNil() {
+		return &ReturningQuery[R]{err: errNilQuery}
+	}
 	plan := newPlan(fn)
+	if plan.err != nil {
+		return &ReturningQuery[R]{query: q, err: plan.err}
+	}
 	return &ReturningQuery[R]{query: q, fn: fn, columns: ast.CloneSlice(plan.exprs), factories: ast.CloneSlice(plan.factories)}
 }
-func (q *ReturningQuery[R]) AppendSQL(w *ast.Writer) error { return q.appendQuery(w, q.query) }
+func (q *ReturningQuery[R]) AppendSQL(w *ast.Writer) error {
+	if q == nil {
+		return errNilQuery
+	}
+	if q.err != nil {
+		return q.err
+	}
+	return q.appendQuery(w, q.query)
+}
 func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
+	if q.err != nil {
+		return q.err
+	}
 	if !w.Dialect().SupportsReturning() {
 		return ErrUnsupportedByDialect
 	}
 	if len(q.columns) == 0 {
 		return fmt.Errorf("deform: RETURNING requires a projection")
 	}
-	w.Append(query)
+	w.Check(appendNode(w, query))
 	scope := w.PushScope()
 	if w.Dialect().Name() == "sqlite" {
 		// SQLite RETURNING only allows unqualified column references of the modified table.
@@ -276,17 +436,86 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 	w.PopScope(scope)
 	return err
 }
+func (q *ReturningQuery[R]) prepareReturningChunks() (writeBase, []ast.Node, error) {
+	if q == nil {
+		return writeBase{}, nil, errNilQuery
+	}
+	if q.err != nil {
+		return writeBase{}, nil, q.err
+	}
+	b := q.query.writeInfo()
+	if b.client == nil || b.client.dialect == nil {
+		return writeBase{}, nil, fmt.Errorf("deform: query has no dialect configured")
+	}
+	if !b.client.dialect.SupportsReturning() {
+		return writeBase{}, nil, ErrUnsupportedByDialect
+	}
+	chunks, err := q.query.writeChunks()
+	if err != nil {
+		return writeBase{}, nil, err
+	}
+	return b, chunks, nil
+}
+
 func (q *ReturningQuery[R]) ToSQL() (string, []any, error) {
-	return compileWrite(q.query.writeInfo(), q)
+	b, chunks, err := q.prepareReturningChunks()
+	if err != nil {
+		return "", nil, err
+	}
+	if len(chunks) == 0 {
+		return compileWrite(b, q)
+	}
+	if len(chunks) > 1 {
+		return "", nil, fmt.Errorf("deform: returning query spans %d chunks; use All/Iter or ToSQLChunks", len(chunks))
+	}
+	return compileWrite(b, ast.NodeFunc(func(w *ast.Writer) error { return q.appendQuery(w, chunks[0]) }))
+}
+func (q *ReturningQuery[R]) ToSQLChunks() ([]SQLChunk, error) {
+	b, chunks, err := q.prepareReturningChunks()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SQLChunk, len(chunks))
+	for i, chunk := range chunks {
+		sql, args, err := compileWrite(b, ast.NodeFunc(func(w *ast.Writer) error { return q.appendQuery(w, chunk) }))
+		if err != nil {
+			return nil, err
+		}
+		out[i] = SQLChunk{SQL: sql, Args: args}
+	}
+	return out, nil
 }
 func (q *ReturningQuery[R]) All(ctx context.Context) ([]R, error) { return readAll(ctx, q.read) }
 func (q *ReturningQuery[R]) One(ctx context.Context) (R, error)   { return readOne(ctx, q.read) }
+
+// OneOrNil returns (zero, false, nil) when the RETURNING query yields no rows.
+func (q *ReturningQuery[R]) OneOrNil(ctx context.Context) (R, bool, error) {
+	return oneOrNil(q.One(ctx))
+}
 func (q *ReturningQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
 	return readIter(ctx, q.read)
 }
 func (q *ReturningQuery[R]) read(ctx context.Context, yield func(R) bool, requireRow bool) error {
+	if ctx == nil {
+		return errNilContext
+	}
+	if q == nil {
+		return errNilQuery
+	}
+	if q.err != nil {
+		return q.err
+	}
 	b := q.query.writeInfo()
-	if b.client == nil || b.client.dialect == nil {
+	if b.err != nil {
+		return b.err
+	}
+	if b.client == nil {
+		return ErrNoExecutor
+	}
+	if b.client.err != nil {
+		return b.client.err
+	}
+	if b.client.dialect == nil {
 		return ErrNoExecutor
 	}
 	if !b.client.dialect.SupportsReturning() {
@@ -340,6 +569,9 @@ func (s *insertState) setConflict(c conflictClause) {
 	}
 }
 func (q *InsertQuery) withConflict(c conflictClause) *InsertQuery {
+	if q == nil {
+		return errNilInsertQuery
+	}
 	return with(q, func(n *InsertQuery) { n.setConflict(c) })
 }
 func (q *InsertQuery) OnConflict(cols ...ColumnRef) *ConflictBuilder[*InsertQuery] {
@@ -350,6 +582,9 @@ func (q *InsertQuery) OnConflictConstraint(name string) *ConflictBuilder[*Insert
 }
 
 func (q *BatchInsertQuery) withConflict(c conflictClause) *BatchInsertQuery {
+	if q == nil {
+		return nilBatchInsertQuery()
+	}
 	return with(q, func(n *BatchInsertQuery) { n.setConflict(c) })
 }
 func (q *BatchInsertQuery) OnConflict(cols ...ColumnRef) *ConflictBuilder[*BatchInsertQuery] {
@@ -360,6 +595,9 @@ func (q *BatchInsertQuery) OnConflictConstraint(name string) *ConflictBuilder[*B
 }
 
 func (q *InsertFromQuery) withConflict(c conflictClause) *InsertFromQuery {
+	if q == nil {
+		return nilInsertFromQuery()
+	}
 	return with(q, func(n *InsertFromQuery) { n.setConflict(c) })
 }
 func (q *InsertFromQuery) OnConflict(cols ...ColumnRef) *ConflictBuilder[*InsertFromQuery] {

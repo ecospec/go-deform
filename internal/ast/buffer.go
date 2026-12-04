@@ -1,10 +1,16 @@
 package ast
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
 	"unique"
+)
+
+var (
+	errNilASTNode   = errors.New("deform: nil SQL node")
+	errNULIdentByte = errors.New("deform: identifier cannot contain NUL byte")
 )
 
 var dollarPlaceholders = [65]string{
@@ -40,6 +46,7 @@ type Writer struct {
 	quoteChar         byte
 	placeholderStyle  PlaceholderStyle
 	identityQualifier bool
+	normalizer        ArgNormalizer
 	tables            []tableEntry // scope stack; the last entry for a name wins
 	unqualifiedCols   bool
 	hasCollision      bool
@@ -82,7 +89,13 @@ func (w *Writer) WriteByte(b byte) error {
 
 // Emitters record child failures with Append or Check instead of returning at
 // every step; Compile reports the first recorded error and discards the output.
-func (w *Writer) Append(n Node) { w.Check(n.AppendSQL(w)) }
+func (w *Writer) Append(n Node) {
+	if n == nil {
+		w.Check(errNilASTNode)
+		return
+	}
+	w.Check(n.AppendSQL(w))
+}
 func (w *Writer) Check(err error) {
 	if err != nil && w.err == nil {
 		w.err = err
@@ -90,7 +103,27 @@ func (w *Writer) Check(err error) {
 }
 func (w *Writer) Err() error { return w.err }
 
+// DiscardAfter runs fn inside the writer's active dialect and table scope, keeps
+// any recorded error, and rolls back emitted SQL bytes and bound arguments.
+func (w *Writer) DiscardAfter(fn func() error) error {
+	bufLen, argsLen := len(w.buf), len(w.args)
+	hadErr := w.err != nil
+	err := fn()
+	w.Check(err)
+	if w.err != nil && !hadErr {
+		return w.err
+	}
+	w.buf = w.buf[:bufLen]
+	clear(w.args[argsLen:])
+	w.args = w.args[:argsLen]
+	w.ref = refCache{}
+	return err
+}
+
 func (w *Writer) AddArg(v any) {
+	if w.normalizer != nil {
+		v = w.normalizer.NormalizeArg(v)
+	}
 	w.args = append(w.args, v)
 	switch w.placeholderStyle {
 	case PlaceholderDollar:
@@ -111,6 +144,15 @@ func (w *Writer) AddArg(v any) {
 func (w *Writer) writeIdent(ident string) {
 	if w.quoteChar != 0 {
 		w.WriteQuoted(w.quoteChar, ident)
+		return
+	}
+	w.dialect.WriteIdent(w, ident)
+}
+
+// WriteValidatedIdent writes a pre-validated identifier (guaranteed NUL-free).
+func (w *Writer) WriteValidatedIdent(ident string) {
+	if w.quoteChar != 0 {
+		w.WriteValidatedQuoted(w.quoteChar, ident)
 		return
 	}
 	w.dialect.WriteIdent(w, ident)
@@ -165,6 +207,53 @@ func (w *Writer) WriteTableIdent(ident TableIdent) {
 		if ident.Alias != "" {
 			w.buf = append(w.buf, " AS "...)
 			w.WriteQuoted(w.quoteChar, ident.Alias)
+		}
+		return
+	}
+	prev := w.SchemaOverride
+	w.SchemaOverride = ""
+	w.dialect.WriteTableRef(w, schema, ident.Name, ident.Alias)
+	w.SchemaOverride = prev
+}
+
+// WriteTableIdentFast emits a validated table reference with pre-quoted strings,
+// avoiding NUL/quote scans on the hot path while honoring 3-tier schema precedence.
+func (w *Writer) WriteTableIdentFast(ident TableIdent, schemaDouble, schemaBacktick, nameDouble, nameBacktick, aliasDouble, aliasBacktick string) {
+	schema := w.ResolveTableSchema(ident)
+	if w.quoteChar != 0 {
+		if w.identityQualifier {
+			if schema != "" {
+				if ident.SchemaExplicit || w.SchemaOverride == "" {
+					w.WritePreQuoted(schema, schemaDouble, schemaBacktick)
+				} else {
+					w.WriteValidatedQuoted(w.quoteChar, schema)
+				}
+				w.buf = append(w.buf, '.')
+			}
+			w.WritePreQuoted(ident.Name, nameDouble, nameBacktick)
+			if ident.Alias != "" {
+				w.buf = append(w.buf, " AS "...)
+				w.WritePreQuoted(ident.Alias, aliasDouble, aliasBacktick)
+			}
+			return
+		}
+		qSchema, qTable := w.dialect.TableQualifier(schema, ident.Name)
+		if qSchema != "" {
+			if qSchema == ident.Schema && (ident.SchemaExplicit || w.SchemaOverride == "") {
+				w.WritePreQuoted(qSchema, schemaDouble, schemaBacktick)
+			} else {
+				w.WriteValidatedQuoted(w.quoteChar, qSchema)
+			}
+			w.buf = append(w.buf, '.')
+		}
+		if qTable == ident.Name {
+			w.WritePreQuoted(ident.Name, nameDouble, nameBacktick)
+		} else {
+			w.WriteValidatedQuoted(w.quoteChar, qTable)
+		}
+		if ident.Alias != "" {
+			w.buf = append(w.buf, " AS "...)
+			w.WritePreQuoted(ident.Alias, aliasDouble, aliasBacktick)
 		}
 		return
 	}
@@ -239,6 +328,25 @@ func (w *Writer) RegisterTable(ident TableIdent) {
 	}
 }
 
+func (w *Writer) writeTableQualifierValidated(ident TableIdent) {
+	if ident.Alias != "" {
+		w.WriteValidatedIdent(ident.Alias)
+	} else {
+		schema, table := w.ResolveTableSchema(ident), ident.Name
+		if !w.identityQualifier {
+			schema, table = w.dialect.TableQualifier(schema, table)
+		}
+		if w.hasCollision && schema != "" {
+			if seen, _ := w.lookupTable(table); seen.collision {
+				w.WriteValidatedIdent(schema)
+				w.buf = append(w.buf, '.')
+			}
+		}
+		w.WriteValidatedIdent(table)
+	}
+	w.buf = append(w.buf, '.')
+}
+
 func (w *Writer) writeTableQualifier(ident TableIdent) {
 	if ident.Alias != "" {
 		w.writeIdent(ident.Alias)
@@ -285,7 +393,7 @@ func (w *Writer) WriteColumnRefFast(ident TableIdent, handle unique.Handle[Table
 		w.buf = append(w.buf, w.buf[c.start:c.end]...)
 	} else {
 		start := len(w.buf)
-		w.writeTableQualifier(ident)
+		w.writeTableQualifierValidated(ident)
 		*c = refCache{handle: handle, ident: ident, override: w.SchemaOverride, gen: w.gen, start: start, end: len(w.buf)}
 	}
 	w.WritePreQuoted(col, quotedDouble, quotedBacktick)
@@ -296,12 +404,18 @@ func Compile(d DialectSpec, root Node) (string, []any, error) {
 }
 
 func CompileWithSchema(d DialectSpec, schemaOverride string, root Node) (string, []any, error) {
+	if schemaOverride != "" && strings.IndexByte(schemaOverride, 0) >= 0 {
+		return "", nil, errNULIdentByte
+	}
 	w := writerPool.Get().(*Writer)
 	w.dialect = d
 	if fast, ok := d.(DialectFast); ok {
 		w.quoteChar = fast.QuoteChar()
 		w.placeholderStyle = fast.PlaceholderStyle()
 		w.identityQualifier = fast.IdentityQualifier()
+	}
+	if norm, ok := d.(ArgNormalizer); ok {
+		w.normalizer = norm
 	}
 	w.SchemaOverride = schemaOverride
 	w.Check(root.AppendSQL(w))
@@ -328,6 +442,7 @@ func (w *Writer) release() {
 	w.quoteChar = 0
 	w.placeholderStyle = PlaceholderCustom
 	w.identityQualifier = false
+	w.normalizer = nil
 	w.SchemaOverride = ""
 	w.unqualifiedCols = false
 	w.hasCollision = false
@@ -371,12 +486,26 @@ func QuoteIdent(q byte, ident string) string {
 
 // WriteQuoted writes ident between q bytes, doubling any embedded q.
 func (w *Writer) WriteQuoted(q byte, ident string) {
+	if strings.IndexByte(ident, 0) >= 0 {
+		w.Check(errNULIdentByte)
+		return
+	}
+	w.WriteValidatedQuoted(q, ident)
+}
+
+// WriteValidatedQuoted writes a pre-validated NUL-free ident between q bytes,
+// doubling any embedded q.
+func (w *Writer) WriteValidatedQuoted(q byte, ident string) {
 	if strings.IndexByte(ident, q) < 0 {
 		w.buf = append(w.buf, q)
 		w.buf = append(w.buf, ident...)
 		w.buf = append(w.buf, q)
 		return
 	}
+	w.writeQuotedEscaped(q, ident)
+}
+
+func (w *Writer) writeQuotedEscaped(q byte, ident string) {
 	w.buf = append(w.buf, q)
 	for {
 		i := strings.IndexByte(ident, q)

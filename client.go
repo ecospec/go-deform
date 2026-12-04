@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"slices"
 	"sync/atomic"
 
 	"github.com/ecospec/go-deform/dialect"
@@ -68,10 +67,13 @@ type Client struct {
 	explicitExec   bool
 	explicitTx     *txState // Share the savepoint sequence across clones of an external session.
 	dialect        dialect.Dialect
+	dialectSig     dialectSignature
+	hasDialectSig  bool
 	schemaOverride string
 	hooks          []Hook
 	withCTEs       []WithSource
 	txResolver     txResolver
+	err            error
 }
 
 type ClientOption func(*Client)
@@ -105,18 +107,40 @@ func NewClient(db any, d dialect.Dialect, opts ...ClientOption) *Client {
 }
 
 func NewBuilder(d dialect.Dialect, opts ...ClientOption) *Client {
-	c := &Client{rootID: clientIDs.Add(1), dialect: d, txResolver: resolveCtxTx}
+	c := &Client{
+		rootID:        clientIDs.Add(1),
+		dialect:       d,
+		dialectSig:    signatureForDialect(d),
+		hasDialectSig: d != nil,
+		txResolver:    resolveCtxTx,
+	}
 	for _, opt := range opts {
-		opt(c)
+		if opt != nil {
+			opt(c)
+		}
 	}
 	return c
 }
 
 func (c *Client) WithSchema(ns string) *Client {
-	return with(c, func(clone *Client) { clone.schemaOverride = ns })
+	if c == nil {
+		return &Client{err: errNilClient}
+	}
+	return with(c, func(clone *Client) {
+		if err := validateOptionalIdent(ns); err != nil {
+			if clone.err == nil {
+				clone.err = err
+			}
+			return
+		}
+		clone.schemaOverride = ns
+	})
 }
 
 func (c *Client) WithExecutor(exec Executor) *Client {
+	if c == nil {
+		return &Client{err: errNilClient}
+	}
 	clone := *c
 	clone.rootID = clientIDs.Add(1)
 	clone.exec = exec
@@ -134,8 +158,13 @@ func (c *Client) WithExecutor(exec Executor) *Client {
 }
 
 func WithHooks(hooks ...Hook) ClientOption {
-	hooks = slices.Clone(hooks)
-	return func(c *Client) { c.hooks = append(ast.CloneSlice(c.hooks), hooks...) }
+	filtered := make([]Hook, 0, len(hooks))
+	for _, h := range hooks {
+		if h != nil && !isNilUnknown(h) {
+			filtered = append(filtered, h)
+		}
+	}
+	return func(c *Client) { c.hooks = append(ast.CloneSlice(c.hooks), filtered...) }
 }
 
 func (c *Client) resolveExecutor(ctx context.Context) (Executor, bool) {
@@ -148,7 +177,20 @@ func (c *Client) resolveExecutor(ctx context.Context) (Executor, bool) {
 	return c.exec, inTx
 }
 
+func (c *Client) resolveTxState(ctx context.Context) *txState {
+	if c == nil {
+		return nil
+	}
+	if !c.explicitExec && c.txResolver != nil {
+		return ctxTxState(ctx, c.rootID)
+	}
+	return c.explicitTx
+}
+
 // With adds CTE definitions without changing the original client.
 func (c *Client) With(ctes ...WithSource) *Client {
+	if c == nil {
+		return &Client{err: errNilClient}
+	}
 	return with(c, func(clone *Client) { clone.withCTEs = append(ast.CloneSlice(c.withCTEs), ctes...) })
 }

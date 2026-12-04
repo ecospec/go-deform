@@ -1,12 +1,224 @@
 package deform
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
+
+var (
+	errNilExpr              = errors.New("deform: nil expression")
+	errNilClient            = errors.New("deform: nil client")
+	errNilContext           = errors.New("deform: nil context")
+	errUninitializedCol     = errors.New("deform: uninitialized column")
+	errNULIdentifier        = errors.New("deform: identifier cannot contain NUL byte")
+	errWhitespaceIdentifier = errors.New("deform: identifier cannot be blank or whitespace-only")
+)
+
+type errorNode struct{ err error }
+
+func (n errorNode) AppendSQL(*ast.Writer) error { return n.err }
+
+type operandNode interface {
+	ast.Node
+	appendOperandSQL(*ast.Writer) error
+}
+
+type nodeUnwrapper interface {
+	unwrapNode() ast.Node
+}
+
+func isNilUnknown(n any) bool {
+	if n == nil {
+		return true
+	}
+	rv := reflect.ValueOf(n)
+	return (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Func) && rv.IsNil()
+}
+
+// unwrapExpr validates and unwraps typed expressions at construction/plan time
+// without reflection on all built-in column, scalar, aggregate, and window types.
+func unwrapExpr[V any](expr Expr[V]) (ast.Node, error) {
+	switch e := any(expr).(type) {
+	case nil:
+		return nil, errNilExpr
+	case Col[V]:
+		if e.meta == nil {
+			return nil, errUninitializedCol
+		}
+		return e.meta, nil
+	case *Col[V]:
+		if e == nil {
+			return nil, errNilExpr
+		}
+		if e.meta == nil {
+			return nil, errUninitializedCol
+		}
+		return e.meta, nil
+	case NullCol[V]:
+		if e.meta == nil {
+			return nil, errUninitializedCol
+		}
+		return e.meta, nil
+	case *NullCol[V]:
+		if e == nil {
+			return nil, errNilExpr
+		}
+		if e.meta == nil {
+			return nil, errUninitializedCol
+		}
+		return e.meta, nil
+	case ScalarExpr[V]:
+		if e.node == nil {
+			return nil, errNilExpr
+		}
+		return e.node, nil
+	case *ScalarExpr[V]:
+		if e == nil || e.node == nil {
+			return nil, errNilExpr
+		}
+		return e.node, nil
+	case AggExpr[V]:
+		if e.node == nil {
+			return nil, errNilExpr
+		}
+		return e.node, nil
+	case *AggExpr[V]:
+		if e == nil || e.node == nil {
+			return nil, errNilExpr
+		}
+		return e.node, nil
+	case WindowFuncExpr[V]:
+		if e.node == nil {
+			return nil, errNilExpr
+		}
+		return e.node, nil
+	case *WindowFuncExpr[V]:
+		if e == nil || e.node == nil {
+			return nil, errNilExpr
+		}
+		return e.node, nil
+	case *ColQuery[V]:
+		if e == nil || e.SelectQuery == nil {
+			return nil, errNilExpr
+		}
+		return e, nil
+	}
+	if isNilUnknown(expr) {
+		return nil, errNilExpr
+	}
+	if u, ok := any(expr).(nodeUnwrapper); ok {
+		inner := u.unwrapNode()
+		if inner == nil {
+			return nil, errNilExpr
+		}
+		if cm, ok := inner.(*columnMeta); ok && cm == nil {
+			return nil, errUninitializedCol
+		}
+		return inner, nil
+	}
+	return expr, nil
+}
+
+func unwrapExprNode[V any](expr Expr[V]) ast.Node {
+	n, err := unwrapExpr(expr)
+	if err != nil {
+		return errorNode{err: err}
+	}
+	return n
+}
+
+func sanitizeNode(n ast.Node) ast.Node {
+	if n == nil {
+		return errorNode{err: errNilExpr}
+	}
+	switch v := n.(type) {
+	case *columnMeta:
+		if v == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v
+	case Col[int64]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case Col[string]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case Col[int]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case Col[bool]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case Col[float64]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case NullCol[int64]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case NullCol[string]:
+		if v.meta == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return v.meta
+	case *SubQuery:
+		if v == nil {
+			return errorNode{err: errNilExpr}
+		}
+		return v
+	case *aliasNode:
+		if v == nil {
+			return errorNode{err: errNilExpr}
+		}
+		return v
+	case *aggregateNode:
+		if v == nil {
+			return errorNode{err: errNilExpr}
+		}
+		return v
+	case errorNode, staticSQL, staticBoolSQL, NoOpCond, rawNode, rawCondition,
+		coalesceNode, callNode, castNode, castBoolNode, paramNode, defaultExpr, overNode:
+		return v
+	}
+	if isNilUnknown(n) {
+		return errorNode{err: errNilExpr}
+	}
+	if u, ok := n.(nodeUnwrapper); ok {
+		inner := u.unwrapNode()
+		if inner == nil {
+			return errorNode{err: errNilExpr}
+		}
+		if cm, ok := inner.(*columnMeta); ok && cm == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return inner
+	}
+	return n
+}
+
+func appendNode(w *ast.Writer, n ast.Node) error {
+	if n == nil {
+		return errNilExpr
+	}
+	return n.AppendSQL(w)
+}
 
 // NoOpCond is an absent condition, omitted by boolean combinators and WHERE.
 type NoOpCond struct{}
@@ -33,29 +245,11 @@ func (s staticBoolSQL) AppendSQL(w *ast.Writer) error { w.WriteString(string(s))
 
 // Raw fragments need grouping when used as operands, but interpolate verbatim.
 func appendOperand(w *ast.Writer, node ast.Node) error {
-	switch n := node.(type) {
-	case *columnMeta:
-		if n == nil {
-			return nil
-		}
-		if n.override != nil {
-			return appendOperand(w, n.override)
-		}
-		w.WriteColumnRefFast(n.ident, n.handle, n.name, n.quotedDouble, n.quotedBacktick)
-		return nil
-	case *cmpValNode:
-		return n.AppendSQL(w)
-	case *cmpNode:
-		return n.AppendSQL(w)
-	case *cond2Node:
-		return n.AppendSQL(w)
-	case *cond3Node:
-		return n.AppendSQL(w)
-	case rawNode:
-		return n.appendOperandSQL(w)
+	if node == nil {
+		return errNilExpr
 	}
-	if operand, ok := node.(interface{ appendOperandSQL(*ast.Writer) error }); ok {
-		return operand.appendOperandSQL(w)
+	if op, ok := node.(operandNode); ok {
+		return op.appendOperandSQL(w)
 	}
 	return node.AppendSQL(w)
 }
@@ -67,7 +261,13 @@ type cmpNode struct {
 }
 
 func (*cmpNode) boolNode() {}
+func (n *cmpNode) containsAggregate(d string) bool {
+	return n != nil && (hasAggregateNode(n.lhs, d) || hasAggregateNode(n.rhs, d))
+}
 func (n *cmpNode) AppendSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
 	w.Check(appendOperand(w, n.lhs))
 	w.WriteString(n.op)
 	return appendOperand(w, n.rhs)
@@ -80,7 +280,13 @@ type cmpValNode struct {
 }
 
 func (*cmpValNode) boolNode() {}
+func (n *cmpValNode) containsAggregate(d string) bool {
+	return n != nil && hasAggregateNode(n.lhs, d)
+}
 func (n *cmpValNode) AppendSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
 	w.Check(appendOperand(w, n.lhs))
 	w.WriteString(n.op)
 	w.AddArg(n.val)
@@ -101,7 +307,13 @@ type cond2Node struct {
 }
 
 func (*cond2Node) boolNode() {}
+func (n *cond2Node) containsAggregate(d string) bool {
+	return n != nil && (hasAggregateNode(n.a, d) || hasAggregateNode(n.b, d))
+}
 func (n *cond2Node) AppendSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
 	w.WriteByte('(')
 	w.Check(appendOperand(w, n.a))
 	w.WriteString(n.op)
@@ -116,7 +328,13 @@ type cond3Node struct {
 }
 
 func (*cond3Node) boolNode() {}
+func (n *cond3Node) containsAggregate(d string) bool {
+	return n != nil && (hasAggregateNode(n.a, d) || hasAggregateNode(n.b, d) || hasAggregateNode(n.c, d))
+}
 func (n *cond3Node) AppendSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
 	w.WriteByte('(')
 	w.Check(appendOperand(w, n.a))
 	w.WriteString(n.op)
@@ -133,7 +351,21 @@ type condListNode struct {
 }
 
 func (*condListNode) boolNode() {}
+func (n *condListNode) containsAggregate(d string) bool {
+	if n == nil {
+		return false
+	}
+	for _, c := range n.conds {
+		if hasAggregateNode(c, d) {
+			return true
+		}
+	}
+	return false
+}
 func (n *condListNode) AppendSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
 	w.WriteByte('(')
 	for i, c := range n.conds {
 		if i > 0 {
@@ -199,9 +431,15 @@ func joinConditions(op string, conds []BoolExpr) BoolExpr {
 type notNode struct{ cond BoolExpr }
 
 func (*notNode) boolNode() {}
+func (n *notNode) containsAggregate(d string) bool {
+	return n != nil && hasAggregateNode(n.cond, d)
+}
 func (n *notNode) AppendSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
 	w.WriteString("NOT (")
-	w.Append(n.cond)
+	w.Check(appendNode(w, n.cond))
 	w.WriteByte(')')
 	return nil
 }
@@ -218,7 +456,13 @@ func False() BoolExpr { return staticBoolSQL("1 = 0") }
 
 type argNode struct{ val any }
 
-func (a *argNode) AppendSQL(w *ast.Writer) error { w.AddArg(a.val); return nil }
+func (a *argNode) AppendSQL(w *ast.Writer) error {
+	if a == nil {
+		return errNilExpr
+	}
+	w.AddArg(a.val)
+	return nil
+}
 
 func Val[V any](v V) ScalarExpr[V] {
 	return ScalarExpr[V]{node: &argNode{val: v}}
@@ -226,6 +470,14 @@ func Val[V any](v V) ScalarExpr[V] {
 
 type coalesceNode struct{ args []ast.Node }
 
+func (c coalesceNode) containsAggregate(d string) bool {
+	for _, a := range c.args {
+		if hasAggregateNode(a, d) {
+			return true
+		}
+	}
+	return false
+}
 func (c coalesceNode) AppendSQL(w *ast.Writer) error {
 	if len(c.args) == 0 {
 		return fmt.Errorf("deform: COALESCE requires an expression")
@@ -236,27 +488,161 @@ func (c coalesceNode) AppendSQL(w *ast.Writer) error {
 func Coalesce[V any](exprs ...Expr[V]) ScalarExpr[V] {
 	nodes := make([]ast.Node, len(exprs))
 	for i, e := range exprs {
-		nodes[i] = e
+		nodes[i] = unwrapExprNode(e)
 	}
 	return ScalarExpr[V]{node: coalesceNode{args: nodes}}
 }
 func CoalesceVal[V any](expr Expr[V], fallback V) ScalarExpr[V] { return Coalesce(expr, Val(fallback)) }
 func NullIf[V any](lhs, rhs Expr[V]) ScalarExpr[V] {
-	return ScalarExpr[V]{node: callNode{name: "NULLIF", args: []ast.Node{lhs, rhs}}}
+	return ScalarExpr[V]{node: callNode{name: "NULLIF", args: []ast.Node{unwrapExprNode(lhs), unwrapExprNode(rhs)}}}
 }
 func CastFloat[V any](expr Expr[V]) ScalarExpr[float64] {
-	return ScalarExpr[float64]{node: castNode{expr: expr, pg: "DOUBLE PRECISION", my: "DOUBLE", sq: "REAL"}}
+	return ScalarExpr[float64]{node: castNode{expr: unwrapExprNode(expr), pg: "DOUBLE PRECISION", my: "DOUBLE", sq: "REAL"}}
 }
 func CastInt[V any](expr Expr[V]) ScalarExpr[int64] {
-	return ScalarExpr[int64]{node: castNode{expr: expr, pg: "BIGINT", my: "SIGNED", sq: "INTEGER"}}
+	return ScalarExpr[int64]{node: castNode{expr: unwrapExprNode(expr), pg: "BIGINT", my: "SIGNED", sq: "INTEGER"}}
 }
 func CastText[V any](expr Expr[V]) ScalarExpr[string] {
-	return ScalarExpr[string]{node: castNode{expr: expr, pg: "TEXT", my: "CHAR", sq: "TEXT"}}
+	return ScalarExpr[string]{node: castNode{expr: unwrapExprNode(expr), pg: "TEXT", my: "CHAR", sq: "TEXT"}}
+}
+func CastBool[V any](expr Expr[V]) ScalarExpr[bool] {
+	return ScalarExpr[bool]{node: castBoolNode{expr: unwrapExprNode(expr), kind: castBoolKindOf[V]()}}
+}
+
+type castBoolKind uint8
+
+const (
+	castBoolBoolOrText castBoolKind = iota
+	castBoolInt
+	castBoolFloat
+	castBoolTextOnly
+)
+
+func castBoolKindOf[V any]() castBoolKind {
+	var zero V
+	switch any(zero).(type) {
+	case bool, *bool, sql.NullBool, *sql.NullBool, sql.Null[bool], *sql.Null[bool]:
+		return castBoolBoolOrText
+	case int, int64, int32, int16, int8, uint, uint64, uint32, uint16, uint8,
+		*int, *int64, *int32, *int16, *int8, *uint, *uint64, *uint32, *uint16, *uint8,
+		sql.NullInt64, *sql.NullInt64, sql.NullInt32, *sql.NullInt32, sql.NullInt16, *sql.NullInt16, sql.NullByte, *sql.NullByte,
+		sql.Null[int64], sql.Null[int], sql.Null[int32], sql.Null[int16], sql.Null[int8],
+		sql.Null[uint64], sql.Null[uint], sql.Null[uint32], sql.Null[uint16], sql.Null[uint8],
+		*sql.Null[int64], *sql.Null[int]:
+		return castBoolInt
+	case float64, float32, *float64, *float32, sql.NullFloat64, *sql.NullFloat64,
+		sql.Null[float64], sql.Null[float32], *sql.Null[float64]:
+		return castBoolFloat
+	case string, *string, sql.NullString, *sql.NullString, sql.Null[string], *sql.Null[string]:
+		return castBoolTextOnly
+	}
+	return classifyCastBool(reflect.TypeFor[V]())
+}
+
+func classifyCastBool(t reflect.Type) castBoolKind {
+	if t == nil {
+		return castBoolBoolOrText
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return castBoolBoolOrText
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return castBoolInt
+	case reflect.Float32, reflect.Float64:
+		return castBoolFloat
+	case reflect.String:
+		return castBoolTextOnly
+	case reflect.Struct:
+		// Inspect sql.Null* and sql.Null[T] wrapper structs by their value field type.
+		if f, ok := t.FieldByName("Valid"); ok && f.Type.Kind() == reflect.Bool {
+			if vf, ok := t.FieldByName("V"); ok {
+				return classifyCastBool(vf.Type)
+			}
+			for i := 0; i < t.NumField(); i++ {
+				sf := t.Field(i)
+				if sf.Name != "Valid" {
+					return classifyCastBool(sf.Type)
+				}
+			}
+		}
+	}
+	return castBoolBoolOrText
+}
+
+type castBoolNode struct {
+	expr ast.Node
+	kind castBoolKind
+}
+
+func (c castBoolNode) containsAggregate(d string) bool { return hasAggregateNode(c.expr, d) }
+
+func (c castBoolNode) AppendSQL(w *ast.Writer) error {
+	name := ""
+	if w.Dialect() != nil {
+		name = w.Dialect().Name()
+	}
+	if c.kind == castBoolTextOnly && (name == "mysql" || name == "sqlite") {
+		typ := "TEXT"
+		if name == "mysql" {
+			typ = "CHAR"
+		}
+		w.WriteString("(LOWER(CAST(")
+		w.Check(appendNode(w, c.expr))
+		w.WriteString(" AS ")
+		w.WriteString(typ)
+		w.WriteString(")) IN ('true', 't', '1', 'yes', 'y', 'on'))")
+		return nil
+	}
+	var typ string
+	switch {
+	case c.kind == castBoolFloat:
+		switch name {
+		case "mysql":
+			typ = "DOUBLE"
+		case "sqlite":
+			typ = "REAL"
+		default:
+			typ = "DOUBLE PRECISION"
+		}
+	case c.kind == castBoolInt || name == "mysql" || name == "sqlite":
+		switch name {
+		case "mysql":
+			typ = "SIGNED"
+		case "sqlite":
+			typ = "INTEGER"
+		default:
+			typ = "BIGINT"
+		}
+	default:
+		w.WriteString("CAST(")
+		w.Check(appendNode(w, c.expr))
+		w.WriteString(" AS BOOLEAN)")
+		return nil
+	}
+	w.WriteString("(CAST(")
+	w.Check(appendNode(w, c.expr))
+	w.WriteString(" AS ")
+	w.WriteString(typ)
+	w.WriteString(") <> 0)")
+	return nil
 }
 
 type callNode struct {
 	name string
 	args []ast.Node
+}
+
+func (c callNode) containsAggregate(d string) bool {
+	for _, a := range c.args {
+		if hasAggregateNode(a, d) {
+			return true
+		}
+	}
+	return isAggregateFuncName(c.name)
 }
 
 func (c callNode) AppendSQL(w *ast.Writer) error {
@@ -266,7 +652,7 @@ func (c callNode) AppendSQL(w *ast.Writer) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		w.Append(e)
+		w.Check(appendNode(w, e))
 	}
 	w.WriteByte(')')
 	return nil
@@ -277,9 +663,11 @@ type castNode struct {
 	pg, my, sq string
 }
 
+func (c castNode) containsAggregate(d string) bool { return hasAggregateNode(c.expr, d) }
+
 func (c castNode) AppendSQL(w *ast.Writer) error {
 	w.WriteString("CAST(")
-	w.Append(c.expr)
+	w.Check(appendNode(w, c.expr))
 	typ := c.pg
 	switch w.Dialect().Name() {
 	case "mysql":
@@ -295,18 +683,24 @@ func (c castNode) AppendSQL(w *ast.Writer) error {
 
 type caseBranch[V any] struct {
 	cond BoolExpr
-	then Expr[V]
+	then ast.Node
 }
 
 // CaseBuilder is immutable: When returns an independent branch of the CASE.
-type CaseBuilder[V any] struct{ branches []caseBranch[V] }
+type CaseBuilder[V any] struct {
+	branches []caseBranch[V]
+	err      error
+}
 
 type caseNode[V any] struct {
 	branches  []caseBranch[V]
-	otherwise Expr[V]
+	otherwise ast.Node
 }
 
 func (c *caseNode[V]) AppendSQL(w *ast.Writer) error {
+	if c == nil {
+		return errNilExpr
+	}
 	w.WriteString("CASE")
 	for _, branch := range c.branches {
 		w.WriteString(" WHEN ")
@@ -314,36 +708,109 @@ func (c *caseNode[V]) AppendSQL(w *ast.Writer) error {
 		if isNoOp(cond) {
 			cond = True()
 		}
-		w.Append(cond)
+		w.Check(appendNode(w, cond))
 		w.WriteString(" THEN ")
-		w.Append(branch.then)
+		w.Check(appendNode(w, branch.then))
 	}
 	if c.otherwise != nil {
 		w.WriteString(" ELSE ")
-		w.Append(c.otherwise)
+		w.Check(appendNode(w, c.otherwise))
 	}
 	w.WriteString(" END")
 	return nil
 }
 
+func (c *caseNode[V]) containsAggregate(d string) bool {
+	if c == nil {
+		return false
+	}
+	for _, branch := range c.branches {
+		if hasAggregateNode(branch.cond, d) || hasAggregateNode(branch.then, d) {
+			return true
+		}
+	}
+	return c.otherwise != nil && hasAggregateNode(c.otherwise, d)
+}
+func (c *caseNode[V]) sameOrderNode(other ast.Node) bool {
+	vb, ok := other.(*caseNode[V])
+	if !ok || c == nil || vb == nil || len(c.branches) != len(vb.branches) || !sameOrderNode(c.otherwise, vb.otherwise) {
+		return false
+	}
+	for i := range c.branches {
+		if !sameOrderNode(c.branches[i].cond, vb.branches[i].cond) || !sameOrderNode(c.branches[i].then, vb.branches[i].then) {
+			return false
+		}
+	}
+	return true
+}
+
 func When[V any](cond BoolExpr, then Expr[V]) *CaseBuilder[V] {
-	return &CaseBuilder[V]{branches: []caseBranch[V]{{cond: cond, then: then}}}
+	return &CaseBuilder[V]{branches: []caseBranch[V]{{cond: cond, then: unwrapExprNode(then)}}}
 }
 func (b *CaseBuilder[V]) When(cond BoolExpr, then Expr[V]) *CaseBuilder[V] {
-	return &CaseBuilder[V]{branches: append(ast.CloneSlice(b.branches), caseBranch[V]{cond: cond, then: then})}
+	if b == nil {
+		return &CaseBuilder[V]{err: errNilExpr}
+	}
+	if b.err != nil {
+		return &CaseBuilder[V]{err: b.err}
+	}
+	return &CaseBuilder[V]{branches: append(ast.CloneSlice(b.branches), caseBranch[V]{cond: cond, then: unwrapExprNode(then)})}
 }
-func (b *CaseBuilder[V]) Else(expr Expr[V]) ScalarExpr[V] { return b.end(expr) }
-func (b *CaseBuilder[V]) End() ScalarExpr[V]              { return b.end(nil) }
-func (b *CaseBuilder[V]) end(otherwise Expr[V]) ScalarExpr[V] {
+func (b *CaseBuilder[V]) Else(expr Expr[V]) ScalarExpr[V] {
+	if b == nil {
+		return ScalarExpr[V]{node: errorNode{err: errNilExpr}}
+	}
+	if b.err != nil {
+		return ScalarExpr[V]{node: errorNode{err: b.err}}
+	}
+	n, err := unwrapExpr(expr)
+	if err != nil {
+		return ScalarExpr[V]{node: errorNode{err: err}}
+	}
+	return b.end(n)
+}
+func (b *CaseBuilder[V]) End() ScalarExpr[V] { return b.end(nil) }
+func (b *CaseBuilder[V]) end(otherwise ast.Node) ScalarExpr[V] {
+	if b == nil {
+		return ScalarExpr[V]{node: errorNode{err: errNilExpr}}
+	}
+	if b.err != nil {
+		return ScalarExpr[V]{node: errorNode{err: b.err}}
+	}
 	return ScalarExpr[V]{node: &caseNode[V]{branches: b.branches, otherwise: otherwise}}
 }
 
 // Raw interpolates nodes and tables, binds ordinary values, and escapes ?? as ?.
 func Raw[V any](tpl string, args ...any) ScalarExpr[V] {
-	return ScalarExpr[V]{node: rawNode{tpl: tpl, args: slices.Clone(args)}}
+	return ScalarExpr[V]{node: newRawNode(tpl, args)}
 }
 func RawCond(tpl string, args ...any) BoolExpr {
-	return rawCondition{rawNode{tpl: tpl, args: slices.Clone(args)}}
+	return rawCondition{newRawNode(tpl, args)}
+}
+
+func newRawNode(tpl string, args []any) rawNode {
+	if len(args) == 0 {
+		return rawNode{tpl: tpl}
+	}
+	cloned := slices.Clone(args)
+	for i, arg := range cloned {
+		switch v := arg.(type) {
+		case *SubQuery:
+			if v == nil {
+				cloned[i] = errorNode{err: errNilExpr}
+			}
+		case TableSource:
+			norm := normalizeSource(v)
+			if norm == nil {
+				cloned[i] = errorNode{err: errNilExpr}
+			} else {
+				cloned[i] = norm
+			}
+		case ast.Node:
+			cloned[i] = sanitizeNode(v)
+		}
+	}
+	return rawNode{tpl: tpl, args: cloned}
 }
 
 type rawCondition struct{ rawNode }
@@ -355,6 +822,8 @@ type rawNode struct {
 	args []any
 }
 
+func (r rawNode) containsAggregate(d string) bool { return rawHasAggregate(r.tpl, r.args, d) }
+
 func (r rawNode) appendOperandSQL(w *ast.Writer) error {
 	w.WriteByte('(')
 	w.Check(r.AppendSQL(w))
@@ -362,48 +831,281 @@ func (r rawNode) appendOperandSQL(w *ast.Writer) error {
 	return nil
 }
 
-func (r rawNode) AppendSQL(w *ast.Writer) error {
+func (rawNode) appendArg(w *ast.Writer, rawArg any) error {
+	switch arg := rawArg.(type) {
+	case *SubQuery:
+		if arg == nil {
+			return errNilExpr
+		}
+		if arg.cte || strings.TrimSpace(arg.TableAST().Name) != "" {
+			w.Check(arg.AppendTableSQL(w))
+		} else {
+			w.Append(arg)
+		}
+	case ast.Node:
+		w.Append(arg)
+	case TableSource:
+		if arg == nil {
+			return errNilExpr
+		}
+		w.Check(arg.AppendTableSQL(w))
+	default:
+		w.AddArg(arg)
+	}
+	return nil
+}
+
+func countSimpleRawPlaceholders(tpl string) int {
 	count := 0
-	for i := 0; i < len(r.tpl); i++ {
-		if r.tpl[i] != '?' {
+	for rem := tpl; ; {
+		i := strings.IndexByte(rem, '?')
+		if i < 0 {
+			return count
+		}
+		if i+1 < len(rem) && rem[i+1] == '?' {
+			rem = rem[i+2:]
 			continue
 		}
-		if i+1 < len(r.tpl) && r.tpl[i+1] == '?' {
-			i++
-		} else {
-			count++
-		}
+		count++
+		rem = rem[i+1:]
 	}
+}
+
+func (r rawNode) appendSimple(w *ast.Writer) error {
+	if countSimpleRawPlaceholders(r.tpl) != len(r.args) {
+		return ErrRawArgMismatch
+	}
+	argIdx := 0
+	for rem := r.tpl; ; {
+		i := strings.IndexByte(rem, '?')
+		if i < 0 {
+			if rem != "" {
+				w.WriteString(rem)
+			}
+			return nil
+		}
+		if i > 0 {
+			w.WriteString(rem[:i])
+		}
+		if i+1 < len(rem) && rem[i+1] == '?' {
+			w.WriteByte('?')
+			rem = rem[i+2:]
+			continue
+		}
+		if err := r.appendArg(w, r.args[argIdx]); err != nil {
+			return err
+		}
+		argIdx++
+		rem = rem[i+1:]
+	}
+}
+
+func (r rawNode) AppendSQL(w *ast.Writer) error {
+	// Fast-path plain templates with zero quotes, comments, or PG dollar-quotes.
+	if strings.IndexAny(r.tpl, "'\"`-$#/") < 0 {
+		return r.appendSimple(w)
+	}
+	dialectName := ""
+	if w != nil && w.Dialect() != nil {
+		dialectName = w.Dialect().Name()
+	}
+	count := countRawPlaceholders(r.tpl, dialectName)
 	if count != len(r.args) {
 		return ErrRawArgMismatch
 	}
 	argIndex := 0
-	for i := 0; i < len(r.tpl); i++ {
-		if r.tpl[i] != '?' {
-			w.WriteByte(r.tpl[i])
-			continue
-		}
-		if i+1 < len(r.tpl) && r.tpl[i+1] == '?' {
-			w.WriteByte('?')
-			i++
-			continue
-		}
-		switch arg := r.args[argIndex].(type) {
-		case *SubQuery:
-			if arg.cte || strings.TrimSpace(arg.TableAST().Name) != "" {
-				w.Check(arg.AppendTableSQL(w))
-			} else {
-				w.Append(arg)
-			}
-		case ast.Node:
-			w.Append(arg)
-		case TableSource:
-			w.Check(arg.AppendTableSQL(w))
-		default:
-			w.AddArg(arg)
-		}
+	return scanRawSQL(r.tpl, dialectName, func(seg string) {
+		w.WriteString(seg)
+	}, func() {
+		w.WriteByte('?')
+	}, func() error {
+		err := r.appendArg(w, r.args[argIndex])
 		argIndex++
+		return err
+	})
+}
+
+func isRawIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func matchPGDollarTag(tpl string, start int) (string, bool) {
+	if start+1 >= len(tpl) || tpl[start] != '$' {
+		return "", false
 	}
+	if tpl[start+1] == '$' {
+		return "$$", true
+	}
+	c := tpl[start+1]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+		return "", false
+	}
+	for j := start + 2; j < len(tpl); j++ {
+		b := tpl[j]
+		if b == '$' {
+			return tpl[start : j+1], true
+		}
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func countRawPlaceholders(tpl, dialectName string) int {
+	count := 0
+	_ = scanRawSQL(tpl, dialectName, nil, nil, func() error {
+		count++
+		return nil
+	})
+	return count
+}
+
+func scanRawSQL(tpl, dialectName string, onLit func(string), onEscapedQ func(), onPlaceholder func() error) error {
+	return scanRawCodeAndLiterals(tpl, dialectName, true, onLit, onEscapedQ, onPlaceholder)
+}
+
+// scanRawCodeAndLiterals lexes SQL literals, quoted identifiers, and comments so '?'
+// inside them is skipped as literal text; when emitQuoted is false, only unquoted
+// SQL code tokens are emitted to onLit (used by rawHasAggregate).
+func scanRawCodeAndLiterals(tpl, dialectName string, emitQuoted bool, onLit func(string), onEscapedQ func(), onPlaceholder func() error) error {
+	emitLit := func(s string) {
+		if onLit != nil && s != "" {
+			onLit(s)
+		}
+	}
+	litStart := 0
+	pg := dialectName == "postgresql"
+	mysql := dialectName == "mysql"
+	n := len(tpl)
+	i := 0
+	skipSection := func(start int, advance func()) {
+		if !emitQuoted {
+			emitLit(tpl[litStart:start])
+			if onLit != nil {
+				onLit(" ")
+			}
+		}
+		advance()
+		if !emitQuoted {
+			litStart = i
+		}
+	}
+	for i < n {
+		switch b := tpl[i]; b {
+		case '\'':
+			allowBackslash := mysql || (pg && i > 0 && (tpl[i-1] == 'E' || tpl[i-1] == 'e') && (i == 1 || !isRawIdentChar(tpl[i-2])))
+			skipSection(i, func() {
+				i++
+				for i < n {
+					if allowBackslash && tpl[i] == '\\' {
+						i += 2
+						continue
+					}
+					if tpl[i] == '\'' {
+						i++
+						if i < n && tpl[i] == '\'' {
+							i++
+							continue
+						}
+						break
+					}
+					i++
+				}
+			})
+		case '"', '`':
+			q := b
+			skipSection(i, func() {
+				i++
+				for i < n {
+					if tpl[i] == q {
+						i++
+						if i < n && tpl[i] == q {
+							i++
+							continue
+						}
+						break
+					}
+					i++
+				}
+			})
+		case '-':
+			if i+1 < n && tpl[i+1] == '-' {
+				skipSection(i, func() {
+					i += 2
+					for i < n && tpl[i] != '\n' {
+						i++
+					}
+				})
+				continue
+			}
+			i++
+		case '#':
+			if mysql {
+				skipSection(i, func() {
+					i++
+					for i < n && tpl[i] != '\n' {
+						i++
+					}
+				})
+				continue
+			}
+			i++
+		case '/':
+			if i+1 < n && tpl[i+1] == '*' {
+				skipSection(i, func() {
+					i += 2
+					depth := 1
+					for i < n && depth > 0 {
+						if pg && i+1 < n && tpl[i] == '/' && tpl[i+1] == '*' {
+							depth++
+							i += 2
+							continue
+						}
+						if i+1 < n && tpl[i] == '*' && tpl[i+1] == '/' {
+							depth--
+							i += 2
+							continue
+						}
+						i++
+					}
+				})
+				continue
+			}
+			i++
+		case '$':
+			if pg {
+				if tag, ok := matchPGDollarTag(tpl, i); ok {
+					skipSection(i, func() {
+						if endRel := strings.Index(tpl[i+len(tag):], tag); endRel >= 0 {
+							i += len(tag) + endRel + len(tag)
+						} else {
+							i = n
+						}
+					})
+					continue
+				}
+			}
+			i++
+		case '?':
+			emitLit(tpl[litStart:i])
+			if i+1 < n && tpl[i+1] == '?' {
+				if onEscapedQ != nil {
+					onEscapedQ()
+				}
+				i += 2
+			} else {
+				if err := onPlaceholder(); err != nil {
+					return err
+				}
+				i++
+			}
+			litStart = i
+		default:
+			i++
+		}
+	}
+	emitLit(tpl[litStart:])
 	return nil
 }
 

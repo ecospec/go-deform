@@ -90,11 +90,11 @@ func TestWrite_InsertGoldens(t *testing.T) {
 			}
 			id := func(s string) string { return quote + s + quote }
 			q := c.Insert(u).Set(u.ID, int64(0)).Set(u.Name, "").SetOpt(u.Name, new("Bob")).SetOpt(u.Name, (*string)(nil)).SetNull(u.ManagerID).SetJSON(u.Data, exprMeta{VIP: 3}).SetExpr(u.Balance, u.Balance.Add(2))
-			p2, p3, p4, p5 := tt.p, tt.p, tt.p, tt.p
+			p2, p3, p4 := tt.p, tt.p, tt.p
 			if tt.name == "pg" {
-				p2, p3, p4, p5 = "$2", "$3", "$4", "$5"
+				p2, p3, p4 = "$2", "$3", "$4"
 			}
-			checkWrite(t, q, "INSERT INTO "+tt.table+" ("+id("id")+", "+id("name")+", "+id("name")+", "+id("manager_id")+", "+id("meta")+", "+id("balance")+") VALUES ("+tt.p+", "+p2+", "+p3+", NULL, "+p4+", ("+id("users")+"."+id("balance")+" + "+p5+"))", int64(0), "", "Bob", NewJSON(exprMeta{VIP: 3}), int64(2))
+			checkWrite(t, q, "INSERT INTO "+tt.table+" ("+id("id")+", "+id("name")+", "+id("manager_id")+", "+id("meta")+", "+id("balance")+") VALUES ("+tt.p+", "+p2+", NULL, "+p3+", ("+id("users")+"."+id("balance")+" + "+p4+"))", int64(0), "Bob", NewJSON(exprMeta{VIP: 3}), int64(2))
 			checkWrite(t, c.Insert(u).Set(u.Name, "x").OnConflict(u.Name).DoNothing(), "INSERT INTO "+tt.table+" ("+id("name")+") VALUES ("+tt.p+")"+map[bool]string{true: " ON DUPLICATE KEY UPDATE `name` = `name`", false: " ON CONFLICT (\"name\") DO NOTHING"}[tt.d.Name() == "mysql"], "x")
 		})
 	}
@@ -119,9 +119,9 @@ func TestWrite_ConflictGoldens(t *testing.T) {
 	checkWrite(t, my.Insert(u).Set(u.Name, "a").OnConflict(u.Name).DoUpdate().SetExcluded(u.Name), "INSERT INTO `users` (`name`) VALUES (?) AS `_excluded` ON DUPLICATE KEY UPDATE `name` = `_excluded`.`name`", "a")
 	checkWrite(t, legacy.Insert(u).Set(u.Name, "a").OnConflict(u.Name).DoUpdate().SetExcluded(u.Name), "INSERT INTO `users` (`name`) VALUES (?) ON DUPLICATE KEY UPDATE `name` = VALUES(`name`)", "a")
 	checkWrite(t, my.Insert(u).Set(u.Name, "a").OnConflict().DoNothing(), "INSERT INTO `users` (`name`) VALUES (?) ON DUPLICATE KEY UPDATE `name` = `name`", "a")
-	checkWrite(t, pg.Insert(u).Set(u.Name, "a").OnConflict().DoUpdate().SetOpt(u.Name, nil).SetOpt(u.Name, new("Bob")).SetNull(u.ManagerID).SetNull(u.Data).SetJSON(u.Data, exprMeta{}).SetExpr(u.Balance, Val(int64(0))).Done(), `INSERT INTO "auth"."users" ("name") VALUES ($1) ON CONFLICT DO UPDATE SET "name" = $2, "manager_id" = NULL, "meta" = NULL, "meta" = $3, "balance" = $4`, "a", "Bob", NewJSON(exprMeta{}), int64(0))
+	checkWrite(t, pg.Insert(u).Set(u.Name, "a").OnConflict(u.Name).DoUpdate().SetOpt(u.Name, nil).SetOpt(u.Name, new("Bob")).SetNull(u.ManagerID).SetNull(u.Data).SetJSON(u.Data, exprMeta{}).SetExpr(u.Balance, Val(int64(0))).Done(), `INSERT INTO "auth"."users" ("name") VALUES ($1) ON CONFLICT ("name") DO UPDATE SET "name" = $2, "manager_id" = NULL, "meta" = $3, "balance" = $4`, "a", "Bob", NewJSON(exprMeta{}), int64(0))
 	for _, q := range []writeSQL{
-		sq.Insert(u).Set(u.Name, "a").OnConflictConstraint("uk").DoNothing(), my.Insert(u).Set(u.Name, "a").OnConflictConstraint("uk").DoNothing(), my.Insert(u).Set(u.Name, "a").OnConflict(u.Name).IndexWhere(u.ID.Gt(0)).DoNothing(), my.Insert(u).Set(u.Name, "a").OnConflict().DoUpdate().SetExcluded(u.Name).Where(u.ID.Gt(0)),
+		sq.Insert(u).Set(u.Name, "a").OnConflictConstraint("uk").DoNothing(), my.Insert(u).Set(u.Name, "a").OnConflictConstraint("uk").DoNothing(), my.Insert(u).Set(u.Name, "a").OnConflict(u.Name).IndexWhere(u.ID.Gt(0)).DoNothing(), my.Insert(u).Set(u.Name, "a").OnConflict().DoUpdate().SetExcluded(u.Name).Where(u.ID.Gt(0)), pg.Insert(u).Set(u.Name, "a").OnConflict().DoUpdate().Set(u.Balance, int64(0)),
 	} {
 		writeError(t, q, ErrUnsupportedByDialect)
 	}

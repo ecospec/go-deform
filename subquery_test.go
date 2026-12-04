@@ -188,7 +188,7 @@ func TestSelect_CountSQLAndCopyOnWrite(t *testing.T) {
 		{"distinct", base.Distinct(), `SELECT COUNT(*) FROM (SELECT DISTINCT "ids"."id" FROM "ids" WHERE "ids"."id" > $2) AS "_deform_cnt"`, []any{"cte", int64(1)}},
 		{"distinct on", base.DistinctOn(id), `SELECT COUNT(*) FROM (SELECT DISTINCT ON ("ids"."id") "ids"."id" FROM "ids" WHERE "ids"."id" > $2) AS "_deform_cnt"`, []any{"cte", int64(1)}},
 		{"group", base.GroupBy(id).Having(CountAll().Gt(2)), `SELECT COUNT(*) FROM (SELECT "ids"."id" FROM "ids" WHERE "ids"."id" > $2 GROUP BY "ids"."id" HAVING COUNT(*) > $3) AS "_deform_cnt"`, []any{"cte", int64(1), int64(2)}},
-		{"union", c.SelectCol(id).From(cte).Where(id.Gt(1)).Union(SelectCol(Val(int64(9)))).OrderBy(id.Desc()).Limit(5).Offset(2).ForUpdate(), `SELECT COUNT(*) FROM (SELECT "ids"."id" FROM "ids" WHERE "ids"."id" > $2 UNION SELECT $3) AS "_deform_cnt"`, []any{"cte", int64(1), int64(9)}},
+		{"union", c.SelectCol(id).From(cte).Where(id.Gt(1)).Union(SelectCol(Val(int64(9)))).OrderBy(id.Desc()).Limit(5).Offset(2), `SELECT COUNT(*) FROM (SELECT "ids"."id" FROM "ids" WHERE "ids"."id" > $2 UNION SELECT $3) AS "_deform_cnt"`, []any{"cte", int64(1), int64(9)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, beforeArgs, err := tc.q.ToSQL()
@@ -477,5 +477,42 @@ func TestTuple_LateralPreservesOneValues(t *testing.T) {
 	_, _, _, _, _, err = c.Select5(Val(1), Val(2), Val(3), Val(4), Val(5)).JoinLateral(sub, True()).LeftJoinLateral(sub, True()).OneValues(t.Context())
 	if !errors.Is(err, ErrNoExecutor) {
 		t.Fatal(err)
+	}
+}
+
+func TestSubBuilder_NullColAndNullColAs(t *testing.T) {
+	u := usersForExpr()
+	cb := NewCTE("c")
+	mgr := cb.NullCol(u.ManagerID)
+	note := cb.NullColAs(NullIf(u.Name, Val("")), "opt_name")
+	var _ NullableCol = mgr
+	var _ NullableCol = note
+	cte := cb.From(u)
+
+	q := NewBuilder(postgres.New()).With(cte).
+		Select2(mgr, note).From(cte).
+		Where(mgr.IsNull(), note.IsNotNull())
+	got, args, err := q.ToSQL()
+	if err != nil {
+		t.Fatalf("CTE NullCol ToSQL failed: %v", err)
+	}
+	want := `WITH "c" AS (SELECT "users"."manager_id", NULLIF("users"."name", $1) AS "opt_name" FROM "auth"."users") SELECT "c"."manager_id", "c"."opt_name" FROM "c" WHERE ("c"."manager_id" IS NULL AND "c"."opt_name" IS NOT NULL)`
+	if got != want || !slices.Equal(args, []any{""}) {
+		t.Fatalf("got %q %v, want %q", got, args, want)
+	}
+
+	// Duplicate column registration error.
+	dupCB := NewCTE("dup")
+	_ = dupCB.NullCol(u.ManagerID)
+	_ = dupCB.NullColAs(u.Name, "manager_id")
+	if _, _, err := NewBuilder(postgres.New()).With(dupCB.From(u)).SelectCol(Val(1)).From(u).ToSQL(); err == nil {
+		t.Fatal("expected duplicate NullColAs error")
+	}
+
+	// Nil expression in NullColAs propagates error instead of panicking.
+	nilCB := NewCTE("bad")
+	badCol := nilCB.NullColAs(Expr[string](nil), "x")
+	if _, _, err := NewBuilder(postgres.New()).With(nilCB.From(u)).SelectCol(badCol).From(nilCB.From(u)).ToSQL(); err == nil {
+		t.Fatal("expected nil expr error in NullColAs")
 	}
 }

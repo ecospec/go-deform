@@ -1,11 +1,13 @@
 package dialect_test
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unique"
 
 	"github.com/ecospec/go-deform"
@@ -79,10 +81,10 @@ func TestDialect_JSONPath(t *testing.T) {
 		kind       ast.JSONValueKind
 		pg, my, sq string
 	}{
-		{ast.JSONText, `(payload #>> '{a,b}')`, "JSON_UNQUOTE(JSON_EXTRACT(payload, '$.a.b'))", "CAST(json_extract(payload, '$.a.b') AS TEXT)"},
-		{ast.JSONInt, `(payload #>> '{a,b}')::bigint`, "CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.a.b')) AS SIGNED)", "CAST(json_extract(payload, '$.a.b') AS INTEGER)"},
-		{ast.JSONFloat, `(payload #>> '{a,b}')::double precision`, "CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.a.b')) AS DOUBLE)", "CAST(json_extract(payload, '$.a.b') AS REAL)"},
-		{ast.JSONBool, `(payload #>> '{a,b}')::boolean`, "CAST(JSON_EXTRACT(payload, '$.a.b') AS SIGNED)", "CAST(json_extract(payload, '$.a.b') AS INTEGER)"},
+		{ast.JSONText, `(payload #>> '{a,b}')`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(payload, '$.a.b')) = 'NULL' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(payload, '$.a.b')) END)", "CAST(json_extract(payload, '$.a.b') AS TEXT)"},
+		{ast.JSONInt, `(payload #>> '{a,b}')::bigint`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(payload, '$.a.b')) = 'NULL' THEN NULL ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.a.b')) AS SIGNED) END)", "CAST(json_extract(payload, '$.a.b') AS INTEGER)"},
+		{ast.JSONFloat, `(payload #>> '{a,b}')::double precision`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(payload, '$.a.b')) = 'NULL' THEN NULL ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.a.b')) AS DOUBLE) END)", "CAST(json_extract(payload, '$.a.b') AS REAL)"},
+		{ast.JSONBool, `(payload #>> '{a,b}')::boolean`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(payload, '$.a.b')) = 'NULL' THEN NULL ELSE CAST(JSON_EXTRACT(payload, '$.a.b') AS SIGNED) END)", "CAST(json_extract(payload, '$.a.b') AS INTEGER)"},
 		{ast.JSONRaw, `(payload #> '{a,b}')`, "JSON_EXTRACT(payload, '$.a.b')", "(payload -> '$.a.b')"},
 	} {
 		for _, dt := range []struct {
@@ -344,5 +346,39 @@ func assertSQL(t *testing.T, d dialect.Dialect, node ast.Node, want string, want
 	sql, args, err := ast.Compile(d, node)
 	if err != nil || sql != want || !slices.Equal(args, wantArgs) {
 		t.Fatalf("got %q %v %v; want %q %v", sql, args, err, want, wantArgs)
+	}
+}
+
+func TestDialect_SQLiteTimeArgNormalization(t *testing.T) {
+	zone := time.FixedZone("UTC+8", 8*3600)
+	ts := time.Date(2026, 5, 6, 15, 4, 5, 123456000, zone)
+	want := "2026-05-06 07:04:05.123456"
+
+	dDefault := sqlite.New().(ast.ArgNormalizer)
+	if got := dDefault.NormalizeArg(ts); got != want {
+		t.Fatalf("NormalizeArg(time) = %#v, want %q", got, want)
+	}
+	if got := dDefault.NormalizeArg(&ts); got != want {
+		t.Fatalf("NormalizeArg(*time) = %#v, want %q", got, want)
+	}
+	if got := dDefault.NormalizeArg((*time.Time)(nil)); got != nil {
+		t.Fatalf("NormalizeArg(nil *time) = %#v, want nil", got)
+	}
+	if got := dDefault.NormalizeArg(sql.NullTime{Time: ts, Valid: true}); got != want {
+		t.Fatalf("NormalizeArg(NullTime valid) = %#v, want %q", got, want)
+	}
+	if got := dDefault.NormalizeArg(sql.NullTime{}); got != nil {
+		t.Fatalf("NormalizeArg(NullTime invalid) = %#v, want nil", got)
+	}
+	if got := dDefault.NormalizeArg(sql.Null[time.Time]{V: ts, Valid: true}); got != want {
+		t.Fatalf("NormalizeArg(Null[Time] valid) = %#v, want %q", got, want)
+	}
+	if got := dDefault.NormalizeArg(sql.Null[time.Time]{}); got != nil {
+		t.Fatalf("NormalizeArg(Null[Time] invalid) = %#v, want nil", got)
+	}
+
+	dPreserved := sqlite.New(sqlite.WithPreserveTimeArg()).(ast.ArgNormalizer)
+	if got, ok := dPreserved.NormalizeArg(ts).(time.Time); !ok || !got.Equal(ts) {
+		t.Fatalf("WithPreserveTimeArg NormalizeArg = %#v, want original time.Time", got)
 	}
 }

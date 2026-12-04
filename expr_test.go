@@ -1,6 +1,7 @@
 package deform
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -456,12 +457,12 @@ func TestJSONExpr_TypedPaths(t *testing.T) {
 		node       ast.Node
 		pg, my, sq string
 	}{
-		{u.Data.PathText("$.name"), `("users"."meta" #>> '{name}')`, "JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.name'))", `CAST(json_extract("users"."meta", '$.name') AS TEXT)`},
-		{u.Data.PathInt("$.vip_level").Gte(3), `("users"."meta" #>> '{vip_level}')::bigint >= $1`, "CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.vip_level')) AS SIGNED) >= ?", `CAST(json_extract("users"."meta", '$.vip_level') AS INTEGER) >= ?`},
-		{u.Data.PathFloat("$.score"), `("users"."meta" #>> '{score}')::double precision`, "CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.score')) AS DOUBLE)", `CAST(json_extract("users"."meta", '$.score') AS REAL)`},
-		{u.Data.PathBool("$.active"), `("users"."meta" #>> '{active}')::boolean`, "CAST(JSON_EXTRACT(`users`.`meta`, '$.active') AS SIGNED)", `CAST(json_extract("users"."meta", '$.active') AS INTEGER)`},
+		{u.Data.PathText("$.name"), `("users"."meta" #>> '{name}')`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`users`.`meta`, '$.name')) = 'NULL' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.name')) END)", `CAST(json_extract("users"."meta", '$.name') AS TEXT)`},
+		{u.Data.PathInt("$.vip_level").Gte(3), `("users"."meta" #>> '{vip_level}')::bigint >= $1`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`users`.`meta`, '$.vip_level')) = 'NULL' THEN NULL ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.vip_level')) AS SIGNED) END) >= ?", `CAST(json_extract("users"."meta", '$.vip_level') AS INTEGER) >= ?`},
+		{u.Data.PathFloat("$.score"), `("users"."meta" #>> '{score}')::double precision`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`users`.`meta`, '$.score')) = 'NULL' THEN NULL ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.score')) AS DOUBLE) END)", `CAST(json_extract("users"."meta", '$.score') AS REAL)`},
+		{u.Data.PathBool("$.active"), `("users"."meta" #>> '{active}')::boolean`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`users`.`meta`, '$.active')) = 'NULL' THEN NULL ELSE CAST(JSON_EXTRACT(`users`.`meta`, '$.active') AS SIGNED) END)", `CAST(json_extract("users"."meta", '$.active') AS INTEGER)`},
 		{u.Data.Path[exprMeta]("$"), `("users"."meta" #> '{}')`, "JSON_EXTRACT(`users`.`meta`, '$')", `("users"."meta" -> '$')`},
-		{u.Data.Path[vipLevel]("$.vip_level"), `("users"."meta" #>> '{vip_level}')::bigint`, "CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.vip_level')) AS SIGNED)", `CAST(json_extract("users"."meta", '$.vip_level') AS INTEGER)`},
+		{u.Data.Path[vipLevel]("$.vip_level"), `("users"."meta" #>> '{vip_level}')::bigint`, "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`users`.`meta`, '$.vip_level')) = 'NULL' THEN NULL ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.vip_level')) AS SIGNED) END)", `CAST(json_extract("users"."meta", '$.vip_level') AS INTEGER)`},
 	} {
 		for _, dt := range []struct {
 			d    ast.DialectSpec
@@ -509,5 +510,60 @@ func TestExpr_OverrideAndErrorPropagation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestExpr_CastBoolJSONPathSwitchesAndRawFastPath(t *testing.T) {
+	u := usersForExpr()
+	pg, my, sq := postgres.New(), mysql.New(), sqlite.New()
+
+	// Fast-switch CastBool types (zero-reflect) + custom fallback type.
+	type customBoolInt int16
+	castCases := []struct {
+		name string
+		expr ast.Node
+		want string
+	}{
+		{"int", CastBool(Val(int(1))), "SELECT (CAST($1 AS BIGINT) <> 0)"},
+		{"int8", CastBool(Val(int8(1))), "SELECT (CAST($1 AS BIGINT) <> 0)"},
+		{"int16", CastBool(Val(int16(1))), "SELECT (CAST($1 AS BIGINT) <> 0)"},
+		{"uint64", CastBool(Val(uint64(1))), "SELECT (CAST($1 AS BIGINT) <> 0)"},
+		{"float32", CastBool(Val(float32(1.5))), "SELECT (CAST($1 AS DOUBLE PRECISION) <> 0)"},
+		{"sql.NullBool", CastBool(Val(sql.NullBool{Bool: true, Valid: true})), "SELECT CAST($1 AS BOOLEAN)"},
+		{"sql.NullString", CastBool(Val(sql.NullString{String: "true", Valid: true})), "SELECT CAST($1 AS BOOLEAN)"},
+		{"sql.NullFloat64", CastBool(Val(sql.NullFloat64{Float64: 1.5, Valid: true})), "SELECT (CAST($1 AS DOUBLE PRECISION) <> 0)"},
+		{"sql.Null[int64]", CastBool(Val(sql.Null[int64]{V: 1, Valid: true})), "SELECT (CAST($1 AS BIGINT) <> 0)"},
+		{"sql.Null[bool]", CastBool(Val(sql.Null[bool]{V: true, Valid: true})), "SELECT CAST($1 AS BOOLEAN)"},
+		{"customInt16", CastBool(Val(customBoolInt(1))), "SELECT (CAST($1 AS BIGINT) <> 0)"},
+	}
+	pgB := NewBuilder(pg)
+	for _, tc := range castCases {
+		got, _, err := pgB.SelectCol(ScalarExpr[bool]{node: tc.expr}).ToSQL()
+		if err != nil || got != tc.want {
+			t.Fatalf("CastBool %s = %q err=%v, want %q", tc.name, got, err, tc.want)
+		}
+	}
+	checkExprSQL(t, my, CastBool(Val(uint16(1))), "(CAST(? AS SIGNED) <> 0)", uint16(1))
+	checkExprSQL(t, sq, CastBool(Val(float32(1.5))), "(CAST(? AS REAL) <> 0)", float32(1.5))
+
+	// Fast-switch JSONCol.Path types.
+	checkExprSQL(t, pg, u.Data.Path[uint16]("$.vip"), `("users"."meta" #>> '{vip}')::bigint`)
+	checkExprSQL(t, pg, u.Data.Path[float32]("$.score"), `("users"."meta" #>> '{score}')::double precision`)
+	checkExprSQL(t, pg, u.Data.Path[sql.Null[string]]("$.tag"), `("users"."meta" #>> '{tag}')`)
+	checkExprSQL(t, pg, u.Data.Path[sql.Null[int64]]("$.vip"), `("users"."meta" #>> '{vip}')::bigint`)
+	checkExprSQL(t, pg, u.Data.Path[sql.Null[bool]]("$.active"), `("users"."meta" #>> '{active}')::boolean`)
+	checkExprSQL(t, my, u.Data.Path[uint32]("$.vip"), "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`users`.`meta`, '$.vip')) = 'NULL' THEN NULL ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(`users`.`meta`, '$.vip')) AS SIGNED) END)")
+	checkExprSQL(t, sq, u.Data.Path[int8]("$.vip"), `CAST(json_extract("users"."meta", '$.vip') AS INTEGER)`)
+
+	// Raw simple fast-path vs slow-path (quotes, comments, dollar-quotes) + arity errors.
+	checkExprSQL(t, pg, RawCond("? > ? AND ?", u.Balance, 10, u.Name), `"users"."balance" > $1 AND "users"."name"`, 10)
+	checkExprSQL(t, pg, RawCond("? = '?' AND ? = ?", u.Name, "v", 2), `"users"."name" = '?' AND $1 = $2`, "v", 2)
+	checkExprSQL(t, pg, RawCond("? = $$?$$ AND ? = ?", u.Name, 1, 2), `"users"."name" = $$?$$ AND $1 = $2`, 1, 2)
+	checkExprSQL(t, pg, RawCond("? /* ? */ = ? -- ?\n", u.Name, "ok"), `"users"."name" /* ? */ = $1 -- ?`+"\n", "ok")
+	if _, _, err := ast.Compile(pg, RawCond("? = ?", u.Name)); err == nil {
+		t.Fatal("fast-path RawCond mismatch should error")
+	}
+	if _, _, err := ast.Compile(pg, RawCond("? = '?' AND ?", u.Name)); err == nil {
+		t.Fatal("slow-path RawCond mismatch should error")
 	}
 }

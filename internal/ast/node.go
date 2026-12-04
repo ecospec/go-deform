@@ -16,7 +16,12 @@ type Node interface {
 
 type NodeFunc func(w *Writer) error
 
-func (f NodeFunc) AppendSQL(w *Writer) error { return f(w) }
+func (f NodeFunc) AppendSQL(w *Writer) error {
+	if f == nil {
+		return errNilASTNode
+	}
+	return f(w)
+}
 
 // TableIdent is comparable so table metadata can use unique.Handle[TableIdent].
 // SchemaExplicit is true when set via per-table override (e.g. deform.InSchema),
@@ -53,6 +58,12 @@ type DialectFast interface {
 	IdentityQualifier() bool
 }
 
+// ArgNormalizer is optionally implemented by dialects that normalize parameter
+// values (such as SQLite timestamps) during compilation and parameter binding.
+type ArgNormalizer interface {
+	NormalizeArg(v any) any
+}
+
 type DialectSpec interface {
 	Name() string
 	WriteIdent(w *Writer, ident string)
@@ -73,9 +84,49 @@ type DialectSpec interface {
 // Existing elements remain shared and must be treated as immutable.
 func CloneSlice[T any](s []T) []T { return s[:len(s):len(s)] }
 
-// JSONPathParts accepts the portable dotted-key subset, keeping SQL literals safe.
-// shortcut: arrays and quoted keys are unsupported; extend when the path API needs them.
-func JSONPathParts(path string, kind JSONValueKind) ([]string, error) {
+func validJSONPathSegment(part string) bool {
+	if part == "" {
+		return false
+	}
+	for i, r := range part {
+		if r != '_' && !unicode.IsLetter(r) && !(i > 0 && unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateJSONPath checks that path uses the portable dotted-key subset without allocating.
+func ValidateJSONPath(path string, kind JSONValueKind) error {
+	if kind > JSONRaw {
+		return fmt.Errorf("%w: JSON value kind %d", ErrUnsupportedByDialect, kind)
+	}
+	if path == "$" {
+		return nil
+	}
+	rest, ok := strings.CutPrefix(path, "$.")
+	if !ok || rest == "" {
+		return fmt.Errorf("%w: JSON path %q", ErrUnsupportedByDialect, path)
+	}
+	for {
+		dot := strings.IndexByte(rest, '.')
+		part := rest
+		if dot >= 0 {
+			part = rest[:dot]
+		}
+		if !validJSONPathSegment(part) {
+			return fmt.Errorf("%w: JSON path %q", ErrUnsupportedByDialect, path)
+		}
+		if dot < 0 {
+			return nil
+		}
+		rest = rest[dot+1:]
+	}
+}
+
+// JSONPathPartsInto parses the portable dotted-key subset into buf to avoid heap
+// allocations on short paths.
+func JSONPathPartsInto(path string, kind JSONValueKind, buf *[8]string) ([]string, error) {
 	if kind > JSONRaw {
 		return nil, fmt.Errorf("%w: JSON value kind %d", ErrUnsupportedByDialect, kind)
 	}
@@ -86,16 +137,30 @@ func JSONPathParts(path string, kind JSONValueKind) ([]string, error) {
 	if !ok || rest == "" {
 		return nil, fmt.Errorf("%w: JSON path %q", ErrUnsupportedByDialect, path)
 	}
-	parts := strings.Split(rest, ".")
-	for _, part := range parts {
-		if part == "" {
+	var parts []string
+	if buf != nil {
+		parts = buf[:0]
+	}
+	for {
+		dot := strings.IndexByte(rest, '.')
+		part := rest
+		if dot >= 0 {
+			part = rest[:dot]
+		}
+		if !validJSONPathSegment(part) {
 			return nil, fmt.Errorf("%w: JSON path %q", ErrUnsupportedByDialect, path)
 		}
-		for i, r := range part {
-			if r != '_' && !unicode.IsLetter(r) && !(i > 0 && unicode.IsDigit(r)) {
-				return nil, fmt.Errorf("%w: JSON path %q", ErrUnsupportedByDialect, path)
-			}
+		parts = append(parts, part)
+		if dot < 0 {
+			break
 		}
+		rest = rest[dot+1:]
 	}
 	return parts, nil
+}
+
+// JSONPathParts accepts the portable dotted-key subset, keeping SQL literals safe.
+// shortcut: arrays and quoted keys are unsupported; extend when the path API needs them.
+func JSONPathParts(path string, kind JSONValueKind) ([]string, error) {
+	return JSONPathPartsInto(path, kind, nil)
 }

@@ -2,11 +2,24 @@ package deform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
+
+var (
+	errNilQuery    = errors.New("deform: nil query")
+	errNilMapper   = errors.New("deform: Select requires a non-nil mapper function")
+	errMissingFrom = errors.New("deform: FROM requires a table source")
+)
+
+var nilSelectExtra = &selectExtra{err: errNilQuery}
+
+func nilSelectQuery[R any]() *SelectQuery[R] {
+	return &SelectQuery[R]{extra: nilSelectExtra}
+}
 
 type selectJoin struct {
 	kind   string
@@ -23,6 +36,8 @@ type selectExtra struct {
 	offsetExpr  ast.Node
 	lock        string
 	distinct    bool
+	dedupeCols  bool
+	err         error
 }
 
 // SelectQuery is immutable; each builder call returns an independent query.
@@ -41,6 +56,7 @@ type SelectQuery[R any] struct {
 	offset    int
 	hasLimit  bool
 	hasOffset bool
+	hasFrom   bool
 }
 
 func (q *SelectQuery[R]) cloneExtra() *selectExtra {
@@ -60,8 +76,18 @@ func (q *SelectQuery[R]) cols() []ast.Node {
 
 func (c *Client) Select[R any](fn func(*Row) R) *SelectQuery[R] {
 	var extra *selectExtra
-	if len(c.withCTEs) > 0 {
-		extra = &selectExtra{ctes: ast.CloneSlice(c.withCTEs)}
+	if fn == nil || (c != nil && (len(c.withCTEs) > 0 || c.err != nil)) {
+		extra = &selectExtra{}
+		if c != nil {
+			extra.ctes = ast.CloneSlice(c.withCTEs)
+			extra.err = c.err
+		}
+		if fn == nil {
+			if extra.err == nil {
+				extra.err = errNilMapper
+			}
+			return &SelectQuery[R]{client: c, extra: extra}
+		}
 	}
 	return &SelectQuery[R]{client: c, plan: newSelectPlan(fn), extra: extra}
 }
@@ -70,12 +96,40 @@ func (c *Client) SelectCol[V any](expr Expr[V]) *ColQuery[V] {
 	return ColQuery[V]{}.wrap(c.Select(func(r *Row) V { return r.Get(expr) }))
 }
 
-func (q *SelectQuery[R]) From(source TableSource) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.from = normalizeSource(source) })
+//go:noinline
+func appendSelectJoin(joins []selectJoin, kind string, source TableSource, on BoolExpr) []selectJoin {
+	return append(ast.CloneSlice(joins), selectJoin{kind: kind, source: source, on: on})
 }
-func (q *SelectQuery[R]) join(kind string, source TableSource, on BoolExpr) *SelectQuery[R] {
+
+func (q *SelectQuery[R]) From(source TableSource) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
-		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind: kind, source: normalizeSource(source), on: on})
+		clone.from = normalizeSource(source)
+		clone.hasFrom = true
+	})
+}
+
+//go:noinline
+func appendSanitizedNodes(base, extra []ast.Node) []ast.Node {
+	if len(extra) == 0 {
+		return ast.CloneSlice(base)
+	}
+	out := make([]ast.Node, len(base), len(base)+len(extra))
+	copy(out, base)
+	for _, e := range extra {
+		out = append(out, sanitizeNode(e))
+	}
+	return out
+}
+
+func (q *SelectQuery[R]) join(kind string, source TableSource, on BoolExpr) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.joins = appendSelectJoin(clone.joins, kind, normalizeSource(source), on)
 	})
 }
 func (q *SelectQuery[R]) Join(source TableSource, on BoolExpr) *SelectQuery[R] {
@@ -94,32 +148,57 @@ func (q *SelectQuery[R]) CrossJoin(source TableSource) *SelectQuery[R] {
 	return q.join("CROSS JOIN", source, nil)
 }
 func (q *SelectQuery[R]) Where(conds ...BoolExpr) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
-		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
+		clone.where = combineCond(" AND ", clone.where, joinConditions(" AND ", conds))
 	})
 }
 func (q *SelectQuery[R]) OrWhere(conds ...BoolExpr) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.where = combineCond(" OR ", clone.where, joinConditions(" OR ", conds))
+	})
 }
 func (q *SelectQuery[R]) WhereIf(ok bool, conds ...BoolExpr) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	clone := *q
 	if ok {
-		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
+		clone.where = combineCond(" AND ", clone.where, joinConditions(" AND ", conds))
 	}
 	return &clone
 }
 func (q *SelectQuery[R]) GroupBy(exprs ...ast.Node) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.groups = append(ast.CloneSlice(q.groups), exprs...) })
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.groups = appendSanitizedNodes(clone.groups, exprs)
+	})
 }
 func (q *SelectQuery[R]) Having(conds ...BoolExpr) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
-		clone.having = combineCond(" AND ", q.having, joinConditions(" AND ", conds))
+		clone.having = combineCond(" AND ", clone.having, joinConditions(" AND ", conds))
 	})
 }
 func (q *SelectQuery[R]) OrderBy(orders ...OrderExpr) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.orders = append(ast.CloneSlice(q.orders), orders...) })
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) { clone.orders = append(ast.CloneSlice(clone.orders), orders...) })
 }
 func (q *SelectQuery[R]) Limit(n int) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
 		clone.limit, clone.hasLimit = n, true
 		if clone.extra != nil && clone.extra.limitExpr != nil {
@@ -130,6 +209,9 @@ func (q *SelectQuery[R]) Limit(n int) *SelectQuery[R] {
 	})
 }
 func (q *SelectQuery[R]) Offset(n int) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
 		clone.offset, clone.hasOffset = n, true
 		if clone.extra != nil && clone.extra.offsetExpr != nil {
@@ -140,22 +222,31 @@ func (q *SelectQuery[R]) Offset(n int) *SelectQuery[R] {
 	})
 }
 func (q *SelectQuery[R]) LimitExpr(n Expr[int]) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
 		clone.limit, clone.hasLimit = 0, false
 		e := q.cloneExtra()
-		e.limitExpr = n
+		e.limitExpr = unwrapExprNode(n)
 		clone.extra = e
 	})
 }
 func (q *SelectQuery[R]) OffsetExpr(n Expr[int]) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
 		clone.offset, clone.hasOffset = 0, false
 		e := q.cloneExtra()
-		e.offsetExpr = n
+		e.offsetExpr = unwrapExprNode(n)
 		clone.extra = e
 	})
 }
 func (q *SelectQuery[R]) Distinct() *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
 		e := q.cloneExtra()
 		e.distinct, e.distinctOn = true, nil
@@ -163,41 +254,70 @@ func (q *SelectQuery[R]) Distinct() *SelectQuery[R] {
 	})
 }
 func (q *SelectQuery[R]) DistinctOn(exprs ...ast.Node) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
-		e := q.cloneExtra()
-		e.distinctOn = append(ast.CloneSlice(e.distinctOn), exprs...)
+		e := clone.cloneExtra()
+		e.distinctOn = appendSanitizedNodes(e.distinctOn, exprs)
 		clone.extra = e
 	})
 }
 func (q *SelectQuery[R]) ForUpdate() *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) {
-		e := q.cloneExtra()
-		e.lock = "FOR UPDATE"
-		clone.extra = e
-	})
+	return q.setLock("FOR UPDATE")
+}
+func (q *SelectQuery[R]) ForUpdateSkipLocked() *SelectQuery[R] {
+	return q.setLock("FOR UPDATE SKIP LOCKED")
+}
+func (q *SelectQuery[R]) ForUpdateNoWait() *SelectQuery[R] {
+	return q.setLock("FOR UPDATE NOWAIT")
 }
 func (q *SelectQuery[R]) ForShare() *SelectQuery[R] {
+	return q.setLock("FOR SHARE")
+}
+func (q *SelectQuery[R]) setLock(lock string) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
 	return with(q, func(clone *SelectQuery[R]) {
 		e := q.cloneExtra()
-		e.lock = "FOR SHARE"
+		e.lock = lock
 		clone.extra = e
 	})
 }
 
 func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
-	if q.client == nil || q.client.dialect == nil {
+	if q == nil {
+		return "", nil, errNilQuery
+	}
+	if q.extra != nil && q.extra.err != nil {
+		return "", nil, q.extra.err
+	}
+	if q.client == nil {
+		return "", nil, fmt.Errorf("deform: query has no dialect configured")
+	}
+	if q.client.err != nil {
+		return "", nil, q.client.err
+	}
+	if q.client.dialect == nil {
 		return "", nil, fmt.Errorf("deform: query has no dialect configured")
 	}
 	return ast.CompileWithSchema(q.client.dialect, q.client.schemaOverride, q)
 }
 
 func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
+	if q == nil {
+		return errNilQuery
+	}
+	if q.extra != nil && q.extra.err != nil {
+		return q.extra.err
+	}
 	scope := w.PushScope()
 	if e := q.extra; e != nil {
 		w.Check(appendCTEs(w, e.ctes))
-		w.Check(q.appendSetSQL(w, len(e.setOps)))
+		w.Check(q.appendSetSQL(w, len(e.setOps), e.dedupeCols || (len(e.setOps) > 0 && len(q.orders) > 0)))
 	} else {
-		w.Check(q.appendSelectBody(w))
+		w.Check(q.appendSelectBodyMode(w, false))
 	}
 	err := q.appendSelectTail(w)
 	w.PopScope(scope)
@@ -205,9 +325,22 @@ func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 }
 
 func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
+	return q.appendSelectBodyMode(w, q.extra != nil && q.extra.dedupeCols)
+}
+
+func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error {
+	if q == nil {
+		return errNilQuery
+	}
+	if q.extra != nil && q.extra.err != nil {
+		return q.extra.err
+	}
 	cols := q.cols()
 	if len(cols) == 0 {
 		return fmt.Errorf("deform: SELECT requires a projection")
+	}
+	if dedupe || (q.extra != nil && q.extra.dedupeCols) {
+		cols = dedupeDerivedColumns(cols)
 	}
 	if (q.hasLimit && q.limit < 0) || (q.hasOffset && q.offset < 0) {
 		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")
@@ -220,6 +353,9 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 		if e.lock != "" && w.Dialect().Name() == "sqlite" {
 			return ErrUnsupportedByDialect
 		}
+	}
+	if q.hasFrom && q.from == nil {
+		return errMissingFrom
 	}
 	if q.from != nil {
 		w.RegisterTable(q.from.TableAST())
@@ -259,12 +395,12 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 			if isNoOp(on) {
 				on = True()
 			}
-			w.Append(on)
+			w.Check(appendNode(w, on))
 		}
 	}
 	if !isNoOp(q.where) {
 		w.WriteString(" WHERE ")
-		w.Append(q.where)
+		w.Check(appendNode(w, q.where))
 	}
 	if len(q.groups) > 0 {
 		w.WriteString(" GROUP BY ")
@@ -272,7 +408,7 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 	}
 	if !isNoOp(q.having) {
 		w.WriteString(" HAVING ")
-		w.Append(q.having)
+		w.Check(appendNode(w, q.having))
 	}
 	return nil
 }
@@ -283,10 +419,12 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	}
 	var lock string
 	var limitExpr, offsetExpr ast.Node
+	hasSetOps := false
 	if e := q.extra; e != nil {
 		lock, limitExpr, offsetExpr = e.lock, e.limitExpr, e.offsetExpr
+		hasSetOps = len(e.setOps) > 0
 	}
-	if lock != "" && w.Dialect().Name() == "sqlite" {
+	if lock != "" && (w.Dialect().Name() == "sqlite" || hasSetOps) {
 		return ErrUnsupportedByDialect
 	}
 	if len(q.orders) > 0 {
@@ -295,7 +433,7 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	}
 	if limitExpr != nil {
 		w.WriteString(" LIMIT ")
-		w.Append(limitExpr)
+		w.Check(appendNode(w, limitExpr))
 	} else if q.hasLimit {
 		w.WriteString(" LIMIT ")
 		w.WriteInt(q.limit)
@@ -309,7 +447,7 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	}
 	if offsetExpr != nil {
 		w.WriteString(" OFFSET ")
-		w.Append(offsetExpr)
+		w.Check(appendNode(w, offsetExpr))
 	} else if q.hasOffset {
 		w.WriteString(" OFFSET ")
 		w.WriteInt(q.offset)
@@ -322,18 +460,39 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 }
 
 func appendSQLList[N ast.Node](w *ast.Writer, nodes []N) error {
+	isOrder := false
+	switch any((*N)(nil)).(type) {
+	case *OrderExpr:
+		isOrder = true
+	}
 	for i, node := range nodes {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		w.Check(node.AppendSQL(w))
+		if isOrder {
+			w.Check(node.AppendSQL(w))
+		} else {
+			w.Check(appendNode(w, node))
+		}
 	}
 	return nil
 }
 
 func (q *SelectQuery[R]) open(ctx context.Context, cur *rowCursor) error {
+	if ctx == nil {
+		return errNilContext
+	}
+	if q == nil {
+		return errNilQuery
+	}
+	if q.extra != nil && q.extra.err != nil {
+		return q.extra.err
+	}
 	if q.client == nil {
 		return ErrNoExecutor
+	}
+	if q.client.err != nil {
+		return q.client.err
 	}
 	exec, inTx := q.client.resolveExecutor(ctx)
 	if exec == nil {
@@ -343,20 +502,24 @@ func (q *SelectQuery[R]) open(ctx context.Context, cur *rowCursor) error {
 	if err != nil {
 		return err
 	}
+	if q.plan == nil {
+		return fmt.Errorf("deform: query has no scan plan")
+	}
 	return cur.open(ctx, q.client, exec, OpSelect, q.from, query, args, inTx, q.plan.factories)
 }
 
-func (q *SelectQuery[R]) All(ctx context.Context) (values []R, err error) {
+func panicError(r any) error {
+	if err, ok := r.(error); ok && err != nil {
+		return err
+	}
+	return fmt.Errorf("deform: panic: %v", r)
+}
+
+func (q *SelectQuery[R]) All(ctx context.Context) ([]R, error) {
 	var cur rowCursor
-	if err = q.open(ctx, &cur); err != nil {
+	if err := q.open(ctx, &cur); err != nil {
 		return nil, err
 	}
-	defer func() {
-		cur.close(&err, false)
-		if err != nil {
-			values = nil
-		}
-	}()
 	capHint := 0
 	if q.hasLimit && q.limit > 0 {
 		capHint = min(q.limit, 1024)
@@ -365,31 +528,44 @@ func (q *SelectQuery[R]) All(ctx context.Context) (values []R, err error) {
 }
 
 func (q *SelectQuery[R]) One(ctx context.Context) (R, error) {
-	if !q.hasLimit {
+	if q == nil {
+		var zero R
+		return zero, errNilQuery
+	}
+	if !q.hasLimit && (q.extra == nil || q.extra.limitExpr == nil) {
 		q = q.Limit(1)
 	}
 	return q.readOneRow(ctx)
 }
 
-func (q *SelectQuery[R]) readOneRow(ctx context.Context) (value R, err error) {
+// OneOrNil returns (zero, false, nil) when the query matches no rows.
+func (q *SelectQuery[R]) OneOrNil(ctx context.Context) (R, bool, error) {
+	return oneOrNil(q.One(ctx))
+}
+
+func (q *SelectQuery[R]) readOneRow(ctx context.Context) (R, error) {
 	var cur rowCursor
-	if err = q.open(ctx, &cur); err != nil {
+	if err := q.open(ctx, &cur); err != nil {
 		var zero R
 		return zero, err
 	}
-	defer func() {
-		cur.close(&err, true)
-		if err != nil {
-			var zero R
-			value = zero
-		}
-	}()
 	return scanOne(&cur, q.plan.fn)
 }
 
 func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
 	return func(yield func(R, error) bool) {
-		stopped, err := q.iterRun(ctx, yield)
+		if q == nil {
+			var zero R
+			yield(zero, errNilQuery)
+			return
+		}
+		var cur rowCursor
+		if err := q.open(ctx, &cur); err != nil {
+			var zero R
+			yield(zero, err)
+			return
+		}
+		stopped, err := scanIter(&cur, q.plan.fn, yield)
 		if err != nil && !stopped {
 			var zero R
 			yield(zero, err)
@@ -397,22 +573,92 @@ func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
 	}
 }
 
-func (q *SelectQuery[R]) iterRun(ctx context.Context, yield func(R, error) bool) (stopped bool, err error) {
-	var cur rowCursor
-	if err = q.open(ctx, &cur); err != nil {
-		return false, err
-	}
-	defer cur.close(&err, false)
-	return scanIter(&cur, q.plan.fn, yield)
-}
-
 // ColQuery also serves as a typed, single-column subquery.
 type ColQuery[V any] struct {
 	chain[V, ColQuery[V], *ColQuery[V]]
 }
 
+func (q *ColQuery[V]) isNil() bool                { return q == nil || q.SelectQuery == nil }
 func (*ColQuery[V]) colSubqueryType(V)            {}
 func (q *ColQuery[V]) setQuery(s *SelectQuery[V]) { q.SelectQuery = s }
+func (q *ColQuery[V]) base() *SelectQuery[V] {
+	if q == nil || q.SelectQuery == nil {
+		return nilSelectQuery[V]()
+	}
+	return q.SelectQuery
+}
+func (q *ColQuery[V]) AppendSQL(w *ast.Writer) error            { return q.base().AppendSQL(w) }
+func (q *ColQuery[V]) ToSQL() (string, []any, error)            { return q.base().ToSQL() }
+func (q *ColQuery[V]) ToCountSQL() (string, []any, error)       { return q.base().ToCountSQL() }
+func (q *ColQuery[V]) Count(ctx context.Context) (int64, error) { return q.base().Count(ctx) }
+func (q *ColQuery[V]) Page(ctx context.Context, page, pageSize int) (Page[V], error) {
+	return q.base().Page(ctx, page, pageSize)
+}
+func (q *ColQuery[V]) Exists(ctx context.Context) (bool, error)      { return q.base().Exists(ctx) }
+func (q *ColQuery[V]) All(ctx context.Context) ([]V, error)          { return q.base().All(ctx) }
+func (q *ColQuery[V]) One(ctx context.Context) (V, error)            { return q.base().One(ctx) }
+func (q *ColQuery[V]) OneOrNil(ctx context.Context) (V, bool, error) { return q.base().OneOrNil(ctx) }
+func (q *ColQuery[V]) Iter(ctx context.Context) iter.Seq2[V, error]  { return q.base().Iter(ctx) }
+func (q *ColQuery[V]) From(s TableSource) *ColQuery[V]               { return (ColQuery[V]{}).wrap(q.base().From(s)) }
+func (q *ColQuery[V]) Join(s TableSource, on BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().Join(s, on))
+}
+func (q *ColQuery[V]) LeftJoin(s TableSource, on BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().LeftJoin(s, on))
+}
+func (q *ColQuery[V]) RightJoin(s TableSource, on BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().RightJoin(s, on))
+}
+func (q *ColQuery[V]) FullJoin(s TableSource, on BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().FullJoin(s, on))
+}
+func (q *ColQuery[V]) CrossJoin(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().CrossJoin(s))
+}
+func (q *ColQuery[V]) JoinLateral(s TableSource, on BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().JoinLateral(s, on))
+}
+func (q *ColQuery[V]) LeftJoinLateral(s TableSource, on BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().LeftJoinLateral(s, on))
+}
+func (q *ColQuery[V]) Where(conds ...BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().Where(conds...))
+}
+func (q *ColQuery[V]) OrWhere(conds ...BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().OrWhere(conds...))
+}
+func (q *ColQuery[V]) WhereIf(ok bool, conds ...BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().WhereIf(ok, conds...))
+}
+func (q *ColQuery[V]) GroupBy(exprs ...ast.Node) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().GroupBy(exprs...))
+}
+func (q *ColQuery[V]) Having(conds ...BoolExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().Having(conds...))
+}
+func (q *ColQuery[V]) OrderBy(orders ...OrderExpr) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().OrderBy(orders...))
+}
+func (q *ColQuery[V]) Limit(n int) *ColQuery[V]  { return (ColQuery[V]{}).wrap(q.base().Limit(n)) }
+func (q *ColQuery[V]) Offset(n int) *ColQuery[V] { return (ColQuery[V]{}).wrap(q.base().Offset(n)) }
+func (q *ColQuery[V]) LimitExpr(n Expr[int]) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().LimitExpr(n))
+}
+func (q *ColQuery[V]) OffsetExpr(n Expr[int]) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().OffsetExpr(n))
+}
+func (q *ColQuery[V]) Distinct() *ColQuery[V] { return (ColQuery[V]{}).wrap(q.base().Distinct()) }
+func (q *ColQuery[V]) DistinctOn(exprs ...ast.Node) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().DistinctOn(exprs...))
+}
+func (q *ColQuery[V]) ForUpdate() *ColQuery[V] { return (ColQuery[V]{}).wrap(q.base().ForUpdate()) }
+func (q *ColQuery[V]) ForUpdateSkipLocked() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForUpdateSkipLocked())
+}
+func (q *ColQuery[V]) ForUpdateNoWait() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForUpdateNoWait())
+}
+func (q *ColQuery[V]) ForShare() *ColQuery[V] { return (ColQuery[V]{}).wrap(q.base().ForShare()) }
 func (q *SelectQuery[R]) JoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
 	return q.join("JOIN LATERAL", source, on)
 }
@@ -433,41 +679,3 @@ func (c chain[R, S, P]) wrap(q *SelectQuery[R]) P {
 	p.setQuery(q)
 	return p
 }
-func (c chain[R, S, P]) From(s TableSource) P              { return c.wrap(c.SelectQuery.From(s)) }
-func (c chain[R, S, P]) Join(s TableSource, on BoolExpr) P { return c.wrap(c.SelectQuery.Join(s, on)) }
-func (c chain[R, S, P]) LeftJoin(s TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.LeftJoin(s, on))
-}
-func (c chain[R, S, P]) RightJoin(s TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.RightJoin(s, on))
-}
-func (c chain[R, S, P]) FullJoin(s TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.FullJoin(s, on))
-}
-func (c chain[R, S, P]) CrossJoin(s TableSource) P { return c.wrap(c.SelectQuery.CrossJoin(s)) }
-func (c chain[R, S, P]) JoinLateral(source TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.JoinLateral(source, on))
-}
-func (c chain[R, S, P]) LeftJoinLateral(source TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.LeftJoinLateral(source, on))
-}
-func (c chain[R, S, P]) Where(conds ...BoolExpr) P   { return c.wrap(c.SelectQuery.Where(conds...)) }
-func (c chain[R, S, P]) OrWhere(conds ...BoolExpr) P { return c.wrap(c.SelectQuery.OrWhere(conds...)) }
-func (c chain[R, S, P]) WhereIf(ok bool, conds ...BoolExpr) P {
-	return c.wrap(c.SelectQuery.WhereIf(ok, conds...))
-}
-func (c chain[R, S, P]) GroupBy(exprs ...ast.Node) P { return c.wrap(c.SelectQuery.GroupBy(exprs...)) }
-func (c chain[R, S, P]) Having(conds ...BoolExpr) P  { return c.wrap(c.SelectQuery.Having(conds...)) }
-func (c chain[R, S, P]) OrderBy(orders ...OrderExpr) P {
-	return c.wrap(c.SelectQuery.OrderBy(orders...))
-}
-func (c chain[R, S, P]) Limit(n int) P            { return c.wrap(c.SelectQuery.Limit(n)) }
-func (c chain[R, S, P]) Offset(n int) P           { return c.wrap(c.SelectQuery.Offset(n)) }
-func (c chain[R, S, P]) LimitExpr(n Expr[int]) P  { return c.wrap(c.SelectQuery.LimitExpr(n)) }
-func (c chain[R, S, P]) OffsetExpr(n Expr[int]) P { return c.wrap(c.SelectQuery.OffsetExpr(n)) }
-func (c chain[R, S, P]) Distinct() P              { return c.wrap(c.SelectQuery.Distinct()) }
-func (c chain[R, S, P]) DistinctOn(exprs ...ast.Node) P {
-	return c.wrap(c.SelectQuery.DistinctOn(exprs...))
-}
-func (c chain[R, S, P]) ForUpdate() P { return c.wrap(c.SelectQuery.ForUpdate()) }
-func (c chain[R, S, P]) ForShare() P  { return c.wrap(c.SelectQuery.ForShare()) }

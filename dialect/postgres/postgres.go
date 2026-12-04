@@ -34,15 +34,10 @@ func (d postgres) WriteTableRef(w *ast.Writer, schema, table, alias string) {
 }
 
 func (postgres) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {
-	parts, err := ast.JSONPathParts(path, kind)
+	var buf [8]string
+	parts, err := ast.JSONPathPartsInto(path, kind, &buf)
 	if err != nil {
 		return err
-	}
-	for i, part := range parts {
-		// PostgreSQL array input treats unquoted NULL as a null array element.
-		if strings.EqualFold(part, "null") {
-			parts[i] = `"` + part + `"`
-		}
 	}
 	w.WriteByte('(')
 	w.Append(col)
@@ -51,7 +46,19 @@ func (postgres) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast
 	} else {
 		w.WriteString(" #>> '{")
 	}
-	w.WriteString(strings.Join(parts, ","))
+	for i, part := range parts {
+		if i > 0 {
+			w.WriteByte(',')
+		}
+		// PostgreSQL array input treats unquoted NULL as a null array element.
+		if strings.EqualFold(part, "null") {
+			w.WriteByte('"')
+			w.WriteString(part)
+			w.WriteByte('"')
+		} else {
+			w.WriteString(part)
+		}
+	}
 	w.WriteString("}')")
 	switch kind {
 	case ast.JSONInt:

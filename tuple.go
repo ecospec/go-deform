@@ -1,6 +1,6 @@
 package deform
 
-import "context"
+//go:generate go run tuple_gen.go
 
 type Tuple2[A, B any] struct {
 	V1 A
@@ -68,19 +68,27 @@ func (c *Client) Select5[A, B, C, D, E any](a Expr[A], b Expr[B], d Expr[C], e E
 	}))
 }
 
-func (q *Tuple2Query[A, B]) OneValues(ctx context.Context) (A, B, error) {
-	t, err := q.One(ctx)
-	return t.V1, t.V2, err
+func (q *Tuple2Query[A, B]) base() *SelectQuery[Tuple2[A, B]] {
+	if q == nil || q.SelectQuery == nil {
+		return nilSelectQuery[Tuple2[A, B]]()
+	}
+	return q.SelectQuery
 }
-func (q *Tuple3Query[A, B, C]) OneValues(ctx context.Context) (A, B, C, error) {
-	t, err := q.One(ctx)
-	return t.V1, t.V2, t.V3, err
+func (q *Tuple3Query[A, B, C]) base() *SelectQuery[Tuple3[A, B, C]] {
+	if q == nil || q.SelectQuery == nil {
+		return nilSelectQuery[Tuple3[A, B, C]]()
+	}
+	return q.SelectQuery
 }
-func (q *Tuple4Query[A, B, C, D]) OneValues(ctx context.Context) (A, B, C, D, error) {
-	t, err := q.One(ctx)
-	return t.V1, t.V2, t.V3, t.V4, err
+func (q *Tuple4Query[A, B, C, D]) base() *SelectQuery[Tuple4[A, B, C, D]] {
+	if q == nil || q.SelectQuery == nil {
+		return nilSelectQuery[Tuple4[A, B, C, D]]()
+	}
+	return q.SelectQuery
 }
-func (q *Tuple5Query[A, B, C, D, E]) OneValues(ctx context.Context) (A, B, C, D, E, error) {
-	t, err := q.One(ctx)
-	return t.V1, t.V2, t.V3, t.V4, t.V5, err
+func (q *Tuple5Query[A, B, C, D, E]) base() *SelectQuery[Tuple5[A, B, C, D, E]] {
+	if q == nil || q.SelectQuery == nil {
+		return nilSelectQuery[Tuple5[A, B, C, D, E]]()
+	}
+	return q.SelectQuery
 }

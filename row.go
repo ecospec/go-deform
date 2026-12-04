@@ -130,6 +130,10 @@ type planRow struct {
 }
 
 func newPlan[R any](fn func(*Row) R) *Row {
+	if fn == nil {
+		r := &planRow{Row: Row{mode: modePlan, err: errors.New("deform: Returning requires a non-nil mapper function")}}
+		return &r.Row
+	}
 	p := &planRow{Row: Row{mode: modePlan}}
 	p.exprs, p.factories = p.exprBuf[:0], p.factoryBuf[:0]
 	fn(&p.Row)
@@ -161,7 +165,7 @@ func (r *Row) Get[V any](expr Expr[V]) V {
 		}
 	}
 	if r.mode == modePlan {
-		r.exprs = append(r.exprs, expr)
+		r.exprs = append(r.exprs, unwrapExprNode(expr))
 		r.factories = append(r.factories, slotOf[V]{})
 	} else {
 		r.err = ErrInconsistentRowRead
@@ -171,19 +175,21 @@ func (r *Row) Get[V any](expr Expr[V]) V {
 }
 
 func (r *Row) GetPtr[V any](expr Expr[V]) *V {
-	v := r.read[sql.Null[V]](expr)
+	v := r.read[sql.Null[V]](unwrapExprNode(expr))
 	if !v.Valid {
 		return nil
 	}
 	return new(v.V)
 }
 
-func (r *Row) GetNull[V any](expr Expr[V]) sql.Null[V] { return r.read[sql.Null[V]](expr) }
+func (r *Row) GetNull[V any](expr Expr[V]) sql.Null[V] {
+	return r.read[sql.Null[V]](unwrapExprNode(expr))
+}
 
-func (r *Row) GetJSON[T any](col JSONCol[T]) T { return r.read[JSON[T]](col).V }
+func (r *Row) GetJSON[T any](col JSONCol[T]) T { return r.read[JSON[T]](col.meta).V }
 
 func (r *Row) GetJSONPtr[T any](col JSONCol[T]) *T {
-	j := r.read[JSON[T]](col)
+	j := r.read[JSON[T]](col.meta)
 	if !j.Valid {
 		return nil
 	}
@@ -329,8 +335,29 @@ func (cur *rowCursor) close(errp *error, requireRow bool) {
 	}
 }
 
-func scanAll[R any](cur *rowCursor, fn func(*Row) R, capHint int) ([]R, error) {
-	var values []R
+func (cur *rowCursor) finish(errp *error, requireRow bool) {
+	if r := recover(); r != nil {
+		*errp = panicError(r)
+		cur.close(errp, requireRow)
+		panic(r)
+	}
+	cur.close(errp, requireRow)
+}
+
+func oneOrNil[R any](v R, err error) (R, bool, error) {
+	if errors.Is(err, ErrNoRows) {
+		var zero R
+		return zero, false, nil
+	}
+	if err != nil {
+		var zero R
+		return zero, false, err
+	}
+	return v, true, nil
+}
+
+func scanAll[R any](cur *rowCursor, fn func(*Row) R, capHint int) (values []R, err error) {
+	defer cur.finish(&err, false)
 	if capHint > 0 {
 		values = make([]R, 0, capHint)
 	}
@@ -344,7 +371,7 @@ func scanAll[R any](cur *rowCursor, fn func(*Row) R, capHint int) ([]R, error) {
 			}
 		}
 		r.slotIdx = 0
-		if err := rows.Scan(dest...); err != nil {
+		if err = rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		value := fn(r)
@@ -354,13 +381,18 @@ func scanAll[R any](cur *rowCursor, fn func(*Row) R, capHint int) ([]R, error) {
 		cur.count++
 		values = append(values, value)
 	}
-	if err := rows.Err(); err != nil {
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	cur.close(&err, false)
+	if err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-func scanOne[R any](cur *rowCursor, fn func(*Row) R) (R, error) {
+func scanOne[R any](cur *rowCursor, fn func(*Row) R) (value R, err error) {
+	defer cur.finish(&err, true)
 	var zero R
 	r := &cur.state.row
 	if !cur.rows.Next() {
@@ -372,18 +404,26 @@ func scanOne[R any](cur *rowCursor, fn func(*Row) R) (R, error) {
 		}
 	}
 	r.slotIdx = 0
-	if err := cur.rows.Scan(cur.dest...); err != nil {
+	if err = cur.rows.Scan(cur.dest...); err != nil {
 		return zero, err
 	}
-	value := fn(r)
+	value = fn(r)
 	if r.err != nil || r.slotIdx != len(r.slots) {
 		return zero, ErrInconsistentRowRead
 	}
 	cur.count++
-	return value, cur.rows.Err()
+	if err = cur.rows.Err(); err != nil {
+		return zero, err
+	}
+	cur.close(&err, true)
+	if err != nil {
+		return zero, err
+	}
+	return value, nil
 }
 
-func scanIter[R any](cur *rowCursor, fn func(*Row) R, yield func(R, error) bool) (bool, error) {
+func scanIter[R any](cur *rowCursor, fn func(*Row) R, yield func(R, error) bool) (stopped bool, err error) {
+	defer cur.finish(&err, false)
 	r := &cur.state.row
 	rows, dest, resetSlots := cur.rows, cur.dest, cur.resetSlots
 	nSlots := len(r.slots)
@@ -394,7 +434,7 @@ func scanIter[R any](cur *rowCursor, fn func(*Row) R, yield func(R, error) bool)
 			}
 		}
 		r.slotIdx = 0
-		if err := rows.Scan(dest...); err != nil {
+		if err = rows.Scan(dest...); err != nil {
 			return false, err
 		}
 		value := fn(r)
@@ -442,11 +482,14 @@ func readIter[R any](ctx context.Context, read rowReader[R]) iter.Seq2[R, error]
 
 // scanRows executes a planned projection and replays fn over typed scan slots.
 func scanRows[R any](ctx context.Context, c *Client, exec Executor, op OperationKind, target TableSource, query string, args []any, inTx bool, factories []slotFactory, fn func(*Row) R, yield func(R) bool, requireRow bool) (err error) {
+	if fn == nil {
+		return errors.New("deform: query requires a non-nil mapper function")
+	}
 	var cur rowCursor
 	if err = cur.open(ctx, c, exec, op, target, query, args, inTx, factories); err != nil {
 		return err
 	}
-	defer cur.close(&err, requireRow)
+	defer cur.finish(&err, requireRow)
 	r := &cur.state.row
 	rows, dest, resetSlots := cur.rows, cur.dest, cur.resetSlots
 	nSlots := len(r.slots)

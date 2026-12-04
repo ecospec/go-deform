@@ -43,7 +43,9 @@ func WithReadOnly() TxOption {
 func configureTx(opts []TxOption) txConfig {
 	var cfg txConfig
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 	return cfg
 }
@@ -53,9 +55,13 @@ type txContextKey struct{}
 type txState struct {
 	session TxSession
 	spSeq   atomic.Uint64
+	closed  atomic.Bool
 }
 
 func withCtxTx(ctx context.Context, rootID uint64, state *txState) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	states, _ := ctx.Value(txContextKey{}).(map[uint64]*txState)
 	states = maps.Clone(states)
 	if states == nil {
@@ -66,6 +72,9 @@ func withCtxTx(ctx context.Context, rootID uint64, state *txState) context.Conte
 }
 
 func ctxTxState(ctx context.Context, rootID uint64) *txState {
+	if ctx == nil {
+		return nil
+	}
 	states, _ := ctx.Value(txContextKey{}).(map[uint64]*txState)
 	return states[rootID]
 }
@@ -79,9 +88,28 @@ func resolveCtxTx(ctx context.Context, rootID uint64) (Executor, bool) {
 
 // WithinTx propagates a transaction through the callback's context. Options only
 // configure a new transaction; a joined transaction keeps its existing settings.
+//
+// Hook & OTel behavior: WithinTx instruments the full transaction lifetime with a
+// single OpTxBegin span/event (and OpSavepoint for nested savepoints), whereas
+// BeginTx emits discrete OpTxBegin, OpTxCommit, and OpTxRollback events.
+//
+// Driver notes: On single-connection pinned transactions (such as PostgreSQL
+// pgx/database/sql), do not issue another query on the same txCtx while an Iter
+// cursor is still open—collect with All first or query after the loop. On SQLite
+// and single-connection pools (MaxOpenConns=1), prefer PropagationNested
+// (savepoints) over PropagationRequiresNew for nested writes.
 func (c *Client) WithinTx(ctx context.Context, fn func(txCtx context.Context) error, opts ...TxOption) (err error) {
+	if ctx == nil {
+		return errNilContext
+	}
 	if fn == nil {
 		return errors.New("deform: nil transaction callback")
+	}
+	if c == nil {
+		return ErrNoExecutor
+	}
+	if c.err != nil {
+		return c.err
 	}
 	if c.exec == nil {
 		return ErrNoExecutor
@@ -112,8 +140,10 @@ func (c *Client) WithinTx(ctx context.Context, fn func(txCtx context.Context) er
 		after(HookResult{Err: err})
 		return err
 	}
-	txCtx = withCtxTx(txCtx, c.rootID, &txState{session: session})
+	state = &txState{session: session}
+	txCtx = withCtxTx(txCtx, c.rootID, state)
 	defer func() {
+		state.closed.Store(true)
 		if r := recover(); r != nil {
 			panicErr := fmt.Errorf("deform: panic in transaction: %v", r)
 			after(HookResult{Err: errors.Join(panicErr, session.Rollback(context.WithoutCancel(txCtx)))})
@@ -128,6 +158,9 @@ func (c *Client) WithinTx(ctx context.Context, fn func(txCtx context.Context) er
 }
 
 func (c *Client) withinSavepoint(ctx context.Context, state *txState, fn func(context.Context) error) (err error) {
+	if ctx == nil {
+		return errNilContext
+	}
 	if c.dialect == nil {
 		return errors.New("deform: no dialect configured for savepoint")
 	}
@@ -159,13 +192,24 @@ func (c *Client) withinSavepoint(ctx context.Context, state *txState, fn func(co
 		_, rollbackErr := state.session.ExecContext(context.WithoutCancel(spCtx), "ROLLBACK TO SAVEPOINT "+quoted)
 		return errors.Join(err, rollbackErr)
 	}
-	_, err = state.session.ExecContext(spCtx, "RELEASE SAVEPOINT "+quoted)
+	_, err = state.session.ExecContext(context.WithoutCancel(spCtx), "RELEASE SAVEPOINT "+quoted)
 	return err
 }
 
 // BeginTx starts a manually managed transaction. The caller must commit or roll
 // back the session and use the returned context for repository queries.
+// Unlike WithinTx (which wraps the entire closure in a single OpTxBegin hook),
+// BeginTx emits discrete OpTxBegin, OpTxCommit, and OpTxRollback hook events.
 func (c *Client) BeginTx(ctx context.Context, opts ...TxOption) (TxSession, context.Context, error) {
+	if ctx == nil {
+		return nil, ctx, errNilContext
+	}
+	if c == nil {
+		return nil, ctx, ErrNoExecutor
+	}
+	if c.err != nil {
+		return nil, ctx, c.err
+	}
 	if c.exec == nil {
 		return nil, ctx, ErrNoExecutor
 	}
@@ -180,13 +224,16 @@ func (c *Client) BeginTx(ctx context.Context, opts ...TxOption) (TxSession, cont
 	if err != nil {
 		return nil, ctx, err
 	}
-	wrapped := &hookedTxSession{session: session, client: c}
-	return wrapped, withCtxTx(txCtx, c.rootID, &txState{session: wrapped}), nil
+	state := &txState{}
+	wrapped := &hookedTxSession{session: session, client: c, state: state}
+	state.session = wrapped
+	return wrapped, withCtxTx(txCtx, c.rootID, state), nil
 }
 
 type hookedTxSession struct {
 	session TxSession
 	client  *Client
+	state   *txState
 }
 
 func (s *hookedTxSession) ExecContext(ctx context.Context, query string, args ...any) (Result, error) {
@@ -209,20 +256,41 @@ func (s *hookedTxSession) bindStmt(ctx context.Context, stmt PreparedStmt) (Prep
 	return nil, false, nil
 }
 func (s *hookedTxSession) Commit(ctx context.Context) error {
+	if s.state != nil {
+		s.state.closed.Store(true)
+	}
 	hCtx, after := runTxHooks(ctx, s.client, OpTxCommit, "")
 	err := s.session.Commit(hCtx)
 	after(HookResult{Err: err})
 	return err
 }
 func (s *hookedTxSession) Rollback(ctx context.Context) error {
+	if s.state != nil {
+		s.state.closed.Store(true)
+	}
 	hCtx, after := runTxHooks(ctx, s.client, OpTxRollback, "")
 	err := s.session.Rollback(hCtx)
 	after(HookResult{Err: err})
 	return err
 }
 
+// TxFinished reports whether Commit or Rollback has been called on this session.
+func (s *hookedTxSession) TxFinished() bool {
+	if s == nil {
+		return true
+	}
+	if s.state != nil && s.state.closed.Load() {
+		return true
+	}
+	fin, ok := s.session.(interface{ TxFinished() bool })
+	return ok && fin.TxFinished()
+}
+
 // InTx reports whether queries on this client use a transaction in ctx.
 func (c *Client) InTx(ctx context.Context) bool {
+	if c == nil {
+		return false
+	}
 	_, inTx := c.resolveExecutor(ctx)
 	return inTx
 }

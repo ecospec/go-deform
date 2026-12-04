@@ -15,30 +15,52 @@ type AggExpr[V any] struct {
 func aggregate[V any](name string, expr ast.Node, distinct bool) AggExpr[V] {
 	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &aggregateNode{name: name, expr: expr, distinct: distinct}}}
 }
-func Count[V any](expr Expr[V]) AggExpr[int64]         { return aggregate[int64]("COUNT", expr, false) }
-func CountAll() AggExpr[int64]                         { return aggregate[int64]("COUNT", nil, false) }
-func CountDistinct[V any](expr Expr[V]) AggExpr[int64] { return aggregate[int64]("COUNT", expr, true) }
-func Sum[V any](expr Expr[V]) AggExpr[V]               { return aggregate[V]("SUM", expr, false) }
-func Avg[V any](expr Expr[V]) AggExpr[float64]         { return aggregate[float64]("AVG", expr, false) }
-func Min[V any](expr Expr[V]) AggExpr[V]               { return aggregate[V]("MIN", expr, false) }
-func Max[V any](expr Expr[V]) AggExpr[V]               { return aggregate[V]("MAX", expr, false) }
+func Count[V any](expr Expr[V]) AggExpr[int64] {
+	return aggregate[int64]("COUNT", unwrapExprNode(expr), false)
+}
+func CountAll() AggExpr[int64] {
+	return AggExpr[int64]{ScalarExpr: ScalarExpr[int64]{node: &aggregateNode{name: "COUNT", allowStar: true}}}
+}
+func CountDistinct[V any](expr Expr[V]) AggExpr[int64] {
+	return aggregate[int64]("COUNT", unwrapExprNode(expr), true)
+}
+func Sum[V any](expr Expr[V]) AggExpr[V] { return aggregate[V]("SUM", unwrapExprNode(expr), false) }
+func Avg[V any](expr Expr[V]) AggExpr[float64] {
+	return aggregate[float64]("AVG", unwrapExprNode(expr), false)
+}
+func Min[V any](expr Expr[V]) AggExpr[V] { return aggregate[V]("MIN", unwrapExprNode(expr), false) }
+func Max[V any](expr Expr[V]) AggExpr[V] { return aggregate[V]("MAX", unwrapExprNode(expr), false) }
 func (a AggExpr[V]) Filter(cond BoolExpr) AggExpr[V] {
-	n := *a.node.(*aggregateNode)
+	agg, ok := a.node.(*aggregateNode)
+	if !ok || agg == nil {
+		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: errorNode{errNilExpr}}}
+	}
+	n := *agg
 	n.filter = cond
 	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &n}}
 }
 func (a AggExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
-	return ScalarExpr[V]{node: &overNode{expr: a.node, spec: spec}}
+	agg, ok := a.node.(*aggregateNode)
+	if !ok || agg == nil {
+		return ScalarExpr[V]{node: errorNode{errNilExpr}}
+	}
+	return ScalarExpr[V]{node: overNode{expr: agg, spec: spec}}
 }
 
 type aggregateNode struct {
-	name     string
-	expr     ast.Node
-	distinct bool
-	filter   BoolExpr
+	name      string
+	expr      ast.Node
+	allowStar bool
+	distinct  bool
+	filter    BoolExpr
 }
 
-func (a aggregateNode) AppendSQL(w *ast.Writer) error {
+func (a *aggregateNode) containsAggregate(string) bool { return a != nil }
+
+func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
+	if a == nil || a.name == "" || (!a.allowStar && a.expr == nil) {
+		return errNilExpr
+	}
 	w.WriteString(a.name)
 	w.WriteByte('(')
 	if a.distinct {
@@ -48,17 +70,17 @@ func (a aggregateNode) AppendSQL(w *ast.Writer) error {
 	rewrite := filtered && !w.Dialect().SupportsFilterClause()
 	if rewrite {
 		w.WriteString("CASE WHEN ")
-		w.Append(a.filter)
+		w.Check(appendNode(w, a.filter))
 		w.WriteString(" THEN ")
 	}
-	if a.expr == nil {
+	if a.allowStar && a.expr == nil {
 		if rewrite {
 			w.WriteString("1")
 		} else {
 			w.WriteByte('*')
 		}
 	} else {
-		w.Append(a.expr)
+		w.Check(appendNode(w, a.expr))
 	}
 	if rewrite {
 		w.WriteString(" END")
@@ -66,7 +88,7 @@ func (a aggregateNode) AppendSQL(w *ast.Writer) error {
 	w.WriteByte(')')
 	if filtered && !rewrite {
 		w.WriteString(" FILTER (WHERE ")
-		w.Append(a.filter)
+		w.Check(appendNode(w, a.filter))
 		w.WriteByte(')')
 	}
 	return nil
@@ -76,6 +98,9 @@ func (a aggregateNode) AppendSQL(w *ast.Writer) error {
 type WindowFuncExpr[V any] struct{ node ast.Node }
 
 func (f WindowFuncExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
+	if f.node == nil || isNilUnknown(f.node) {
+		return ScalarExpr[V]{node: errorNode{errNilExpr}}
+	}
 	return ScalarExpr[V]{node: overNode{expr: f.node, spec: spec}}
 }
 func RowNumber() WindowFuncExpr[int64] {
@@ -90,12 +115,14 @@ func Lead[V any](expr Expr[V], offset int) WindowFuncExpr[V] {
 	return offsetWindow("LEAD", expr, offset)
 }
 func offsetWindow[V any](name string, expr Expr[V], offset int) WindowFuncExpr[V] {
-	return WindowFuncExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		if offset < 0 {
-			return fmt.Errorf("deform: %s offset must be nonnegative", name)
-		}
-		return callNode{name: name, args: []ast.Node{expr, Val(offset)}}.AppendSQL(w)
-	})}
+	if offset < 0 {
+		return WindowFuncExpr[V]{node: errorNode{err: fmt.Errorf("deform: %s offset must be nonnegative", name)}}
+	}
+	unwrapped, err := unwrapExpr(expr)
+	if err != nil {
+		return WindowFuncExpr[V]{node: errorNode{err: err}}
+	}
+	return WindowFuncExpr[V]{node: callNode{name: name, args: []ast.Node{unwrapped, &argNode{val: offset}}}}
 }
 
 type overNode struct {
@@ -104,7 +131,10 @@ type overNode struct {
 }
 
 func (o overNode) AppendSQL(w *ast.Writer) error {
-	w.Append(o.expr)
+	if o.expr == nil {
+		return errNilExpr
+	}
+	w.Check(appendNode(w, o.expr))
 	w.WriteString(" OVER (")
 	w.Check(o.spec.AppendSQL(w))
 	w.WriteByte(')')
@@ -163,7 +193,11 @@ type WindowSpec struct {
 func Window() WindowSpec                       { return WindowSpec{} }
 func PartitionBy(exprs ...ast.Node) WindowSpec { return Window().PartitionBy(exprs...) }
 func (s WindowSpec) PartitionBy(exprs ...ast.Node) WindowSpec {
-	s.partitions = append(ast.CloneSlice(s.partitions), exprs...)
+	base := ast.CloneSlice(s.partitions)
+	for _, e := range exprs {
+		base = append(base, sanitizeNode(e))
+	}
+	s.partitions = base
 	return s
 }
 func (s WindowSpec) OrderBy(orders ...OrderExpr) WindowSpec {
@@ -190,7 +224,7 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			w.Append(e)
+			w.Check(appendNode(w, e))
 		}
 	}
 	if len(s.orders) > 0 {

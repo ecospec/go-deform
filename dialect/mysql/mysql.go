@@ -66,14 +66,29 @@ func (d *mysql) WriteTableRef(w *ast.Writer, schema, table, alias string) {
 }
 
 func (*mysql) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {
-	if _, err := ast.JSONPathParts(path, kind); err != nil {
+	if err := ast.ValidateJSONPath(path, kind); err != nil {
 		return err
 	}
+	if kind == ast.JSONRaw {
+		w.WriteString("JSON_EXTRACT(")
+		w.Append(col)
+		w.WriteString(", '")
+		w.WriteString(path)
+		w.WriteString("')")
+		return nil
+	}
+	// JSON_EXTRACT returns JSON literal `null` for JSON null values; guard with
+	// JSON_TYPE so scalar paths evaluate to SQL NULL instead of "null" or 0.
+	w.WriteString("(CASE WHEN JSON_TYPE(JSON_EXTRACT(")
+	w.Append(col)
+	w.WriteString(", '")
+	w.WriteString(path)
+	w.WriteString("')) = 'NULL' THEN NULL ELSE ")
 	if kind == ast.JSONInt || kind == ast.JSONFloat || kind == ast.JSONBool {
 		w.WriteString("CAST(")
 	}
 	// Keep booleans as JSON: converting the string "true" to SIGNED yields zero.
-	if kind != ast.JSONRaw && kind != ast.JSONBool {
+	if kind != ast.JSONBool {
 		w.WriteString("JSON_UNQUOTE(")
 	}
 	w.WriteString("JSON_EXTRACT(")
@@ -81,7 +96,7 @@ func (*mysql) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.J
 	w.WriteString(", '")
 	w.WriteString(path)
 	w.WriteString("')")
-	if kind != ast.JSONRaw && kind != ast.JSONBool {
+	if kind != ast.JSONBool {
 		w.WriteByte(')')
 	}
 	switch kind {
@@ -90,6 +105,7 @@ func (*mysql) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.J
 	case ast.JSONFloat:
 		w.WriteString(" AS DOUBLE)")
 	}
+	w.WriteString(" END)")
 	return nil
 }
 

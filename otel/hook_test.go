@@ -393,3 +393,34 @@ type mockResult int64
 
 func (mockResult) LastInsertId() (int64, error)   { return 0, nil }
 func (r mockResult) RowsAffected() (int64, error) { return int64(r), nil }
+
+func TestOTelHook_MapperPanicRecordedOnSpan(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	client := deform.NewClient(&mockOTelDB{rows: &mockRows{values: []int64{1}}}, postgres.New(),
+		deform.WithHooks(NewHook(WithTracerProvider(tp))),
+	)
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected mapper panic")
+			}
+		}()
+		_, _ = client.Select(func(r *deform.Row) int64 {
+			if r.Get(otelUsers.ID) == 1 {
+				panic("otel mapper boom")
+			}
+			return 0
+		}).From(otelUsers).All(t.Context())
+	}()
+
+	ended := sr.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("ended spans = %d, want 1", len(ended))
+	}
+	if ended[0].Status().Code != codes.Error || len(ended[0].Events()) == 0 {
+		t.Fatalf("expected error status and recorded exception event, got status=%v events=%d", ended[0].Status(), len(ended[0].Events()))
+	}
+}

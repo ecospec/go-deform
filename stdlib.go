@@ -3,6 +3,7 @@ package deform
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 )
 
 type sqlExecutor interface {
@@ -73,14 +74,27 @@ func (e *stdlibBeginner) BeginTx(ctx context.Context, opts *TxOptions) (TxSessio
 
 type stdlibTx struct {
 	stdlibExecutor
-	tx *sql.Tx
+	tx       *sql.Tx
+	finished atomic.Bool
 }
 
-func (e *stdlibTx) Commit(context.Context) error   { return e.tx.Commit() }
-func (e *stdlibTx) Rollback(context.Context) error { return e.tx.Rollback() }
+func (e *stdlibTx) Commit(context.Context) error {
+	e.finished.Store(true)
+	return e.tx.Commit()
+}
+func (e *stdlibTx) Rollback(context.Context) error {
+	e.finished.Store(true)
+	return e.tx.Rollback()
+}
+
+// TxFinished reports whether Commit or Rollback has been called on this transaction.
+func (e *stdlibTx) TxFinished() bool { return e.finished.Load() }
 func (e *stdlibTx) bindStmt(ctx context.Context, stmt PreparedStmt) (PreparedStmt, bool, error) {
+	if e.finished.Load() {
+		return nil, false, ErrStmtClosed
+	}
 	s, ok := stmt.(*stdlibStmt)
-	if !ok {
+	if !ok || s == nil || s.stmt == nil {
 		return nil, false, nil
 	}
 	return &stdlibStmt{stmt: e.tx.StmtContext(ctx, s.stmt)}, true, nil

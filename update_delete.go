@@ -12,7 +12,7 @@ func appendWriteWhere(w *ast.Writer, where BoolExpr) error {
 		return nil
 	}
 	w.WriteString(" WHERE ")
-	return where.AppendSQL(w)
+	return appendNode(w, where)
 }
 func appendWriteJoins(w *ast.Writer, joins []selectJoin) error {
 	for _, join := range joins {
@@ -28,7 +28,7 @@ func appendWriteJoins(w *ast.Writer, joins []selectJoin) error {
 		if isNoOp(on) {
 			on = True()
 		}
-		w.Append(on)
+		w.Check(appendNode(w, on))
 	}
 	return nil
 }
@@ -57,12 +57,24 @@ type UpdateQuery struct {
 	allowGlobal, allowEmptySet bool
 }
 
+func (q *UpdateQuery) isNil() bool { return q == nil }
+
+func nilUpdateQuery() *UpdateQuery {
+	return &UpdateQuery{writeBase: writeBase{err: errNilQuery}}
+}
+
 func (c *Client) Update(table TableSource) *UpdateQuery {
 	return &UpdateQuery{writeBase: writeBase{client: c, table: normalizeSource(table)}}
 }
 func (*UpdateQuery) writeOp() OperationKind { return OpUpdate }
 func (q *UpdateQuery) setVal(col *columnMeta, val any) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	clone := *q
+	if clone.err != nil {
+		return &clone
+	}
 	if clone.err = q.checkMeta(col); clone.err == nil {
 		clone.head = &setLink{prev: q.head, col: col, rhs: val}
 		clone.setLen++
@@ -70,7 +82,17 @@ func (q *UpdateQuery) setVal(col *columnMeta, val any) *UpdateQuery {
 	return &clone
 }
 func (q *UpdateQuery) setExpr(col *columnMeta, expr ast.Node) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	clone := *q
+	if clone.err != nil {
+		return &clone
+	}
+	if expr == nil {
+		clone.err = fmt.Errorf("deform: assignment requires an expression")
+		return &clone
+	}
 	if clone.err = q.checkMeta(col); clone.err == nil {
 		clone.head = &setLink{prev: q.head, col: col, rhs: expr, isExpr: true}
 		clone.setLen++
@@ -78,14 +100,19 @@ func (q *UpdateQuery) setExpr(col *columnMeta, expr ast.Node) *UpdateQuery {
 	return &clone
 }
 func (q *UpdateQuery) Set[V any](col WritableCol[V], val V) *UpdateQuery {
-	return q.setVal(colMeta(col), val)
+	return q.setVal(writableColMeta(col), val)
 }
 func (q *UpdateQuery) SetOpt[V any](col WritableCol[V], ptr *V) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	if ptr != nil {
-		return q.setVal(colMeta(col), *ptr)
+		return q.setVal(writableColMeta(col), *ptr)
 	}
 	clone := *q
-	clone.err = q.checkMeta(colMeta(col))
+	if clone.err == nil {
+		clone.err = q.checkMeta(writableColMeta(col))
+	}
 	return &clone
 }
 func (q *UpdateQuery) SetNull(col NullableCol) *UpdateQuery {
@@ -95,14 +122,27 @@ func (q *UpdateQuery) SetJSON[T any](col JSONCol[T], val T) *UpdateQuery {
 	return q.setVal(col.meta, NewJSON(val))
 }
 func (q *UpdateQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *UpdateQuery {
-	return q.setExpr(colMeta(col), expr)
+	unwrapped, _ := unwrapExpr(expr)
+	return q.setExpr(writableColMeta(col), unwrapped)
 }
 func (q *UpdateQuery) From(source TableSource) *UpdateQuery {
-	return with(q, func(clone *UpdateQuery) { clone.from = normalizeSource(source) })
+	if q == nil {
+		return nilUpdateQuery()
+	}
+	norm := normalizeSource(source)
+	return with(q, func(clone *UpdateQuery) {
+		clone.from = norm
+		if norm == nil && clone.err == nil {
+			clone.err = fmt.Errorf("deform: FROM requires a table source")
+		}
+	})
 }
 func (q *UpdateQuery) join(kind string, source TableSource, on BoolExpr) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	return with(q, func(clone *UpdateQuery) {
-		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, normalizeSource(source), on})
+		clone.joins = appendSelectJoin(q.joins, kind, normalizeSource(source), on)
 	})
 }
 func (q *UpdateQuery) Join(source TableSource, on BoolExpr) *UpdateQuery {
@@ -112,12 +152,21 @@ func (q *UpdateQuery) LeftJoin(source TableSource, on BoolExpr) *UpdateQuery {
 	return q.join("LEFT JOIN", source, on)
 }
 func (q *UpdateQuery) Where(conds ...BoolExpr) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	return with(q, func(clone *UpdateQuery) { clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds)) })
 }
 func (q *UpdateQuery) OrWhere(conds ...BoolExpr) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	return with(q, func(clone *UpdateQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
 }
 func (q *UpdateQuery) WhereIf(ok bool, conds ...BoolExpr) *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	clone := *q
 	if ok {
 		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
@@ -125,14 +174,33 @@ func (q *UpdateQuery) WhereIf(ok bool, conds ...BoolExpr) *UpdateQuery {
 	return &clone
 }
 func (q *UpdateQuery) AllowGlobal() *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	return with(q, func(clone *UpdateQuery) { clone.allowGlobal = true })
 }
 func (q *UpdateQuery) AllowEmptySet() *UpdateQuery {
+	if q == nil {
+		return nilUpdateQuery()
+	}
 	return with(q, func(clone *UpdateQuery) { clone.allowEmptySet = true })
 }
-func (q *UpdateQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
-func (q *UpdateQuery) Exec(ctx context.Context) (Result, error) { return execWrite(ctx, q) }
+func (q *UpdateQuery) ToSQL() (string, []any, error) {
+	if q == nil {
+		return "", nil, errNilQuery
+	}
+	return compileWrite(q.writeBase, q)
+}
+func (q *UpdateQuery) Exec(ctx context.Context) (Result, error) {
+	if q == nil {
+		return zeroResult{}, errNilQuery
+	}
+	return execWrite(ctx, q)
+}
 func (q *UpdateQuery) writeChunks() ([]ast.Node, error) {
+	if q == nil {
+		return nil, errNilQuery
+	}
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -145,6 +213,9 @@ func (q *UpdateQuery) registerTables(w *ast.Writer) {
 	registerWriteTables(w, q.table, q.from, q.joins)
 }
 func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
+	if q == nil {
+		return errNilQuery
+	}
 	if q.err != nil {
 		return q.err
 	}
@@ -211,16 +282,34 @@ type DeleteQuery struct {
 	allowGlobal bool
 }
 
+func (q *DeleteQuery) isNil() bool { return q == nil }
+
+func nilDeleteQuery() *DeleteQuery {
+	return &DeleteQuery{writeBase: writeBase{err: errNilQuery}}
+}
+
 func (c *Client) Delete(table TableSource) *DeleteQuery {
 	return &DeleteQuery{writeBase: writeBase{client: c, table: normalizeSource(table)}}
 }
 func (*DeleteQuery) writeOp() OperationKind { return OpDelete }
 func (q *DeleteQuery) Using(source TableSource) *DeleteQuery {
-	return with(q, func(clone *DeleteQuery) { clone.using = normalizeSource(source) })
+	if q == nil {
+		return nilDeleteQuery()
+	}
+	norm := normalizeSource(source)
+	return with(q, func(clone *DeleteQuery) {
+		clone.using = norm
+		if norm == nil && clone.err == nil {
+			clone.err = fmt.Errorf("deform: USING requires a table source")
+		}
+	})
 }
 func (q *DeleteQuery) join(kind string, source TableSource, on BoolExpr) *DeleteQuery {
+	if q == nil {
+		return nilDeleteQuery()
+	}
 	return with(q, func(clone *DeleteQuery) {
-		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, normalizeSource(source), on})
+		clone.joins = appendSelectJoin(q.joins, kind, normalizeSource(source), on)
 	})
 }
 func (q *DeleteQuery) Join(source TableSource, on BoolExpr) *DeleteQuery {
@@ -230,12 +319,21 @@ func (q *DeleteQuery) LeftJoin(source TableSource, on BoolExpr) *DeleteQuery {
 	return q.join("LEFT JOIN", source, on)
 }
 func (q *DeleteQuery) Where(conds ...BoolExpr) *DeleteQuery {
+	if q == nil {
+		return nilDeleteQuery()
+	}
 	return with(q, func(clone *DeleteQuery) { clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds)) })
 }
 func (q *DeleteQuery) OrWhere(conds ...BoolExpr) *DeleteQuery {
+	if q == nil {
+		return nilDeleteQuery()
+	}
 	return with(q, func(clone *DeleteQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
 }
 func (q *DeleteQuery) WhereIf(ok bool, conds ...BoolExpr) *DeleteQuery {
+	if q == nil {
+		return nilDeleteQuery()
+	}
 	clone := *q
 	if ok {
 		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
@@ -243,11 +341,27 @@ func (q *DeleteQuery) WhereIf(ok bool, conds ...BoolExpr) *DeleteQuery {
 	return &clone
 }
 func (q *DeleteQuery) AllowGlobal() *DeleteQuery {
+	if q == nil {
+		return nilDeleteQuery()
+	}
 	return with(q, func(clone *DeleteQuery) { clone.allowGlobal = true })
 }
-func (q *DeleteQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
-func (q *DeleteQuery) Exec(ctx context.Context) (Result, error) { return execWrite(ctx, q) }
+func (q *DeleteQuery) ToSQL() (string, []any, error) {
+	if q == nil {
+		return "", nil, errNilQuery
+	}
+	return compileWrite(q.writeBase, q)
+}
+func (q *DeleteQuery) Exec(ctx context.Context) (Result, error) {
+	if q == nil {
+		return zeroResult{}, errNilQuery
+	}
+	return execWrite(ctx, q)
+}
 func (q *DeleteQuery) writeChunks() ([]ast.Node, error) {
+	if q == nil {
+		return nil, errNilQuery
+	}
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -257,6 +371,9 @@ func (q *DeleteQuery) registerTables(w *ast.Writer) {
 	registerWriteTables(w, q.table, q.using, q.joins)
 }
 func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
+	if q == nil {
+		return errNilQuery
+	}
 	if q.err != nil {
 		return q.err
 	}

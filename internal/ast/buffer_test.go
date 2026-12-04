@@ -2,6 +2,7 @@ package ast
 
 import (
 	"io"
+	"strings"
 	"testing"
 	"unique"
 )
@@ -83,5 +84,67 @@ func TestWriteColumnRefFast_ScopeCollisionRestored(t *testing.T) {
 	want := `"users"."id" | "auth"."users"."id", "audit"."users"."id" | "users"."name"`
 	if string(w.buf) != want {
 		t.Fatalf("got %q, want %q", string(w.buf), want)
+	}
+}
+
+func TestWriter_RejectsNilAndNUL(t *testing.T) {
+	var w Writer
+	w.Append(nil)
+	if w.err == nil || !strings.Contains(w.err.Error(), "nil") {
+		t.Fatalf("expected nil AST node error, got %v", w.err)
+	}
+
+	var w2 Writer
+	w2.quoteChar = '"'
+	w2.WriteQuoted('"', "bad\x00ident")
+	if w2.err == nil || !strings.Contains(w2.err.Error(), "NUL") {
+		t.Fatalf("expected NUL byte error, got %v", w2.err)
+	}
+}
+
+func TestWriter_ValidatedFastPathsAndJSONPathInto(t *testing.T) {
+	w := &Writer{quoteChar: '"', identityQualifier: true}
+	w.WriteValidatedQuoted('"', `users"v2`)
+	w.WriteString(" | ")
+	w.WriteValidatedIdent("orders")
+	w.WriteString(" | ")
+	w.WritePreQuoted("raw", `"raw_q"`, "`raw_b`")
+	if w.err != nil || string(w.buf) != `"users""v2" | "orders" | "raw_q"` {
+		t.Fatalf("validated double-quote writer = %q err=%v", string(w.buf), w.err)
+	}
+
+	wFast := &Writer{quoteChar: '"', identityQualifier: true, SchemaOverride: "tenant"}
+	wFast.WriteTableIdentFast(TableIdent{Schema: "auth", Name: "users", Alias: "u"}, `"auth"`, "`auth`", `"users"`, "`users`", `"u"`, "`u`")
+	wFast.WriteString(" | ")
+	wFast.WriteTableIdentFast(TableIdent{Schema: "auth", Name: "users", SchemaExplicit: true}, `"auth"`, "`auth`", `"users"`, "`users`", "", "")
+	if wFast.err != nil || string(wFast.buf) != `"tenant"."users" AS "u" | "auth"."users"` {
+		t.Fatalf("WriteTableIdentFast = %q err=%v", string(wFast.buf), wFast.err)
+	}
+
+	var buf [8]string
+	parts, err := JSONPathPartsInto("$.a.b.c.d.e.f.g.h", JSONText, &buf)
+	if err != nil || len(parts) != 8 || parts[0] != "a" || parts[7] != "h" {
+		t.Fatalf("JSONPathPartsInto(8) = %v err=%v", parts, err)
+	}
+	deepParts, err := JSONPathPartsInto("$.p1.p2.p3.p4.p5.p6.p7.p8.p9", JSONInt, &buf)
+	if err != nil || len(deepParts) != 9 || deepParts[8] != "p9" {
+		t.Fatalf("JSONPathPartsInto(9) = %v err=%v", deepParts, err)
+	}
+	if err := ValidateJSONPath("$.bad'seg", JSONText); err == nil {
+		t.Fatal("ValidateJSONPath accepted quote in segment")
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		var stack [8]string
+		p, err := JSONPathPartsInto("$.user.profile.tier", JSONText, &stack)
+		if err != nil || len(p) != 3 || p[0] != "user" {
+			t.Fatal("unexpected JSONPathPartsInto result")
+		}
+		if err := ValidateJSONPath("$.user.profile.tier", JSONText); err != nil {
+			t.Fatal("unexpected ValidateJSONPath error")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("JSONPathPartsInto/ValidateJSONPath allocs = %v, want 0", allocs)
 	}
 }

@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/ecospec/go-deform/dialect"
 	"github.com/ecospec/go-deform/internal/ast"
 )
 
@@ -75,10 +76,81 @@ type argBinding[P any] struct {
 	get func(P) any
 }
 
+type dialectSignature struct {
+	name                 string
+	tableSchema          string
+	tableName            string
+	explicitSchema       string
+	explicitName         string
+	quoteChar            byte
+	placeholderStyle     ast.PlaceholderStyle
+	identityQualifier    bool
+	customSample         string
+	supportsReturning    bool
+	supportsILike        bool
+	supportsDeleteUsing  bool
+	supportsFilterClause bool
+	mysqlLegacyValues    bool
+	normalizesTimeArg    bool
+}
+
+func signatureForDialect(d dialect.Dialect) dialectSignature {
+	if d == nil {
+		return dialectSignature{}
+	}
+	s0, n0 := d.TableQualifier("", "t")
+	s1, n1 := d.TableQualifier("s", "t")
+	var quoteChar byte
+	var phStyle ast.PlaceholderStyle
+	var idQual bool
+	var customSample string
+	if fast, ok := d.(ast.DialectFast); ok && fast.PlaceholderStyle() != ast.PlaceholderCustom {
+		quoteChar = fast.QuoteChar()
+		phStyle = fast.PlaceholderStyle()
+		idQual = fast.IdentityQualifier()
+	} else {
+		customSample, _, _ = ast.Compile(d, ast.NodeFunc(func(w *ast.Writer) error {
+			w.Dialect().WriteIdent(w, "a")
+			w.AddArg(1)
+			return nil
+		}))
+	}
+	normalizesTime := false
+	if norm, ok := d.(ast.ArgNormalizer); ok {
+		_, normalizesTime = norm.NormalizeArg(time.Unix(0, 0).UTC()).(string)
+	}
+	return dialectSignature{
+		name:                 d.Name(),
+		tableSchema:          s0,
+		tableName:            n0,
+		explicitSchema:       s1,
+		explicitName:         n1,
+		quoteChar:            quoteChar,
+		placeholderStyle:     phStyle,
+		identityQualifier:    idQual,
+		customSample:         customSample,
+		supportsReturning:    d.SupportsReturning(),
+		supportsILike:        d.SupportsILike(),
+		supportsDeleteUsing:  d.SupportsDeleteUsing(),
+		supportsFilterClause: d.SupportsFilterClause(),
+		mysqlLegacyValues:    d.MySQLUseLegacyValues(),
+		normalizesTimeArg:    normalizesTime,
+	}
+}
+
+func clientSignature(c *Client) dialectSignature {
+	if c.hasDialectSig {
+		return c.dialectSig
+	}
+	return signatureForDialect(c.dialect)
+}
+
 type compiledTemplate[P any] struct {
 	client         *Client
 	dialectName    string
+	dialectSig     dialectSignature
 	schemaOverride string
+	normalizer     ast.ArgNormalizer
 	op             OperationKind
 	target         TableSource
 	sql            string
@@ -113,10 +185,13 @@ func newCompiledTemplate[P any](c *Client, op OperationKind, target TableSource,
 			}
 		}
 	}
+	normalizer, _ := c.dialect.(ast.ArgNormalizer)
 	return compiledTemplate[P]{
 		client:         c,
 		dialectName:    c.dialect.Name(),
+		dialectSig:     clientSignature(c),
 		schemaOverride: c.schemaOverride,
+		normalizer:     normalizer,
 		op:             op,
 		target:         target,
 		sql:            query,
@@ -128,8 +203,14 @@ func newCompiledTemplate[P any](c *Client, op OperationKind, target TableSource,
 
 func (t compiledTemplate[P]) withClient(c *Client) compiledTemplate[P] {
 	t.client = c
-	t.err = nil
+	if t.err != nil {
+		return t
+	}
 	if c == nil {
+		return t
+	}
+	if c.err != nil {
+		t.err = c.err
 		return t
 	}
 	if c.dialect == nil {
@@ -140,10 +221,15 @@ func (t compiledTemplate[P]) withClient(c *Client) compiledTemplate[P] {
 		t.err = fmt.Errorf("deform: compiled query dialect %q does not match client dialect %q", t.dialectName, c.dialect.Name())
 		return t
 	}
+	if clientSignature(c) != t.dialectSig {
+		t.err = fmt.Errorf("deform: compiled query dialect options for %q do not match client dialect options", c.dialect.Name())
+		return t
+	}
 	if c.schemaOverride != t.schemaOverride {
 		t.err = fmt.Errorf("deform: compiled query schema %q does not match client schema %q", t.schemaOverride, c.schemaOverride)
 		return t
 	}
+	t.normalizer, _ = c.dialect.(ast.ArgNormalizer)
 	return t
 }
 
@@ -152,39 +238,82 @@ func (t *compiledTemplate[P]) evalArgs(param P) []any {
 	if n == 0 {
 		return nil
 	}
+	norm := t.normalizer
 	if len(t.slots) == 1 && t.baseArgs == nil {
-		return []any{t.slots[0].get(param)}
+		v := t.slots[0].get(param)
+		if norm != nil {
+			v = norm.NormalizeArg(v)
+		}
+		return []any{v}
 	}
 	args := make([]any, n)
 	if t.baseArgs != nil {
 		copy(args, t.baseArgs)
 	}
 	for _, s := range t.slots {
-		args[s.pos] = s.get(param)
+		v := s.get(param)
+		if norm != nil {
+			v = norm.NormalizeArg(v)
+		}
+		args[s.pos] = v
 	}
 	return args
 }
 
-func (t *compiledTemplate[P]) prepareStmt(ctx context.Context) (PreparedStmt, Executor, error) {
+func (t *compiledTemplate[P]) resolveExec(ctx context.Context) (Executor, bool, error) {
+	if ctx == nil {
+		return nil, false, errNilContext
+	}
 	if t.err != nil {
-		return nil, nil, t.err
+		return nil, false, t.err
 	}
 	if t.client == nil {
-		return nil, nil, ErrNoExecutor
+		return nil, false, ErrNoExecutor
 	}
-	exec, _ := t.client.resolveExecutor(ctx)
+	if t.client.err != nil {
+		return nil, false, t.client.err
+	}
+	exec, inTx := t.client.resolveExecutor(ctx)
 	if exec == nil {
-		return nil, nil, ErrNoExecutor
+		return nil, false, ErrNoExecutor
+	}
+	return exec, inTx, nil
+}
+
+func (t *compiledTemplate[P]) prepareStmt(ctx context.Context) (PreparedStmt, Executor, bool, *txState, error) {
+	exec, inTx, err := t.resolveExec(ctx)
+	if err != nil {
+		return nil, nil, false, nil, err
+	}
+	var state *txState
+	if inTx {
+		state = t.client.resolveTxState(ctx)
 	}
 	preparer, ok := exec.(StmtPreparer)
 	if !ok {
-		return nil, nil, errors.New("deform: executor does not implement StmtPreparer")
+		return nil, nil, false, nil, errors.New("deform: executor does not implement StmtPreparer")
 	}
 	stmt, err := preparer.PrepareContext(ctx, t.sql)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, nil, err
 	}
-	return stmt, exec, nil
+	return stmt, exec, inTx, state, nil
+}
+
+func checkPreparedTxReuse(exec Executor, inTx bool, preparedOn Executor, preparedInTx bool, state *txState) error {
+	if !preparedInTx {
+		return nil
+	}
+	if !inTx || exec != preparedOn {
+		return fmt.Errorf("deform: transaction-scoped prepared statement used outside its transaction: %w", ErrStmtClosed)
+	}
+	if state != nil && state.closed.Load() {
+		return fmt.Errorf("deform: transaction-scoped prepared statement used after transaction ended: %w", ErrStmtClosed)
+	}
+	if fin, ok := exec.(interface{ TxFinished() bool }); ok && fin.TxFinished() {
+		return fmt.Errorf("deform: transaction-scoped prepared statement used after transaction ended: %w", ErrStmtClosed)
+	}
+	return nil
 }
 
 // CompiledQuery is an immutable, precompiled row-returning query template
@@ -244,7 +373,10 @@ func CompileReturning[P, R any](build func(*Params[P]) *ReturningQuery[R]) (*Com
 	defer func() { owner.compiling = false }()
 	p := &Params[P]{owner: owner}
 	q := build(p)
-	if q == nil || q.query == nil {
+	if q == nil || q.err != nil || q.query == nil {
+		if q != nil && q.err != nil {
+			return nil, q.err
+		}
 		return nil, fmt.Errorf("deform: query builder returned nil")
 	}
 	if _, ok := q.query.(*BatchInsertQuery); ok {
@@ -280,10 +412,18 @@ func MustCompileReturning[P, R any](build func(*Params[P]) *ReturningQuery[R]) *
 }
 
 // SQL returns the precompiled SQL string.
-func (q *CompiledQuery[P, R]) SQL() string { return q.sql }
+func (q *CompiledQuery[P, R]) SQL() string {
+	if q == nil {
+		return ""
+	}
+	return q.sql
+}
 
 // Bind returns the precompiled SQL string and bound argument slice for param.
 func (q *CompiledQuery[P, R]) Bind(param P) (string, []any) {
+	if q == nil {
+		return "", nil
+	}
 	return q.sql, q.evalArgs(param)
 }
 
@@ -291,52 +431,48 @@ func (q *CompiledQuery[P, R]) Bind(param P) (string, []any) {
 // with NewBuilder to execute against a live client with the same dialect and
 // schema override.
 func (q *CompiledQuery[P, R]) WithClient(c *Client) *CompiledQuery[P, R] {
+	if q == nil {
+		return &CompiledQuery[P, R]{compiledTemplate: compiledTemplate[P]{err: errNilQuery}}
+	}
 	clone := *q
 	clone.compiledTemplate = q.compiledTemplate.withClient(c)
 	return &clone
 }
 
 func (q *CompiledQuery[P, R]) open(ctx context.Context, cur *rowCursor, param P) error {
-	if q.err != nil {
-		return q.err
+	if q == nil {
+		return errNilQuery
 	}
-	if q.client == nil {
-		return ErrNoExecutor
+	if q.plan == nil {
+		return fmt.Errorf("deform: query has no scan plan")
 	}
-	exec, inTx := q.client.resolveExecutor(ctx)
-	if exec == nil {
-		return ErrNoExecutor
+	exec, inTx, err := q.resolveExec(ctx)
+	if err != nil {
+		return err
 	}
 	return cur.open(ctx, q.client, exec, q.op, q.target, q.sql, q.evalArgs(param), inTx, q.plan.factories)
 }
 
-func (q *CompiledQuery[P, R]) All(ctx context.Context, param P) (values []R, err error) {
+func (q *CompiledQuery[P, R]) All(ctx context.Context, param P) ([]R, error) {
 	var cur rowCursor
-	if err = q.open(ctx, &cur, param); err != nil {
+	if err := q.open(ctx, &cur, param); err != nil {
 		return nil, err
 	}
-	defer func() {
-		cur.close(&err, false)
-		if err != nil {
-			values = nil
-		}
-	}()
 	return scanAll(&cur, q.plan.fn, q.capHint)
 }
 
-func (q *CompiledQuery[P, R]) One(ctx context.Context, param P) (value R, err error) {
+func (q *CompiledQuery[P, R]) One(ctx context.Context, param P) (R, error) {
 	var cur rowCursor
-	if err = q.open(ctx, &cur, param); err != nil {
-		return value, err
+	if err := q.open(ctx, &cur, param); err != nil {
+		var zero R
+		return zero, err
 	}
-	defer func() {
-		cur.close(&err, true)
-		if err != nil {
-			var zero R
-			value = zero
-		}
-	}()
 	return scanOne(&cur, q.plan.fn)
+}
+
+// OneOrNil returns (zero, false, nil) when the query matches no rows.
+func (q *CompiledQuery[P, R]) OneOrNil(ctx context.Context, param P) (R, bool, error) {
+	return oneOrNil(q.One(ctx, param))
 }
 
 func (q *CompiledQuery[P, R]) Iter(ctx context.Context, param P) iter.Seq2[R, error] {
@@ -347,16 +483,11 @@ func (q *CompiledQuery[P, R]) Iter(ctx context.Context, param P) iter.Seq2[R, er
 			yield(zero, err)
 			return
 		}
-		var err error
-		stopped := false
-		defer func() {
-			cur.close(&err, false)
-			if err != nil && !stopped {
-				var zero R
-				yield(zero, err)
-			}
-		}()
-		stopped, err = scanIter(&cur, q.plan.fn, yield)
+		stopped, err := scanIter(&cur, q.plan.fn, yield)
+		if err != nil && !stopped {
+			var zero R
+			yield(zero, err)
+		}
 	}
 }
 
@@ -364,28 +495,52 @@ func (q *CompiledQuery[P, R]) Iter(ctx context.Context, param P) iter.Seq2[R, er
 // The caller must call Close when done. Inside WithinTx/BeginTx, execution
 // automatically binds the statement to the active transaction.
 func (q *CompiledQuery[P, R]) Prepare(ctx context.Context) (*PreparedQuery[P, R], error) {
-	stmt, preparedOn, err := q.prepareStmt(ctx)
+	if q == nil {
+		return nil, errNilQuery
+	}
+	stmt, preparedOn, inTx, state, err := q.prepareStmt(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedQuery[P, R]{compiled: *q, stmt: stmt, preparedOn: preparedOn}, nil
+	return &PreparedQuery[P, R]{
+		compiled:      *q,
+		stmt:          stmt,
+		preparedOn:    preparedOn,
+		preparedInTx:  inTx,
+		preparedState: state,
+	}, nil
 }
 
 // PreparedQuery combines a precompiled query template with a database-prepared
 // statement (PreparedStmt). Close must be called when no longer needed.
 type PreparedQuery[P, R any] struct {
-	compiled   CompiledQuery[P, R]
-	stmt       PreparedStmt
-	preparedOn Executor
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	closeErr   error
+	compiled      CompiledQuery[P, R]
+	stmt          PreparedStmt
+	preparedOn    Executor
+	preparedInTx  bool
+	preparedState *txState
+	closed        atomic.Bool
+	closeOnce     sync.Once
+	closeErr      error
 }
 
-func (p *PreparedQuery[P, R]) SQL() string                  { return p.compiled.sql }
-func (p *PreparedQuery[P, R]) Bind(param P) (string, []any) { return p.compiled.Bind(param) }
+func (p *PreparedQuery[P, R]) SQL() string {
+	if p == nil {
+		return ""
+	}
+	return p.compiled.SQL()
+}
+func (p *PreparedQuery[P, R]) Bind(param P) (string, []any) {
+	if p == nil {
+		return "", nil
+	}
+	return p.compiled.Bind(param)
+}
 
 func (p *PreparedQuery[P, R]) Close() error {
+	if p == nil {
+		return nil
+	}
 	p.closeOnce.Do(func() {
 		p.closed.Store(true)
 		if p.stmt != nil {
@@ -396,21 +551,24 @@ func (p *PreparedQuery[P, R]) Close() error {
 }
 
 func (p *PreparedQuery[P, R]) open(ctx context.Context, cur *rowCursor, param P) error {
+	if p == nil {
+		return errNilQuery
+	}
 	if p.closed.Load() {
 		return ErrStmtClosed
 	}
+	if p.compiled.plan == nil {
+		return fmt.Errorf("deform: query has no scan plan")
+	}
+	exec, inTx, err := p.compiled.resolveExec(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkPreparedTxReuse(exec, inTx, p.preparedOn, p.preparedInTx, p.preparedState); err != nil {
+		return err
+	}
 	c := p.compiled.client
-	if p.compiled.err != nil {
-		return p.compiled.err
-	}
-	if c == nil {
-		return ErrNoExecutor
-	}
 	args := p.compiled.evalArgs(param)
-	exec, inTx := c.resolveExecutor(ctx)
-	if exec == nil {
-		return ErrNoExecutor
-	}
 	if !inTx || exec == p.preparedOn {
 		return cur.openStmt(ctx, c, p.stmt, false, p.compiled.op, p.compiled.target, p.compiled.sql, args, inTx, p.compiled.plan.factories)
 	}
@@ -426,33 +584,26 @@ func (p *PreparedQuery[P, R]) open(ctx context.Context, cur *rowCursor, param P)
 	return cur.open(ctx, c, exec, p.compiled.op, p.compiled.target, p.compiled.sql, args, inTx, p.compiled.plan.factories)
 }
 
-func (p *PreparedQuery[P, R]) All(ctx context.Context, param P) (values []R, err error) {
+func (p *PreparedQuery[P, R]) All(ctx context.Context, param P) ([]R, error) {
 	var cur rowCursor
-	if err = p.open(ctx, &cur, param); err != nil {
+	if err := p.open(ctx, &cur, param); err != nil {
 		return nil, err
 	}
-	defer func() {
-		cur.close(&err, false)
-		if err != nil {
-			values = nil
-		}
-	}()
 	return scanAll(&cur, p.compiled.plan.fn, p.compiled.capHint)
 }
 
-func (p *PreparedQuery[P, R]) One(ctx context.Context, param P) (value R, err error) {
+func (p *PreparedQuery[P, R]) One(ctx context.Context, param P) (R, error) {
 	var cur rowCursor
-	if err = p.open(ctx, &cur, param); err != nil {
-		return value, err
+	if err := p.open(ctx, &cur, param); err != nil {
+		var zero R
+		return zero, err
 	}
-	defer func() {
-		cur.close(&err, true)
-		if err != nil {
-			var zero R
-			value = zero
-		}
-	}()
 	return scanOne(&cur, p.compiled.plan.fn)
+}
+
+// OneOrNil returns (zero, false, nil) when the prepared query matches no rows.
+func (p *PreparedQuery[P, R]) OneOrNil(ctx context.Context, param P) (R, bool, error) {
+	return oneOrNil(p.One(ctx, param))
 }
 
 func (p *PreparedQuery[P, R]) Iter(ctx context.Context, param P) iter.Seq2[R, error] {
@@ -463,16 +614,11 @@ func (p *PreparedQuery[P, R]) Iter(ctx context.Context, param P) iter.Seq2[R, er
 			yield(zero, err)
 			return
 		}
-		var err error
-		stopped := false
-		defer func() {
-			cur.close(&err, false)
-			if err != nil && !stopped {
-				var zero R
-				yield(zero, err)
-			}
-		}()
-		stopped, err = scanIter(&cur, p.compiled.plan.fn, yield)
+		stopped, err := scanIter(&cur, p.compiled.plan.fn, yield)
+		if err != nil && !stopped {
+			var zero R
+			yield(zero, err)
+		}
 	}
 }
 
@@ -491,7 +637,7 @@ func CompileExec[P any](build func(*Params[P]) ExecQuery) (*CompiledExec[P], err
 	defer func() { owner.compiling = false }()
 	p := &Params[P]{owner: owner}
 	q := build(p)
-	if q == nil || (reflect.ValueOf(q).Kind() == reflect.Pointer && reflect.ValueOf(q).IsNil()) {
+	if q == nil || q.isNil() {
 		return nil, fmt.Errorf("deform: query builder returned nil")
 	}
 	if _, ok := q.(*BatchInsertQuery); ok {
@@ -525,25 +671,35 @@ func MustCompileExec[P any](build func(*Params[P]) ExecQuery) *CompiledExec[P] {
 	return q
 }
 
-func (q *CompiledExec[P]) SQL() string                  { return q.sql }
-func (q *CompiledExec[P]) Bind(param P) (string, []any) { return q.sql, q.evalArgs(param) }
+func (q *CompiledExec[P]) SQL() string {
+	if q == nil {
+		return ""
+	}
+	return q.sql
+}
+func (q *CompiledExec[P]) Bind(param P) (string, []any) {
+	if q == nil {
+		return "", nil
+	}
+	return q.sql, q.evalArgs(param)
+}
 
 func (q *CompiledExec[P]) WithClient(c *Client) *CompiledExec[P] {
+	if q == nil {
+		return &CompiledExec[P]{compiledTemplate: compiledTemplate[P]{err: errNilQuery}}
+	}
 	clone := *q
 	clone.compiledTemplate = q.compiledTemplate.withClient(c)
 	return &clone
 }
 
 func (q *CompiledExec[P]) Exec(ctx context.Context, param P) (Result, error) {
-	if q.err != nil {
-		return nil, q.err
+	if q == nil {
+		return nil, errNilQuery
 	}
-	if q.client == nil {
-		return nil, ErrNoExecutor
-	}
-	exec, inTx := q.client.resolveExecutor(ctx)
-	if exec == nil {
-		return nil, ErrNoExecutor
+	exec, inTx, err := q.resolveExec(ctx)
+	if err != nil {
+		return nil, err
 	}
 	args := q.evalArgs(param)
 	callCtx := ctx
@@ -565,28 +721,52 @@ func (q *CompiledExec[P]) Exec(ctx context.Context, param P) (Result, error) {
 // Prepare creates a database-level prepared statement for this write template.
 // The caller must call Close when done.
 func (q *CompiledExec[P]) Prepare(ctx context.Context) (*PreparedExec[P], error) {
-	stmt, preparedOn, err := q.prepareStmt(ctx)
+	if q == nil {
+		return nil, errNilQuery
+	}
+	stmt, preparedOn, inTx, state, err := q.prepareStmt(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedExec[P]{compiled: *q, stmt: stmt, preparedOn: preparedOn}, nil
+	return &PreparedExec[P]{
+		compiled:      *q,
+		stmt:          stmt,
+		preparedOn:    preparedOn,
+		preparedInTx:  inTx,
+		preparedState: state,
+	}, nil
 }
 
 // PreparedExec combines a precompiled write template with a database-prepared
 // statement (PreparedStmt). Close must be called when no longer needed.
 type PreparedExec[P any] struct {
-	compiled   CompiledExec[P]
-	stmt       PreparedStmt
-	preparedOn Executor
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	closeErr   error
+	compiled      CompiledExec[P]
+	stmt          PreparedStmt
+	preparedOn    Executor
+	preparedInTx  bool
+	preparedState *txState
+	closed        atomic.Bool
+	closeOnce     sync.Once
+	closeErr      error
 }
 
-func (p *PreparedExec[P]) SQL() string                  { return p.compiled.sql }
-func (p *PreparedExec[P]) Bind(param P) (string, []any) { return p.compiled.Bind(param) }
+func (p *PreparedExec[P]) SQL() string {
+	if p == nil {
+		return ""
+	}
+	return p.compiled.SQL()
+}
+func (p *PreparedExec[P]) Bind(param P) (string, []any) {
+	if p == nil {
+		return "", nil
+	}
+	return p.compiled.Bind(param)
+}
 
 func (p *PreparedExec[P]) Close() error {
+	if p == nil {
+		return nil
+	}
 	p.closeOnce.Do(func() {
 		p.closed.Store(true)
 		if p.stmt != nil {
@@ -597,20 +777,20 @@ func (p *PreparedExec[P]) Close() error {
 }
 
 func (p *PreparedExec[P]) Exec(ctx context.Context, param P) (Result, error) {
+	if p == nil {
+		return nil, errNilQuery
+	}
 	if p.closed.Load() {
 		return nil, ErrStmtClosed
 	}
-	if p.compiled.err != nil {
-		return nil, p.compiled.err
+	exec, inTx, err := p.compiled.resolveExec(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPreparedTxReuse(exec, inTx, p.preparedOn, p.preparedInTx, p.preparedState); err != nil {
+		return nil, err
 	}
 	c := p.compiled.client
-	if c == nil {
-		return nil, ErrNoExecutor
-	}
-	exec, inTx := c.resolveExecutor(ctx)
-	if exec == nil {
-		return nil, ErrNoExecutor
-	}
 	args := p.compiled.evalArgs(param)
 	callCtx := ctx
 	var after func(HookResult)
@@ -618,7 +798,6 @@ func (p *PreparedExec[P]) Exec(ctx context.Context, param P) (Result, error) {
 		callCtx, after = runHooks(ctx, c.hooks, newHookInfo(c, p.compiled.op, p.compiled.target, p.compiled.sql, args, inTx))
 	}
 	var res Result
-	var err error
 	if !inTx || exec == p.preparedOn {
 		res, err = p.stmt.ExecContext(callCtx, args...)
 	} else if binder, ok := exec.(txStmtBinder); ok {
