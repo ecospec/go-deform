@@ -53,6 +53,7 @@ type Client struct {
 	rootID         uint64
 	exec           Executor
 	explicitExec   bool
+	explicitTx     *txState // Share the savepoint sequence across clones of an external session.
 	dialect        dialect.Dialect
 	schemaOverride string
 	hooks          []Hook
@@ -83,12 +84,15 @@ func NewClient(db any, d dialect.Dialect, opts ...ClientOption) *Client {
 	default:
 		panic(fmt.Sprintf("deform: unsupported executor %T", db))
 	}
-	_, c.explicitExec = c.exec.(TxSession)
+	if session, ok := c.exec.(TxSession); ok {
+		c.explicitExec = true
+		c.explicitTx = &txState{session: session}
+	}
 	return c
 }
 
 func NewBuilder(d dialect.Dialect, opts ...ClientOption) *Client {
-	c := &Client{rootID: clientIDs.Add(1), dialect: d}
+	c := &Client{rootID: clientIDs.Add(1), dialect: d, txResolver: resolveCtxTx}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -104,6 +108,10 @@ func (c *Client) WithSchema(ns string) *Client {
 func (c *Client) WithExecutor(exec Executor) *Client {
 	clone := *c
 	clone.exec, clone.explicitExec = exec, true
+	clone.explicitTx = nil
+	if session, ok := exec.(TxSession); ok {
+		clone.explicitTx = &txState{session: session}
+	}
 	return &clone
 }
 
