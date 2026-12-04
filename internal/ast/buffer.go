@@ -18,6 +18,7 @@ type Writer struct {
 	dialect         DialectSpec
 	tables          map[string]tableSchemas
 	unqualifiedCols bool
+	err             error
 	// SchemaOverride supplies a default for tables with no explicit schema.
 	SchemaOverride string
 }
@@ -34,6 +35,16 @@ func (w *Writer) WriteByte(b byte) error {
 	w.buf = append(w.buf, b)
 	return nil
 }
+
+// Emitters record child failures with Append or Check instead of returning at
+// every step; Compile reports the first recorded error and discards the output.
+func (w *Writer) Append(n Node) { w.Check(n.AppendSQL(w)) }
+func (w *Writer) Check(err error) {
+	if err != nil && w.err == nil {
+		w.err = err
+	}
+}
+func (w *Writer) Err() error { return w.err }
 
 func (w *Writer) AddArg(v any) {
 	w.args = append(w.args, v)
@@ -136,8 +147,9 @@ func CompileWithSchema(d DialectSpec, schemaOverride string, root Node) (string,
 	w.dialect = d
 	w.SchemaOverride = schemaOverride
 	defer w.release()
-	if err := root.AppendSQL(w); err != nil {
-		return "", nil, err
+	w.Check(root.AppendSQL(w))
+	if w.err != nil {
+		return "", nil, w.err
 	}
 	return string(w.buf), w.args, nil
 }
@@ -147,6 +159,7 @@ func (w *Writer) release() {
 	w.dialect = nil
 	w.SchemaOverride = ""
 	w.unqualifiedCols = false
+	w.err = nil
 	clear(w.tables)
 	if cap(w.buf) > 65536 {
 		w.buf = nil

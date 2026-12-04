@@ -34,9 +34,7 @@ func appendCTEs(w *ast.Writer, ctes []WithSource) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		if err := cte.appendCTEDef(w); err != nil {
-			return err
-		}
+		w.Check(cte.appendCTEDef(w))
 	}
 	w.WriteByte(' ')
 	return nil
@@ -126,9 +124,7 @@ func (q *SubQuery) AppendTableSQL(w *ast.Writer) error {
 		return nil
 	}
 	w.WriteByte('(')
-	if err := q.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(q)
 	w.WriteString(") AS ")
 	w.Dialect().WriteIdent(w, q.ident.Name)
 	return nil
@@ -140,9 +136,7 @@ func (q *SubQuery) appendCTEDef(w *ast.Writer) error {
 	}
 	w.Dialect().WriteIdent(w, q.ident.Name)
 	w.WriteString(" AS (")
-	if err := q.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(q)
 	w.WriteByte(')')
 	return nil
 }
@@ -159,9 +153,7 @@ func SubSelectOne() *SubQuery {
 func Scalar[V any](q ColSubquery[V]) ScalarExpr[V] {
 	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
 		w.WriteByte('(')
-		if err := q.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(q)
 		w.WriteByte(')')
 		return nil
 	})}
@@ -174,9 +166,7 @@ func exists(sub ast.Node, negate bool) BoolExpr {
 			w.WriteString("NOT ")
 		}
 		w.WriteString("EXISTS (")
-		if err := sub.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(sub)
 		w.WriteByte(')')
 		return nil
 	})
@@ -283,23 +273,17 @@ func (q *RecursiveCTE) appendCTEDef(w *ast.Writer) error {
 	}
 	w.Dialect().WriteIdent(w, q.ident.Name)
 	w.WriteString(" AS (")
-	if err := q.anchor.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(q.anchor)
 	w.WriteByte(' ')
 	w.WriteString(q.kind)
 	w.WriteByte(' ')
-	if err := q.recursive.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(q.recursive)
 	w.WriteByte(')')
 	return nil
 }
 
 func (q *SubQuery) with(s *SelectQuery[struct{}]) *SubQuery {
-	clone := *q
-	clone.SelectQuery = s
-	return &clone
+	return with(q, func(clone *SubQuery) { clone.SelectQuery = s })
 }
 func (q *SubQuery) From(src TableSource) *SubQuery { return q.with(q.SelectQuery.From(src)) }
 func (q *SubQuery) Join(src TableSource, on BoolExpr) *SubQuery {
@@ -343,9 +327,7 @@ func (q *SubQuery) DistinctOn(exprs ...ast.Node) *SubQuery {
 }
 
 func (b *RecursiveAnchorBuilder) with(q *SubQuery) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = q
-	return &clone
+	return with(b, func(clone *RecursiveAnchorBuilder) { clone.query = q })
 }
 func (b *RecursiveAnchorBuilder) Join(src TableSource, on BoolExpr) *RecursiveAnchorBuilder {
 	return b.with(b.query.Join(src, on))

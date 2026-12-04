@@ -100,9 +100,7 @@ func NewBuilder(d dialect.Dialect, opts ...ClientOption) *Client {
 }
 
 func (c *Client) WithSchema(ns string) *Client {
-	clone := *c
-	clone.schemaOverride = ns
-	return &clone
+	return with(c, func(clone *Client) { clone.schemaOverride = ns })
 }
 
 func (c *Client) WithExecutor(exec Executor) *Client {
@@ -139,7 +137,5 @@ func (c *Client) resolveExecutor(ctx context.Context) (Executor, bool) {
 
 // With adds CTE definitions without changing the original client.
 func (c *Client) With(ctes ...WithSource) *Client {
-	clone := *c
-	clone.withCTEs = append(ast.CloneSlice(c.withCTEs), ctes...)
-	return &clone
+	return with(c, func(clone *Client) { clone.withCTEs = append(ast.CloneSlice(c.withCTEs), ctes...) })
 }

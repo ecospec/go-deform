@@ -55,9 +55,7 @@ func (postgres) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast
 		}
 	}
 	w.WriteByte('(')
-	if err := col.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(col)
 	if kind == ast.JSONRaw {
 		w.WriteString(" #> '{")
 	} else {
@@ -82,9 +80,7 @@ func (postgres) WriteJSONContains(w *ast.Writer, col ast.Node, val any) error {
 		return err
 	}
 	w.WriteByte('(')
-	if err := col.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(col)
 	w.WriteString(" @> ")
 	w.AddArg(string(data))
 	w.WriteByte(')')

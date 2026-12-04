@@ -18,9 +18,7 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 		left.ctes = nil
 		clone.leftWrapped = ast.NodeFunc(func(w *ast.Writer) error {
 			w.WriteString("SELECT * FROM (")
-			if err := left.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(&left)
 			w.WriteString(") AS ")
 			w.Dialect().WriteIdent(w, "_deform_set")
 			return nil
@@ -42,9 +40,7 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 		if wrap {
 			w.WriteString("SELECT * FROM (")
 		}
-		if err := other.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(other)
 		if wrap {
 			w.WriteString(") AS ")
 			w.Dialect().WriteIdent(w, "_deform_set")
@@ -75,9 +71,7 @@ func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int) error {
 	if wrap {
 		w.WriteString("SELECT * FROM (")
 	}
-	if err := q.appendSetSQL(w, n-1); err != nil {
-		return err
-	}
+	w.Check(q.appendSetSQL(w, n-1))
 	if wrap {
 		w.WriteString(") AS ")
 		w.Dialect().WriteIdent(w, "_deform_set")
@@ -102,9 +96,7 @@ func (q *SelectQuery[R]) appendOrders(w *ast.Writer) error {
 				order.expr = ast.NodeFunc(func(w *ast.Writer) error { w.Dialect().WriteIdent(w, name); return nil })
 			}
 		}
-		if err := order.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(order)
 	}
 	return nil
 }

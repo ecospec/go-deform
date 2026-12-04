@@ -50,9 +50,7 @@ func (a aggregateNode) AppendSQL(w *ast.Writer) error {
 	rewrite := filtered && !w.Dialect().SupportsFilterClause()
 	if rewrite {
 		w.WriteString("CASE WHEN ")
-		if err := a.filter.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(a.filter)
 		w.WriteString(" THEN ")
 	}
 	if a.expr == nil {
@@ -61,8 +59,8 @@ func (a aggregateNode) AppendSQL(w *ast.Writer) error {
 		} else {
 			w.WriteByte('*')
 		}
-	} else if err := a.expr.AppendSQL(w); err != nil {
-		return err
+	} else {
+		w.Append(a.expr)
 	}
 	if rewrite {
 		w.WriteString(" END")
@@ -70,9 +68,7 @@ func (a aggregateNode) AppendSQL(w *ast.Writer) error {
 	w.WriteByte(')')
 	if filtered && !rewrite {
 		w.WriteString(" FILTER (WHERE ")
-		if err := a.filter.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(a.filter)
 		w.WriteByte(')')
 	}
 	return nil
@@ -110,13 +106,9 @@ type overNode struct {
 }
 
 func (o overNode) AppendSQL(w *ast.Writer) error {
-	if err := o.expr.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(o.expr)
 	w.WriteString(" OVER (")
-	if err := o.spec.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(o.spec)
 	w.WriteByte(')')
 	return nil
 }
@@ -200,9 +192,7 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			if err := e.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(e)
 		}
 	}
 	if len(s.orders) > 0 {
@@ -214,9 +204,7 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			if err := o.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(o)
 		}
 	}
 	if s.frame != "" {

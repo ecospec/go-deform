@@ -70,9 +70,7 @@ func (*sqlite) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.
 	if kind == ast.JSONRaw {
 		// json_extract converts JSON strings and booleans to SQL scalars.
 		w.WriteByte('(')
-		if err := col.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(col)
 		w.WriteString(" -> '")
 		w.WriteString(path)
 		w.WriteString("')")
@@ -80,9 +78,7 @@ func (*sqlite) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.
 	}
 	w.WriteString("CAST(")
 	w.WriteString("json_extract(")
-	if err := col.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(col)
 	w.WriteString(", '")
 	w.WriteString(path)
 	w.WriteString("')")

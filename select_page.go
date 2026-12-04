@@ -29,9 +29,7 @@ type countSource struct {
 
 func (s countSource) AppendTableSQL(w *ast.Writer) error {
 	w.WriteByte('(')
-	if err := s.query.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(s.query)
 	w.WriteString(") AS ")
 	w.Dialect().WriteIdent(w, s.ident.Name)
 	return nil

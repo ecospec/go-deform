@@ -22,17 +22,13 @@ func appendWriteJoins(w *ast.Writer, joins []selectJoin) error {
 		w.WriteByte(' ')
 		w.WriteString(join.kind)
 		w.WriteByte(' ')
-		if err := join.source.AppendTableSQL(w); err != nil {
-			return err
-		}
+		w.Check(join.source.AppendTableSQL(w))
 		w.WriteString(" ON ")
 		on := join.on
 		if isNoOp(on) {
 			on = True()
 		}
-		if err := on.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(on)
 	}
 	return nil
 }
@@ -88,14 +84,10 @@ func (q *UpdateQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *UpdateQu
 	return q.set(col, expr)
 }
 func (q *UpdateQuery) From(source TableSource) *UpdateQuery {
-	clone := *q
-	clone.from = source
-	return &clone
+	return with(q, func(clone *UpdateQuery) { clone.from = source })
 }
 func (q *UpdateQuery) join(kind string, source TableSource, on BoolExpr) *UpdateQuery {
-	clone := *q
-	clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, source, on})
-	return &clone
+	return with(q, func(clone *UpdateQuery) { clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, source, on}) })
 }
 func (q *UpdateQuery) Join(source TableSource, on BoolExpr) *UpdateQuery {
 	return q.join("JOIN", source, on)
@@ -104,14 +96,10 @@ func (q *UpdateQuery) LeftJoin(source TableSource, on BoolExpr) *UpdateQuery {
 	return q.join("LEFT JOIN", source, on)
 }
 func (q *UpdateQuery) Where(conds ...BoolExpr) *UpdateQuery {
-	clone := *q
-	clone.where = And(q.where, And(conds...))
-	return &clone
+	return with(q, func(clone *UpdateQuery) { clone.where = And(q.where, And(conds...)) })
 }
 func (q *UpdateQuery) OrWhere(conds ...BoolExpr) *UpdateQuery {
-	clone := *q
-	clone.where = Or(q.where, Or(conds...))
-	return &clone
+	return with(q, func(clone *UpdateQuery) { clone.where = Or(q.where, Or(conds...)) })
 }
 func (q *UpdateQuery) WhereIf(ok bool, conds ...BoolExpr) *UpdateQuery {
 	clone := *q
@@ -121,14 +109,10 @@ func (q *UpdateQuery) WhereIf(ok bool, conds ...BoolExpr) *UpdateQuery {
 	return &clone
 }
 func (q *UpdateQuery) AllowGlobal() *UpdateQuery {
-	clone := *q
-	clone.allowGlobal = true
-	return &clone
+	return with(q, func(clone *UpdateQuery) { clone.allowGlobal = true })
 }
 func (q *UpdateQuery) AllowEmptySet() *UpdateQuery {
-	clone := *q
-	clone.allowEmptySet = true
-	return &clone
+	return with(q, func(clone *UpdateQuery) { clone.allowEmptySet = true })
 }
 func (q *UpdateQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
 func (q *UpdateQuery) Exec(ctx context.Context) (Result, error) { return execWrite(ctx, q) }
@@ -163,41 +147,27 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 		}
 	}
 	defer w.PushScope()()
-	if err := appendCTEs(w, q.ctes); err != nil {
-		return err
-	}
+	w.Check(appendCTEs(w, q.ctes))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
 	multi := q.from != nil || len(q.joins) > 0
 	w.WriteString("UPDATE ")
-	if err := q.table.AppendTableSQL(w); err != nil {
-		return err
-	}
+	w.Check(q.table.AppendTableSQL(w))
 	if mysql {
 		if q.from != nil {
 			w.WriteString(", ")
-			if err := q.from.AppendTableSQL(w); err != nil {
-				return err
-			}
+			w.Check(q.from.AppendTableSQL(w))
 		}
-		if err := appendWriteJoins(w, q.joins); err != nil {
-			return err
-		}
+		w.Check(appendWriteJoins(w, q.joins))
 	}
 	w.WriteString(" SET ")
-	if err := appendAssignments(w, q.sets, mysql && multi, false); err != nil {
-		return err
-	}
+	w.Check(appendAssignments(w, q.sets, mysql && multi, false))
 	where := q.where
 	if !mysql {
 		if q.from != nil {
 			w.WriteString(" FROM ")
-			if err := q.from.AppendTableSQL(w); err != nil {
-				return err
-			}
-			if err := appendWriteJoins(w, q.joins); err != nil {
-				return err
-			}
+			w.Check(q.from.AppendTableSQL(w))
+			w.Check(appendWriteJoins(w, q.joins))
 		} else if len(q.joins) > 0 {
 			// A first inner join becomes the FROM source and its ON predicate becomes WHERE.
 			first := q.joins[0]
@@ -205,12 +175,8 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 				return ErrUnsupportedByDialect
 			}
 			w.WriteString(" FROM ")
-			if err := first.source.AppendTableSQL(w); err != nil {
-				return err
-			}
-			if err := appendWriteJoins(w, q.joins[1:]); err != nil {
-				return err
-			}
+			w.Check(first.source.AppendTableSQL(w))
+			w.Check(appendWriteJoins(w, q.joins[1:]))
 			where = And(first.on, where)
 		}
 	}
@@ -230,14 +196,10 @@ func (c *Client) Delete(table TableSource) *DeleteQuery {
 	return &DeleteQuery{writeBase: c.newWrite(table, OpDelete)}
 }
 func (q *DeleteQuery) Using(source TableSource) *DeleteQuery {
-	clone := *q
-	clone.using = source
-	return &clone
+	return with(q, func(clone *DeleteQuery) { clone.using = source })
 }
 func (q *DeleteQuery) join(kind string, source TableSource, on BoolExpr) *DeleteQuery {
-	clone := *q
-	clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, source, on})
-	return &clone
+	return with(q, func(clone *DeleteQuery) { clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, source, on}) })
 }
 func (q *DeleteQuery) Join(source TableSource, on BoolExpr) *DeleteQuery {
 	return q.join("JOIN", source, on)
@@ -246,14 +208,10 @@ func (q *DeleteQuery) LeftJoin(source TableSource, on BoolExpr) *DeleteQuery {
 	return q.join("LEFT JOIN", source, on)
 }
 func (q *DeleteQuery) Where(conds ...BoolExpr) *DeleteQuery {
-	clone := *q
-	clone.where = And(q.where, And(conds...))
-	return &clone
+	return with(q, func(clone *DeleteQuery) { clone.where = And(q.where, And(conds...)) })
 }
 func (q *DeleteQuery) OrWhere(conds ...BoolExpr) *DeleteQuery {
-	clone := *q
-	clone.where = Or(q.where, Or(conds...))
-	return &clone
+	return with(q, func(clone *DeleteQuery) { clone.where = Or(q.where, Or(conds...)) })
 }
 func (q *DeleteQuery) WhereIf(ok bool, conds ...BoolExpr) *DeleteQuery {
 	clone := *q
@@ -263,9 +221,7 @@ func (q *DeleteQuery) WhereIf(ok bool, conds ...BoolExpr) *DeleteQuery {
 	return &clone
 }
 func (q *DeleteQuery) AllowGlobal() *DeleteQuery {
-	clone := *q
-	clone.allowGlobal = true
-	return &clone
+	return with(q, func(clone *DeleteQuery) { clone.allowGlobal = true })
 }
 func (q *DeleteQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
 func (q *DeleteQuery) Exec(ctx context.Context) (Result, error) { return execWrite(ctx, q) }
@@ -298,9 +254,7 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 		return ErrUnsupportedByDialect
 	}
 	defer w.PushScope()()
-	if err := appendCTEs(w, q.ctes); err != nil {
-		return err
-	}
+	w.Check(appendCTEs(w, q.ctes))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
 	w.WriteString("DELETE ")
@@ -319,18 +273,14 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 		w.WriteByte(' ')
 	}
 	w.WriteString("FROM ")
-	if err := q.table.AppendTableSQL(w); err != nil {
-		return err
-	}
+	w.Check(q.table.AppendTableSQL(w))
 	if q.using != nil {
 		if mysql {
 			w.WriteString(", ")
 		} else {
 			w.WriteString(" USING ")
 		}
-		if err := q.using.AppendTableSQL(w); err != nil {
-			return err
-		}
+		w.Check(q.using.AppendTableSQL(w))
 	}
 	where := q.where
 	if !mysql && q.using == nil && len(q.joins) > 0 {
@@ -339,15 +289,11 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 			return ErrUnsupportedByDialect
 		}
 		w.WriteString(" USING ")
-		if err := first.source.AppendTableSQL(w); err != nil {
-			return err
-		}
-		if err := appendWriteJoins(w, q.joins[1:]); err != nil {
-			return err
-		}
+		w.Check(first.source.AppendTableSQL(w))
+		w.Check(appendWriteJoins(w, q.joins[1:]))
 		where = And(first.on, where)
-	} else if err := appendWriteJoins(w, q.joins); err != nil {
-		return err
+	} else {
+		w.Check(appendWriteJoins(w, q.joins))
 	}
 	return appendWriteWhere(w, where)
 }

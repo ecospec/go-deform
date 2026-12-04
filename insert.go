@@ -145,15 +145,11 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	}
 	defer w.PushScope()()
 	if !mysql {
-		if err := appendCTEs(w, q.ctes); err != nil {
-			return err
-		}
+		w.Check(appendCTEs(w, q.ctes))
 	}
 	q.registerTables(w)
 	w.WriteString("INSERT INTO ")
-	if err := q.table.AppendTableSQL(w); err != nil {
-		return err
-	}
+	w.Check(q.table.AppendTableSQL(w))
 	w.WriteString(" (")
 	for i, col := range q.cols {
 		if err := q.checkColumn(col); err != nil {
@@ -169,16 +165,12 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		// SQLite otherwise parses ON CONFLICT as a SELECT join's ON clause.
 		wrap := q.conflict != nil && w.Dialect().Name() == "sqlite"
 		if mysql && len(q.ctes) > 0 {
-			if err := appendCTEs(w, q.ctes); err != nil {
-				return err
-			}
+			w.Check(appendCTEs(w, q.ctes))
 		}
 		if wrap {
 			w.WriteString("SELECT * FROM (")
 		}
-		if err := q.source.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(q.source)
 		if wrap {
 			w.WriteString(") AS ")
 			w.Dialect().WriteIdent(w, "_deform_insert")
@@ -194,9 +186,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 				w.WriteString(", ")
 			}
 			w.WriteByte('(')
-			if err := appendSQLList(w, row); err != nil {
-				return err
-			}
+			w.Check(appendSQLList(w, row))
 			w.WriteByte(')')
 		}
 	}
@@ -365,9 +355,7 @@ func (q *InsertFromQuery) Cols(cols ...ColumnRef) *InsertFromQuery {
 	return &clone
 }
 func (q *InsertFromQuery) Query(src ast.Node) *InsertFromQuery {
-	clone := *q
-	clone.source = src
-	return &clone
+	return with(q, func(clone *InsertFromQuery) { clone.source = src })
 }
 func (q *InsertFromQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
 func (q *InsertFromQuery) Exec(ctx context.Context) (Result, error) { return execWrite(ctx, q) }

@@ -37,9 +37,7 @@ func appendOperand(w *ast.Writer, node ast.Node) error {
 
 func compare(lhs ast.Node, op string, rhs ast.Node) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		if err := appendOperand(w, lhs); err != nil {
-			return err
-		}
+		w.Check(appendOperand(w, lhs))
 		w.WriteString(op)
 		return appendOperand(w, rhs)
 	})
@@ -66,9 +64,7 @@ func joinConditions(op string, conds []BoolExpr) BoolExpr {
 			if i > 0 {
 				w.WriteString(op)
 			}
-			if err := appendOperand(w, c); err != nil {
-				return err
-			}
+			w.Check(appendOperand(w, c))
 		}
 		w.WriteByte(')')
 		return nil
@@ -80,9 +76,7 @@ func Not(cond BoolExpr) BoolExpr {
 	}
 	return boolSQL(func(w *ast.Writer) error {
 		w.WriteString("NOT (")
-		if err := cond.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(cond)
 		w.WriteByte(')')
 		return nil
 	})
@@ -135,9 +129,7 @@ func (c callNode) AppendSQL(w *ast.Writer) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		if err := e.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(e)
 	}
 	w.WriteByte(')')
 	return nil
@@ -150,9 +142,7 @@ type castNode struct {
 
 func (c castNode) AppendSQL(w *ast.Writer) error {
 	w.WriteString("CAST(")
-	if err := c.expr.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(c.expr)
 	typ := c.pg
 	switch w.Dialect().Name() {
 	case "mysql":
@@ -192,19 +182,13 @@ func (b *CaseBuilder[V]) end(otherwise Expr[V]) ScalarExpr[V] {
 			if isNoOp(cond) {
 				cond = True()
 			}
-			if err := cond.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(cond)
 			w.WriteString(" THEN ")
-			if err := branch.then.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(branch.then)
 		}
 		if otherwise != nil {
 			w.WriteString(" ELSE ")
-			if err := otherwise.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(otherwise)
 		}
 		w.WriteString(" END")
 		return nil
@@ -230,9 +214,7 @@ type rawNode struct {
 
 func (r rawNode) appendOperandSQL(w *ast.Writer) error {
 	w.WriteByte('(')
-	if err := r.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(r)
 	w.WriteByte(')')
 	return nil
 }
@@ -266,24 +248,25 @@ func (r rawNode) AppendSQL(w *ast.Writer) error {
 		switch arg := r.args[argIndex].(type) {
 		case *SubQuery:
 			if arg.cte || strings.TrimSpace(arg.ident.Name) != "" {
-				if err := arg.AppendTableSQL(w); err != nil {
-					return err
-				}
-			} else if err := arg.AppendSQL(w); err != nil {
-				return err
+				w.Check(arg.AppendTableSQL(w))
+			} else {
+				w.Append(arg)
 			}
 		case ast.Node:
-			if err := arg.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(arg)
 		case TableSource:
-			if err := arg.AppendTableSQL(w); err != nil {
-				return err
-			}
+			w.Check(arg.AppendTableSQL(w))
 		default:
 			w.AddArg(arg)
 		}
 		argIndex++
 	}
 	return nil
+}
+
+// with returns an edited copy of an immutable builder.
+func with[T any](q *T, edit func(*T)) *T {
+	clone := *q
+	edit(&clone)
+	return &clone
 }

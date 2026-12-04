@@ -83,18 +83,14 @@ func (c *conflictClause) appendSQL(w *ast.Writer, inserted []ColumnRef, fromSele
 			}
 			w.WriteByte(')')
 		}
-		if err := appendWriteWhere(w, c.indexWhere); err != nil {
-			return err
-		}
+		w.Check(appendWriteWhere(w, c.indexWhere))
 		if !c.update {
 			w.WriteString(" DO NOTHING")
 			return nil
 		}
 		w.WriteString(" DO UPDATE SET ")
 	}
-	if err := appendAssignments(w, c.sets, false, fromSelect); err != nil {
-		return err
-	}
+	w.Check(appendAssignments(w, c.sets, false, fromSelect))
 	return appendWriteWhere(w, c.where)
 }
 func appendAssignments(w *ast.Writer, sets []writeAssignment, qualified, fromSelect bool) error {
@@ -110,16 +106,12 @@ func appendAssignments(w *ast.Writer, sets []writeAssignment, qualified, fromSel
 		}
 		w.WriteString(" = ")
 		if excluded, ok := set.expr.(excludedValue); ok {
-			if err := excluded.appendSQL(w, fromSelect); err != nil {
-				return err
-			}
+			w.Check(excluded.appendSQL(w, fromSelect))
 		} else {
 			if set.expr == nil {
 				return fmt.Errorf("deform: assignment requires an expression")
 			}
-			if err := set.expr.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(set.expr)
 		}
 	}
 	return nil
@@ -147,9 +139,7 @@ func newConflict[Q conflictQuery[Q]](q Q, cols []ColumnRef, name string, named b
 	return &ConflictBuilder[Q]{query: q, clause: clause}
 }
 func (b *ConflictBuilder[Q]) IndexWhere(cond BoolExpr) *ConflictBuilder[Q] {
-	clone := *b
-	clone.clause.indexWhere = And(b.clause.indexWhere, cond)
-	return &clone
+	return with(b, func(clone *ConflictBuilder[Q]) { clone.clause.indexWhere = And(b.clause.indexWhere, cond) })
 }
 func (b *ConflictBuilder[Q]) DoNothing() Q { return b.query.withConflict(b.clause) }
 func (b *ConflictBuilder[Q]) DoUpdate() *ConflictUpdate[Q] {
@@ -201,9 +191,7 @@ func (q *ConflictUpdate[Q]) SetExpr[V any](col WritableCol[V], expr Expr[V]) *Co
 	return q.set(col, expr)
 }
 func (q *ConflictUpdate[Q]) Where(conds ...BoolExpr) *ConflictUpdate[Q] {
-	clone := *q
-	clone.clause.where = And(q.clause.where, And(conds...))
-	return &clone
+	return with(q, func(clone *ConflictUpdate[Q]) { clone.clause.where = And(q.clause.where, And(conds...)) })
 }
 func (q *ConflictUpdate[Q]) Done() Q { return q.query.withConflict(q.clause) }
 func (q *ConflictUpdate[Q]) ToSQL() (string, []any, error) {
@@ -241,9 +229,7 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 	if len(q.columns) == 0 {
 		return fmt.Errorf("deform: RETURNING requires a projection")
 	}
-	if err := query.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(query)
 	defer w.PushScope()()
 	if w.Dialect().Name() == "sqlite" {
 		// SQLite RETURNING only allows unqualified column references of the modified table.

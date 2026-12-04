@@ -87,9 +87,7 @@ func (*mysql) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.J
 		w.WriteString("JSON_UNQUOTE(")
 	}
 	w.WriteString("JSON_EXTRACT(")
-	if err := col.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(col)
 	w.WriteString(", '")
 	w.WriteString(path)
 	w.WriteString("')")
@@ -111,9 +109,7 @@ func (*mysql) WriteJSONContains(w *ast.Writer, col ast.Node, val any) error {
 		return err
 	}
 	w.WriteString("JSON_CONTAINS(")
-	if err := col.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(col)
 	w.WriteString(", ")
 	w.AddArg(string(data))
 	w.WriteByte(')')

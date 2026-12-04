@@ -44,14 +44,12 @@ func (c *Client) SelectCol[V any](expr Expr[V]) *ColQuery[V] {
 }
 
 func (q *SelectQuery[R]) From(source TableSource) *SelectQuery[R] {
-	clone := *q
-	clone.from = source
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.from = source })
 }
 func (q *SelectQuery[R]) join(kind string, source TableSource, on BoolExpr) *SelectQuery[R] {
-	clone := *q
-	clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind: kind, source: source, on: on})
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind: kind, source: source, on: on})
+	})
 }
 func (q *SelectQuery[R]) Join(source TableSource, on BoolExpr) *SelectQuery[R] {
 	return q.join("JOIN", source, on)
@@ -69,14 +67,10 @@ func (q *SelectQuery[R]) CrossJoin(source TableSource) *SelectQuery[R] {
 	return q.join("CROSS JOIN", source, nil)
 }
 func (q *SelectQuery[R]) Where(conds ...BoolExpr) *SelectQuery[R] {
-	clone := *q
-	clone.where = And(q.where, And(conds...))
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.where = And(q.where, And(conds...)) })
 }
 func (q *SelectQuery[R]) OrWhere(conds ...BoolExpr) *SelectQuery[R] {
-	clone := *q
-	clone.where = Or(q.where, Or(conds...))
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.where = Or(q.where, Or(conds...)) })
 }
 func (q *SelectQuery[R]) WhereIf(ok bool, conds ...BoolExpr) *SelectQuery[R] {
 	clone := *q
@@ -86,49 +80,31 @@ func (q *SelectQuery[R]) WhereIf(ok bool, conds ...BoolExpr) *SelectQuery[R] {
 	return &clone
 }
 func (q *SelectQuery[R]) GroupBy(exprs ...ast.Node) *SelectQuery[R] {
-	clone := *q
-	clone.groups = append(ast.CloneSlice(q.groups), exprs...)
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.groups = append(ast.CloneSlice(q.groups), exprs...) })
 }
 func (q *SelectQuery[R]) Having(conds ...BoolExpr) *SelectQuery[R] {
-	clone := *q
-	clone.having = And(q.having, And(conds...))
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.having = And(q.having, And(conds...)) })
 }
 func (q *SelectQuery[R]) OrderBy(orders ...OrderExpr) *SelectQuery[R] {
-	clone := *q
-	clone.orders = append(ast.CloneSlice(q.orders), orders...)
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.orders = append(ast.CloneSlice(q.orders), orders...) })
 }
 func (q *SelectQuery[R]) Limit(n int) *SelectQuery[R] {
-	clone := *q
-	clone.limit, clone.hasLimit = n, true
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.limit, clone.hasLimit = n, true })
 }
 func (q *SelectQuery[R]) Offset(n int) *SelectQuery[R] {
-	clone := *q
-	clone.offset, clone.hasOffset = n, true
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.offset, clone.hasOffset = n, true })
 }
 func (q *SelectQuery[R]) Distinct() *SelectQuery[R] {
-	clone := *q
-	clone.distinct, clone.distinctOn = true, nil
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.distinct, clone.distinctOn = true, nil })
 }
 func (q *SelectQuery[R]) DistinctOn(exprs ...ast.Node) *SelectQuery[R] {
-	clone := *q
-	clone.distinctOn = append(ast.CloneSlice(q.distinctOn), exprs...)
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.distinctOn = append(ast.CloneSlice(q.distinctOn), exprs...) })
 }
 func (q *SelectQuery[R]) ForUpdate() *SelectQuery[R] {
-	clone := *q
-	clone.lock = "FOR UPDATE"
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.lock = "FOR UPDATE" })
 }
 func (q *SelectQuery[R]) ForShare() *SelectQuery[R] {
-	clone := *q
-	clone.lock = "FOR SHARE"
-	return &clone
+	return with(q, func(clone *SelectQuery[R]) { clone.lock = "FOR SHARE" })
 }
 
 func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
@@ -140,12 +116,8 @@ func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
 
 func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 	defer w.PushScope()()
-	if err := appendCTEs(w, q.ctes); err != nil {
-		return err
-	}
-	if err := q.appendSetSQL(w, len(q.setOps)); err != nil {
-		return err
-	}
+	w.Check(appendCTEs(w, q.ctes))
+	w.Check(q.appendSetSQL(w, len(q.setOps)))
 	return q.appendSelectTail(w)
 }
 
@@ -177,57 +149,41 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 	w.WriteString("SELECT ")
 	if len(q.distinctOn) > 0 {
 		w.WriteString("DISTINCT ON (")
-		if err := appendSQLList(w, q.distinctOn); err != nil {
-			return err
-		}
+		w.Check(appendSQLList(w, q.distinctOn))
 		w.WriteString(") ")
 	} else if q.distinct {
 		w.WriteString("DISTINCT ")
 	}
-	if err := appendSQLList(w, q.columns); err != nil {
-		return err
-	}
+	w.Check(appendSQLList(w, q.columns))
 	if q.from != nil {
 		w.WriteString(" FROM ")
-		if err := q.from.AppendTableSQL(w); err != nil {
-			return err
-		}
+		w.Check(q.from.AppendTableSQL(w))
 	}
 	for _, join := range q.joins {
 		w.WriteByte(' ')
 		w.WriteString(join.kind)
 		w.WriteByte(' ')
-		if err := join.source.AppendTableSQL(w); err != nil {
-			return err
-		}
+		w.Check(join.source.AppendTableSQL(w))
 		if join.kind != "CROSS JOIN" {
 			w.WriteString(" ON ")
 			on := join.on
 			if isNoOp(on) {
 				on = True()
 			}
-			if err := on.AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(on)
 		}
 	}
 	if !isNoOp(q.where) {
 		w.WriteString(" WHERE ")
-		if err := q.where.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(q.where)
 	}
 	if len(q.groups) > 0 {
 		w.WriteString(" GROUP BY ")
-		if err := appendSQLList(w, q.groups); err != nil {
-			return err
-		}
+		w.Check(appendSQLList(w, q.groups))
 	}
 	if !isNoOp(q.having) {
 		w.WriteString(" HAVING ")
-		if err := q.having.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(q.having)
 	}
 	return nil
 }
@@ -241,9 +197,7 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	}
 	if len(q.orders) > 0 {
 		w.WriteString(" ORDER BY ")
-		if err := q.appendOrders(w); err != nil {
-			return err
-		}
+		w.Check(q.appendOrders(w))
 	}
 	if q.hasLimit {
 		w.WriteString(" LIMIT ")
@@ -272,9 +226,7 @@ func appendSQLList[N ast.Node](w *ast.Writer, nodes []N) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		if err := node.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(node)
 	}
 	return nil
 }

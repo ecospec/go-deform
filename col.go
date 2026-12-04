@@ -160,9 +160,7 @@ func (e ScalarExpr[V]) Between(lo, hi V) BoolExpr    { return e.between(lo, hi, 
 func (e ScalarExpr[V]) NotBetween(lo, hi V) BoolExpr { return e.between(lo, hi, " NOT BETWEEN ") }
 func (e ScalarExpr[V]) between(lo, hi V, op string) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		if err := appendOperand(w, e); err != nil {
-			return err
-		}
+		w.Check(appendOperand(w, e))
 		w.WriteString(op)
 		w.AddArg(lo)
 		w.WriteString(" AND ")
@@ -172,18 +170,14 @@ func (e ScalarExpr[V]) between(lo, hi V, op string) BoolExpr {
 }
 func (e ScalarExpr[V]) IsNull() BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		if err := appendOperand(w, e); err != nil {
-			return err
-		}
+		w.Check(appendOperand(w, e))
 		w.WriteString(" IS NULL")
 		return nil
 	})
 }
 func (e ScalarExpr[V]) IsNotNull() BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		if err := appendOperand(w, e); err != nil {
-			return err
-		}
+		w.Check(appendOperand(w, e))
 		w.WriteString(" IS NOT NULL")
 		return nil
 	})
@@ -196,9 +190,7 @@ func (e ScalarExpr[V]) distinct(v V, negate bool) BoolExpr {
 			if negate {
 				w.WriteString("NOT (")
 			}
-			if err := compare(e, " <=> ", Val(v)).AppendSQL(w); err != nil {
-				return err
-			}
+			w.Append(compare(e, " <=> ", Val(v)))
 			if negate {
 				w.WriteByte(')')
 			}
@@ -222,9 +214,7 @@ func (e ScalarExpr[V]) inValues(negate bool, values []V) BoolExpr {
 	}
 	values = slices.Clone(values)
 	return boolSQL(func(w *ast.Writer) error {
-		if err := appendOperand(w, e); err != nil {
-			return err
-		}
+		w.Check(appendOperand(w, e))
 		if negate {
 			w.WriteString(" NOT IN (")
 		} else {
@@ -244,17 +234,13 @@ func (e ScalarExpr[V]) InSub(q ColSubquery[V]) BoolExpr    { return e.inSub(q, f
 func (e ScalarExpr[V]) NotInSub(q ColSubquery[V]) BoolExpr { return e.inSub(q, true) }
 func (e ScalarExpr[V]) inSub(q ColSubquery[V], negate bool) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		if err := appendOperand(w, e); err != nil {
-			return err
-		}
+		w.Check(appendOperand(w, e))
 		if negate {
 			w.WriteString(" NOT IN (")
 		} else {
 			w.WriteString(" IN (")
 		}
-		if err := q.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(q)
 		w.WriteByte(')')
 		return nil
 	})
@@ -269,9 +255,7 @@ func (e ScalarExpr[V]) ILike(pattern string) BoolExpr {
 			return compare(e, " ILIKE ", Val(pattern)).AppendSQL(w)
 		}
 		w.WriteString("LOWER(")
-		if err := e.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(e)
 		w.WriteString(") LIKE LOWER(")
 		w.AddArg(pattern)
 		w.WriteByte(')')
@@ -289,9 +273,7 @@ func (e ScalarExpr[V]) DivExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" 
 func (e ScalarExpr[V]) arithmetic(op string, rhs Expr[V]) ScalarExpr[V] {
 	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
 		w.WriteByte('(')
-		if err := compare(e, op, rhs).AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(compare(e, op, rhs))
 		w.WriteByte(')')
 		return nil
 	})}
@@ -300,9 +282,7 @@ func (e ScalarExpr[V]) arithmetic(op string, rhs Expr[V]) ScalarExpr[V] {
 // As assigns a projection alias, quoted by the active dialect.
 func (e ScalarExpr[V]) As(alias string) ScalarExpr[V] {
 	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		if err := e.AppendSQL(w); err != nil {
-			return err
-		}
+		w.Append(e)
 		w.WriteString(" AS ")
 		w.Dialect().WriteIdent(w, alias)
 		return nil
@@ -324,9 +304,7 @@ func (e ScalarExpr[V]) DescNullsLast() OrderExpr {
 	return OrderExpr{expr: e, direction: " DESC", nulls: " NULLS LAST"}
 }
 func (o OrderExpr) AppendSQL(w *ast.Writer) error {
-	if err := o.expr.AppendSQL(w); err != nil {
-		return err
-	}
+	w.Append(o.expr)
 	w.WriteString(o.direction)
 	// MySQL's defaults already give ASC NULLS FIRST and DESC NULLS LAST.
 	if w.Dialect().Name() != "mysql" {
