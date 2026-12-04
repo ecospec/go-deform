@@ -3,7 +3,6 @@ package mysql
 
 import (
 	"encoding/json/v2"
-	"strings"
 
 	"github.com/go-deform/deform/dialect"
 	"github.com/go-deform/deform/internal/ast"
@@ -54,25 +53,12 @@ func (d *mysql) TableQualifier(schema, table string) (string, string) {
 	return "", table
 }
 
-func (*mysql) WriteIdent(w *ast.Writer, ident string) {
-	w.WriteByte('`')
-	w.WriteString(strings.ReplaceAll(ident, "`", "``"))
-	w.WriteByte('`')
-}
+func (*mysql) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('`', ident) }
 
 func (*mysql) WritePlaceholder(w *ast.Writer, _ int) { w.WriteByte('?') }
 
 func (d *mysql) WriteTableRef(w *ast.Writer, schema, table, alias string) {
-	schema, table = d.TableQualifier(w.ResolveSchema(schema), table)
-	if schema != "" {
-		d.WriteIdent(w, schema)
-		w.WriteByte('.')
-	}
-	d.WriteIdent(w, table)
-	if alias != "" {
-		w.WriteString(" AS ")
-		d.WriteIdent(w, alias)
-	}
+	ast.WriteQualifiedTable(w, d, schema, table, alias)
 }
 
 func (*mysql) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {

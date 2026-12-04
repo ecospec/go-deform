@@ -20,11 +20,7 @@ func (postgres) SupportsILike() bool                                  { return t
 func (postgres) MySQLUseLegacyValues() bool                           { return false }
 func (postgres) TableQualifier(schema, table string) (string, string) { return schema, table }
 
-func (postgres) WriteIdent(w *ast.Writer, ident string) {
-	w.WriteByte('"')
-	w.WriteString(strings.ReplaceAll(ident, `"`, `""`))
-	w.WriteByte('"')
-}
+func (postgres) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('"', ident) }
 
 func (postgres) WritePlaceholder(w *ast.Writer, index int) {
 	w.WriteByte('$')
@@ -32,15 +28,7 @@ func (postgres) WritePlaceholder(w *ast.Writer, index int) {
 }
 
 func (d postgres) WriteTableRef(w *ast.Writer, schema, table, alias string) {
-	if schema = w.ResolveSchema(schema); schema != "" {
-		d.WriteIdent(w, schema)
-		w.WriteByte('.')
-	}
-	d.WriteIdent(w, table)
-	if alias != "" {
-		w.WriteString(" AS ")
-		d.WriteIdent(w, alias)
-	}
+	ast.WriteQualifiedTable(w, d, schema, table, alias)
 }
 
 func (postgres) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {

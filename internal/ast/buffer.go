@@ -168,3 +168,32 @@ func (w *Writer) release() {
 	w.buf = w.buf[:0]
 	writerPool.Put(w)
 }
+
+// WriteQuoted writes ident between q bytes, doubling any embedded q.
+func (w *Writer) WriteQuoted(q byte, ident string) {
+	w.buf = append(w.buf, q)
+	for {
+		i := strings.IndexByte(ident, q)
+		if i < 0 {
+			break
+		}
+		w.buf = append(append(w.buf, ident[:i+1]...), q)
+		ident = ident[i+1:]
+	}
+	w.buf = append(append(w.buf, ident...), q)
+}
+
+// WriteQualifiedTable is the WriteTableRef shared by dialects: the resolved schema
+// and name pass through TableQualifier, then an optional alias follows.
+func WriteQualifiedTable(w *Writer, d DialectSpec, schema, table, alias string) {
+	schema, table = d.TableQualifier(w.ResolveSchema(schema), table)
+	if schema != "" {
+		d.WriteIdent(w, schema)
+		w.WriteByte('.')
+	}
+	d.WriteIdent(w, table)
+	if alias != "" {
+		w.WriteString(" AS ")
+		d.WriteIdent(w, alias)
+	}
+}
