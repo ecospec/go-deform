@@ -3,6 +3,7 @@ package ast
 import (
 	"io"
 	"testing"
+	"unique"
 )
 
 var _ io.ByteWriter = (*Writer)(nil)
@@ -30,5 +31,57 @@ func TestCompile_ArgsAreNotSharedWithPool(t *testing.T) {
 	}
 	if _, none, _ := Compile(nil, NodeFunc(func(*Writer) error { return nil })); none != nil {
 		t.Fatalf("no-argument compile returned %v, want nil", none)
+	}
+}
+
+func TestQuoteIdentAndDollarPlaceholder(t *testing.T) {
+	if got := QuoteIdent('"', "users"); got != `"users"` {
+		t.Fatalf("QuoteIdent plain = %q", got)
+	}
+	if got := QuoteIdent('"', `a"b"c`); got != `"a""b""c"` {
+		t.Fatalf("QuoteIdent escaped double = %q", got)
+	}
+	if got := QuoteIdent('`', "a`b"); got != "`a``b`" {
+		t.Fatalf("QuoteIdent escaped backtick = %q", got)
+	}
+	var w Writer
+	for _, tc := range []struct {
+		idx  int
+		want string
+	}{{0, "$0"}, {1, "$1"}, {64, "$64"}, {65, "$65"}, {120, "$120"}} {
+		w.buf = w.buf[:0]
+		WriteDollarPlaceholder(&w, tc.idx)
+		if string(w.buf) != tc.want {
+			t.Fatalf("WriteDollarPlaceholder(%d) = %q, want %q", tc.idx, string(w.buf), tc.want)
+		}
+	}
+}
+
+func TestWriteColumnRefFast_ScopeCollisionRestored(t *testing.T) {
+	w := &Writer{quoteChar: '"', identityQualifier: true}
+	auth := TableIdent{Schema: "auth", Name: "users"}
+	audit := TableIdent{Schema: "audit", Name: "users"}
+	authH := unique.Make(auth)
+	auditH := unique.Make(audit)
+
+	outer := w.PushScope()
+	w.RegisterTable(auth)
+	w.WriteColumnRefFast(auth, authH, "id", `"id"`, "`id`")
+	w.WriteString(" | ")
+
+	inner := w.PushScope()
+	w.RegisterTable(audit)
+	w.WriteColumnRefFast(auth, authH, "id", `"id"`, "`id`")
+	w.WriteString(", ")
+	w.WriteColumnRefFast(audit, auditH, "id", `"id"`, "`id`")
+	w.PopScope(inner)
+
+	w.WriteString(" | ")
+	w.WriteColumnRefFast(auth, authH, "name", `"name"`, "`name`")
+	w.PopScope(outer)
+
+	want := `"users"."id" | "auth"."users"."id", "audit"."users"."id" | "users"."name"`
+	if string(w.buf) != want {
+		t.Fatalf("got %q, want %q", string(w.buf), want)
 	}
 }

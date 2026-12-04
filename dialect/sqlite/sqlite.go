@@ -40,6 +40,10 @@ func (d *sqlite) TableQualifier(schema, table string) (string, string) {
 	return "", table
 }
 
+func (*sqlite) QuoteChar() byte                        { return '"' }
+func (*sqlite) PlaceholderStyle() ast.PlaceholderStyle { return ast.PlaceholderQuestion }
+func (d *sqlite) IdentityQualifier() bool              { return d.schemaMode == SchemaAsAttached }
+
 func (*sqlite) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('"', ident) }
 
 func (*sqlite) WritePlaceholder(w *ast.Writer, _ int) { w.WriteByte('?') }

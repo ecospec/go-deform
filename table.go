@@ -124,7 +124,11 @@ func inspectTable(typ reflect.Type) tableLayout {
 		if strings.TrimSpace(name) == "" {
 			panic(fmt.Sprintf("deform: column %s requires a name", field.Name))
 		}
-		info := columnMeta{name: name}
+		info := columnMeta{
+			name:           name,
+			quotedDouble:   ast.QuoteIdent('"', name),
+			quotedBacktick: ast.QuoteIdent('`', name),
+		}
 		if strings.Contains(tag, ",") {
 			for flag := range strings.SplitSeq(flags, ",") {
 				switch flag {

@@ -171,7 +171,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if mysql && len(ctes) > 0 && q.source == nil {
 		return ErrUnsupportedByDialect
 	}
-	defer w.PopScope(w.PushScope())
+	scope := w.PushScope()
 	if !mysql {
 		w.Check(appendCTEs(w, ctes))
 	}
@@ -192,7 +192,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			w.Dialect().WriteIdent(w, link.col.name)
+			link.col.writeName(w)
 		}
 		w.WriteString(") VALUES (")
 		for i, link := range links {
@@ -204,24 +204,28 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 			} else if expr, ok := link.rhs.(ast.Node); ok && expr != nil {
 				w.Append(expr)
 			} else {
+				w.PopScope(scope)
 				return fmt.Errorf("deform: assignment requires an expression")
 			}
 		}
 		w.WriteByte(')')
+		var err error
 		if q.conflict != nil {
-			return q.conflict.appendSQL(w, links[0].col, false)
+			err = q.conflict.appendSQL(w, links[0].col, false)
 		}
-		return nil
+		w.PopScope(scope)
+		return err
 	}
 	w.WriteString(" (")
 	for i, col := range q.cols {
 		if err := q.checkColumn(col); err != nil {
+			w.PopScope(scope)
 			return err
 		}
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		w.Dialect().WriteIdent(w, col.columnMeta().name)
+		col.columnMeta().writeName(w)
 	}
 	w.WriteString(") ")
 	if q.source != nil {
@@ -243,6 +247,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		w.WriteString("VALUES ")
 		for i, row := range q.rows {
 			if len(row) != len(q.cols) {
+				w.PopScope(scope)
 				return fmt.Errorf("deform: batch rows must write identical columns in the same order")
 			}
 			if i > 0 {
@@ -253,10 +258,12 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 			w.WriteByte(')')
 		}
 	}
+	var err error
 	if q.conflict != nil {
-		return q.conflict.appendSQL(w, q.cols[0].columnMeta(), q.source != nil)
+		err = q.conflict.appendSQL(w, q.cols[0].columnMeta(), q.source != nil)
 	}
-	return nil
+	w.PopScope(scope)
+	return err
 }
 
 // InsertQuery is an immutable single-row INSERT.

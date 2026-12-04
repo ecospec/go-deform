@@ -33,9 +33,26 @@ func (s staticBoolSQL) AppendSQL(w *ast.Writer) error { w.WriteString(string(s))
 
 // Raw fragments need grouping when used as operands, but interpolate verbatim.
 func appendOperand(w *ast.Writer, node ast.Node) error {
-	if col, ok := node.(*columnMeta); ok && col != nil && col.override == nil {
-		w.WriteColumnRef(col.ident, col.name)
+	switch n := node.(type) {
+	case *columnMeta:
+		if n == nil {
+			return nil
+		}
+		if n.override != nil {
+			return appendOperand(w, n.override)
+		}
+		w.WriteColumnRefFast(n.ident, n.handle, n.name, n.quotedDouble, n.quotedBacktick)
 		return nil
+	case *cmpValNode:
+		return n.AppendSQL(w)
+	case *cmpNode:
+		return n.AppendSQL(w)
+	case *cond2Node:
+		return n.AppendSQL(w)
+	case *cond3Node:
+		return n.AppendSQL(w)
+	case rawNode:
+		return n.appendOperandSQL(w)
 	}
 	if operand, ok := node.(interface{ appendOperandSQL(*ast.Writer) error }); ok {
 		return operand.appendOperandSQL(w)

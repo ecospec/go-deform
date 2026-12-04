@@ -37,6 +37,22 @@ const (
 	JSONRaw
 )
 
+type PlaceholderStyle uint8
+
+const (
+	PlaceholderCustom PlaceholderStyle = iota
+	PlaceholderDollar
+	PlaceholderQuestion
+)
+
+// DialectFast is optionally implemented by built-in dialects so Writer can emit
+// identifiers, table qualifiers, and placeholders without per-token interface calls.
+type DialectFast interface {
+	QuoteChar() byte
+	PlaceholderStyle() PlaceholderStyle
+	IdentityQualifier() bool
+}
+
 type DialectSpec interface {
 	Name() string
 	WriteIdent(w *Writer, ident string)

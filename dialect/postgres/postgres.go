@@ -19,12 +19,14 @@ func (postgres) SupportsFilterClause() bool                           { return t
 func (postgres) SupportsILike() bool                                  { return true }
 func (postgres) MySQLUseLegacyValues() bool                           { return false }
 func (postgres) TableQualifier(schema, table string) (string, string) { return schema, table }
+func (postgres) QuoteChar() byte                                      { return '"' }
+func (postgres) PlaceholderStyle() ast.PlaceholderStyle               { return ast.PlaceholderDollar }
+func (postgres) IdentityQualifier() bool                              { return true }
 
 func (postgres) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('"', ident) }
 
 func (postgres) WritePlaceholder(w *ast.Writer, index int) {
-	w.WriteByte('$')
-	w.WriteInt(index)
+	ast.WriteDollarPlaceholder(w, index)
 }
 
 func (d postgres) WriteTableRef(w *ast.Writer, schema, table, alias string) {

@@ -83,7 +83,13 @@ func (b *SubBuilder) register[V any](expr Expr[V], name string) Col[V] {
 	b.names = append(ast.CloneSlice(b.names), name)
 	meta := namedQueryMeta(b.name)
 	var result Col[V]
-	info := columnMeta{ident: meta.TableAST(), handle: meta.TableHandle(), name: name}
+	info := columnMeta{
+		ident:          meta.TableAST(),
+		handle:         meta.TableHandle(),
+		name:           name,
+		quotedDouble:   ast.QuoteIdent('"', name),
+		quotedBacktick: ast.QuoteIdent('`', name),
+	}
 	if b.err != nil {
 		err := b.err
 		info.override = ast.NodeFunc(func(*ast.Writer) error { return err })

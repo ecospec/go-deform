@@ -53,6 +53,10 @@ func (d *mysql) TableQualifier(schema, table string) (string, string) {
 	return "", table
 }
 
+func (*mysql) QuoteChar() byte                        { return '`' }
+func (*mysql) PlaceholderStyle() ast.PlaceholderStyle { return ast.PlaceholderQuestion }
+func (d *mysql) IdentityQualifier() bool              { return d.schemaMode == SchemaAsDatabase }
+
 func (*mysql) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('`', ident) }
 
 func (*mysql) WritePlaceholder(w *ast.Writer, _ int) { w.WriteByte('?') }

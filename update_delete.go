@@ -162,7 +162,7 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 			return fmt.Errorf("deform: JOIN requires a table source")
 		}
 	}
-	defer w.PopScope(w.PushScope())
+	scope := w.PushScope()
 	w.Check(appendCTEs(w, q.ctes()))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
@@ -188,6 +188,7 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 			// A first inner join becomes the FROM source and its ON predicate becomes WHERE.
 			first := q.joins[0]
 			if first.kind != "JOIN" {
+				w.PopScope(scope)
 				return ErrUnsupportedByDialect
 			}
 			w.WriteString(" FROM ")
@@ -196,7 +197,9 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 			where = And(first.on, where)
 		}
 	}
-	return appendWriteWhere(w, where)
+	err := appendWriteWhere(w, where)
+	w.PopScope(scope)
+	return err
 }
 
 // DeleteQuery requires an effective WHERE unless AllowGlobal is set.
@@ -272,7 +275,7 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 	if multi && !w.Dialect().SupportsDeleteUsing() {
 		return ErrUnsupportedByDialect
 	}
-	defer w.PopScope(w.PushScope())
+	scope := w.PushScope()
 	w.Check(appendCTEs(w, q.ctes()))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
@@ -305,6 +308,7 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 	if !mysql && q.using == nil && len(q.joins) > 0 {
 		first := q.joins[0]
 		if first.kind != "JOIN" {
+			w.PopScope(scope)
 			return ErrUnsupportedByDialect
 		}
 		w.WriteString(" USING ")
@@ -314,5 +318,7 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 	} else {
 		w.Check(appendWriteJoins(w, q.joins))
 	}
-	return appendWriteWhere(w, where)
+	err := appendWriteWhere(w, where)
+	w.PopScope(scope)
+	return err
 }

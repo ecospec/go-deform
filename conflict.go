@@ -31,11 +31,10 @@ type excludedValue struct{ col *columnMeta }
 
 func (e excludedValue) AppendSQL(w *ast.Writer) error { return e.appendSQL(w, false) }
 func (e excludedValue) appendSQL(w *ast.Writer, fromSelect bool) error {
-	name := e.col.name
 	if w.Dialect().Name() == "mysql" {
 		if fromSelect || w.Dialect().MySQLUseLegacyValues() {
 			w.WriteString("VALUES(")
-			w.Dialect().WriteIdent(w, name)
+			e.col.writeName(w)
 			w.WriteByte(')')
 			return nil
 		}
@@ -44,7 +43,7 @@ func (e excludedValue) appendSQL(w *ast.Writer, fromSelect bool) error {
 		w.WriteString("EXCLUDED")
 	}
 	w.WriteByte('.')
-	w.Dialect().WriteIdent(w, name)
+	e.col.writeName(w)
 	return nil
 }
 func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSelect bool) error {
@@ -69,9 +68,9 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 			if len(c.cols) > 0 {
 				col = c.cols[0].columnMeta()
 			}
-			w.Dialect().WriteIdent(w, col.name)
+			col.writeName(w)
 			w.WriteString(" = ")
-			w.Dialect().WriteIdent(w, col.name)
+			col.writeName(w)
 			return nil
 		}
 	} else {
@@ -85,7 +84,7 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				w.Dialect().WriteIdent(w, col.columnMeta().name)
+				col.columnMeta().writeName(w)
 			}
 			w.WriteByte(')')
 		}
@@ -113,9 +112,9 @@ func appendSetLinks(w *ast.Writer, head *setLink, n int, qualified, fromSelect b
 			w.WriteString(", ")
 		}
 		if qualified {
-			w.WriteColumnRef(link.col.ident, link.col.name)
+			w.WriteColumnRefFast(link.col.ident, link.col.handle, link.col.name, link.col.quotedDouble, link.col.quotedBacktick)
 		} else {
-			w.Dialect().WriteIdent(w, link.col.name)
+			link.col.writeName(w)
 		}
 		w.WriteString(" = ")
 		if !link.isExpr {
@@ -261,15 +260,21 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		return fmt.Errorf("deform: RETURNING requires a projection")
 	}
 	w.Append(query)
-	defer w.PopScope(w.PushScope())
+	scope := w.PushScope()
 	if w.Dialect().Name() == "sqlite" {
 		// SQLite RETURNING only allows unqualified column references of the modified table.
-		defer w.PopScope(w.PushUnqualifiedColumns())
-	} else {
-		q.query.registerTables(w)
+		unq := w.PushUnqualifiedColumns()
+		w.WriteString(" RETURNING ")
+		err := appendSQLList(w, q.columns)
+		w.PopScope(unq)
+		w.PopScope(scope)
+		return err
 	}
+	q.query.registerTables(w)
 	w.WriteString(" RETURNING ")
-	return appendSQLList(w, q.columns)
+	err := appendSQLList(w, q.columns)
+	w.PopScope(scope)
+	return err
 }
 func (q *ReturningQuery[R]) ToSQL() (string, []any, error) {
 	return compileWrite(q.query.writeInfo(), q)

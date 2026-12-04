@@ -34,8 +34,14 @@ type columnMeta struct {
 	ident                ast.TableIdent
 	handle               unique.Handle[ast.TableIdent]
 	name                 string
+	quotedDouble         string
+	quotedBacktick       string
 	pk, auto, hasDefault bool
 	override             ast.Node
+}
+
+func (m *columnMeta) writeName(w *ast.Writer) {
+	w.WritePreQuoted(m.name, m.quotedDouble, m.quotedBacktick)
 }
 
 func (m *columnMeta) AppendSQL(w *ast.Writer) error {
@@ -45,7 +51,7 @@ func (m *columnMeta) AppendSQL(w *ast.Writer) error {
 	if m.override != nil {
 		return m.override.AppendSQL(w)
 	}
-	w.WriteColumnRef(m.ident, m.name)
+	w.WriteColumnRefFast(m.ident, m.handle, m.name, m.quotedDouble, m.quotedBacktick)
 	return nil
 }
 
@@ -427,7 +433,7 @@ func (o OrderExpr) AppendSQL(w *ast.Writer) error {
 	w.Append(o.expr)
 	w.WriteString(o.direction)
 	// MySQL's defaults already give ASC NULLS FIRST and DESC NULLS LAST.
-	if w.Dialect().Name() != "mysql" {
+	if o.nulls != "" && w.Dialect().Name() != "mysql" {
 		w.WriteString(o.nulls)
 	}
 	return nil

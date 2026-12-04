@@ -160,14 +160,16 @@ func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
 }
 
 func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
-	defer w.PopScope(w.PushScope())
+	scope := w.PushScope()
 	if e := q.extra; e != nil {
 		w.Check(appendCTEs(w, e.ctes))
 		w.Check(q.appendSetSQL(w, len(e.setOps)))
 	} else {
 		w.Check(q.appendSelectBody(w))
 	}
-	return q.appendSelectTail(w)
+	err := q.appendSelectTail(w)
+	w.PopScope(scope)
+	return err
 }
 
 func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
