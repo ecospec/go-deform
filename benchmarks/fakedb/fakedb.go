@@ -53,8 +53,11 @@ type conn struct {
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) { return &stmt{c}, nil }
-func (c *conn) Close() error                              { return nil }
-func (c *conn) Begin() (driver.Tx, error)                 { return tx{}, nil }
+func (c *conn) PrepareContext(context.Context, string) (driver.Stmt, error) {
+	return &stmt{c}, nil
+}
+func (c *conn) Close() error              { return nil }
+func (c *conn) Begin() (driver.Tx, error) { return tx{}, nil }
 func (c *conn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 	return tx{}, nil
 }
@@ -77,6 +80,12 @@ func (s *stmt) Close() error                               { return nil }
 func (s *stmt) NumInput() int                              { return -1 }
 func (s *stmt) Exec([]driver.Value) (driver.Result, error) { return driver.RowsAffected(1), nil }
 func (s *stmt) Query([]driver.Value) (driver.Rows, error) {
+	return &rows{cols: s.c.cols, n: s.c.rows}, nil
+}
+func (s *stmt) ExecContext(context.Context, []driver.NamedValue) (driver.Result, error) {
+	return driver.RowsAffected(1), nil
+}
+func (s *stmt) QueryContext(context.Context, []driver.NamedValue) (driver.Rows, error) {
 	return &rows{cols: s.c.cols, n: s.c.rows}, nil
 }
 func (s *stmt) CheckNamedValue(*driver.NamedValue) error { return nil }
