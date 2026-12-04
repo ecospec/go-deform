@@ -18,4 +18,7 @@ var (
 	ErrUnsupportedByDialect = ast.ErrUnsupportedByDialect
 	ErrInconsistentRowRead  = errors.New("deform: row reads do not match the projection plan")
 	ErrRawArgMismatch       = errors.New("deform: raw SQL placeholder and argument counts do not match")
+	ErrStmtClosed           = errors.New("deform: prepared statement is closed")
+	ErrForeignParam         = errors.New("deform: parameter belongs to another compiled query")
+	ErrDetachedParam        = errors.New("deform: parameter placeholder used outside compilation")
 )

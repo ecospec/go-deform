@@ -27,7 +27,7 @@ func (q *SelectQuery[R]) countQuery() *SelectQuery[int64] {
 	stripped.hasLimit, stripped.hasOffset = false, false
 	if e != nil {
 		se := *e
-		se.ctes, se.lock = nil, ""
+		se.ctes, se.lock, se.limitExpr, se.offsetExpr = nil, "", nil, nil
 		stripped.extra = &se
 	}
 	count.from = countSource{Meta: namedQueryMeta("_deform_cnt"), query: &stripped}

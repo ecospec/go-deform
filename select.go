@@ -19,6 +19,8 @@ type selectExtra struct {
 	leftWrapped ast.Node
 	setOps      []selectSetOp
 	distinctOn  []ast.Node
+	limitExpr   ast.Node
+	offsetExpr  ast.Node
 	lock        string
 	distinct    bool
 }
@@ -118,10 +120,40 @@ func (q *SelectQuery[R]) OrderBy(orders ...OrderExpr) *SelectQuery[R] {
 	return with(q, func(clone *SelectQuery[R]) { clone.orders = append(ast.CloneSlice(q.orders), orders...) })
 }
 func (q *SelectQuery[R]) Limit(n int) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.limit, clone.hasLimit = n, true })
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.limit, clone.hasLimit = n, true
+		if clone.extra != nil && clone.extra.limitExpr != nil {
+			e := q.cloneExtra()
+			e.limitExpr = nil
+			clone.extra = e
+		}
+	})
 }
 func (q *SelectQuery[R]) Offset(n int) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.offset, clone.hasOffset = n, true })
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.offset, clone.hasOffset = n, true
+		if clone.extra != nil && clone.extra.offsetExpr != nil {
+			e := q.cloneExtra()
+			e.offsetExpr = nil
+			clone.extra = e
+		}
+	})
+}
+func (q *SelectQuery[R]) LimitExpr(n Expr[int]) *SelectQuery[R] {
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.limit, clone.hasLimit = 0, false
+		e := q.cloneExtra()
+		e.limitExpr = n
+		clone.extra = e
+	})
+}
+func (q *SelectQuery[R]) OffsetExpr(n Expr[int]) *SelectQuery[R] {
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.offset, clone.hasOffset = 0, false
+		e := q.cloneExtra()
+		e.offsetExpr = n
+		clone.extra = e
+	})
 }
 func (q *SelectQuery[R]) Distinct() *SelectQuery[R] {
 	return with(q, func(clone *SelectQuery[R]) {
@@ -250,8 +282,9 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")
 	}
 	var lock string
-	if q.extra != nil {
-		lock = q.extra.lock
+	var limitExpr, offsetExpr ast.Node
+	if e := q.extra; e != nil {
+		lock, limitExpr, offsetExpr = e.lock, e.limitExpr, e.offsetExpr
 	}
 	if lock != "" && w.Dialect().Name() == "sqlite" {
 		return ErrUnsupportedByDialect
@@ -260,10 +293,13 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 		w.WriteString(" ORDER BY ")
 		w.Check(q.appendOrders(w))
 	}
-	if q.hasLimit {
+	if limitExpr != nil {
+		w.WriteString(" LIMIT ")
+		w.Append(limitExpr)
+	} else if q.hasLimit {
 		w.WriteString(" LIMIT ")
 		w.WriteInt(q.limit)
-	} else if q.hasOffset {
+	} else if q.hasOffset || offsetExpr != nil {
 		switch w.Dialect().Name() {
 		case "sqlite":
 			w.WriteString(" LIMIT -1")
@@ -271,7 +307,10 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 			w.WriteString(" LIMIT 18446744073709551615")
 		}
 	}
-	if q.hasOffset {
+	if offsetExpr != nil {
+		w.WriteString(" OFFSET ")
+		w.Append(offsetExpr)
+	} else if q.hasOffset {
 		w.WriteString(" OFFSET ")
 		w.WriteInt(q.offset)
 	}
@@ -422,9 +461,11 @@ func (c chain[R, S, P]) Having(conds ...BoolExpr) P  { return c.wrap(c.SelectQue
 func (c chain[R, S, P]) OrderBy(orders ...OrderExpr) P {
 	return c.wrap(c.SelectQuery.OrderBy(orders...))
 }
-func (c chain[R, S, P]) Limit(n int) P  { return c.wrap(c.SelectQuery.Limit(n)) }
-func (c chain[R, S, P]) Offset(n int) P { return c.wrap(c.SelectQuery.Offset(n)) }
-func (c chain[R, S, P]) Distinct() P    { return c.wrap(c.SelectQuery.Distinct()) }
+func (c chain[R, S, P]) Limit(n int) P            { return c.wrap(c.SelectQuery.Limit(n)) }
+func (c chain[R, S, P]) Offset(n int) P           { return c.wrap(c.SelectQuery.Offset(n)) }
+func (c chain[R, S, P]) LimitExpr(n Expr[int]) P  { return c.wrap(c.SelectQuery.LimitExpr(n)) }
+func (c chain[R, S, P]) OffsetExpr(n Expr[int]) P { return c.wrap(c.SelectQuery.OffsetExpr(n)) }
+func (c chain[R, S, P]) Distinct() P              { return c.wrap(c.SelectQuery.Distinct()) }
 func (c chain[R, S, P]) DistinctOn(exprs ...ast.Node) P {
 	return c.wrap(c.SelectQuery.DistinctOn(exprs...))
 }

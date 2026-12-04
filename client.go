@@ -28,6 +28,19 @@ type Executor interface {
 	QueryContext(ctx context.Context, query string, args ...any) (Rows, error)
 }
 
+// PreparedStmt is a database-prepared statement returned by a StmtPreparer.
+type PreparedStmt interface {
+	ExecContext(ctx context.Context, args ...any) (Result, error)
+	QueryContext(ctx context.Context, args ...any) (Rows, error)
+	Close() error
+}
+
+// StmtPreparer is optionally implemented by executors that support server-side
+// prepared statements (including *sql.DB, *sql.Conn, and *sql.Tx via NewClient).
+type StmtPreparer interface {
+	PrepareContext(ctx context.Context, query string) (PreparedStmt, error)
+}
+
 type TxOptions struct {
 	Isolation sql.IsolationLevel
 	ReadOnly  bool

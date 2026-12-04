@@ -8,6 +8,28 @@ import (
 type sqlExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	PrepareContext(context.Context, string) (*sql.Stmt, error)
+}
+
+type stdlibStmt struct{ stmt *sql.Stmt }
+
+func (s *stdlibStmt) ExecContext(ctx context.Context, args ...any) (Result, error) {
+	return s.stmt.ExecContext(ctx, args...)
+}
+func (s *stdlibStmt) QueryContext(ctx context.Context, args ...any) (Rows, error) {
+	rows, err := s.stmt.QueryContext(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+func (s *stdlibStmt) Close() error { return s.stmt.Close() }
+
+// txStmtBinder adapts a database-level PreparedStmt to run inside a transaction
+// (e.g. via (*sql.Tx).StmtContext). closeAfter indicates whether the returned
+// statement wrapper should be closed once the single execution finishes.
+type txStmtBinder interface {
+	bindStmt(ctx context.Context, stmt PreparedStmt) (bound PreparedStmt, closeAfter bool, err error)
 }
 
 type stdlibExecutor struct{ db sqlExecutor }
@@ -21,6 +43,13 @@ func (e stdlibExecutor) QueryContext(ctx context.Context, query string, args ...
 		return nil, err
 	}
 	return rows, nil
+}
+func (e stdlibExecutor) PrepareContext(ctx context.Context, query string) (PreparedStmt, error) {
+	stmt, err := e.db.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return &stdlibStmt{stmt: stmt}, nil
 }
 
 type stdlibBeginner struct {
@@ -49,11 +78,21 @@ type stdlibTx struct {
 
 func (e *stdlibTx) Commit(context.Context) error   { return e.tx.Commit() }
 func (e *stdlibTx) Rollback(context.Context) error { return e.tx.Rollback() }
+func (e *stdlibTx) bindStmt(ctx context.Context, stmt PreparedStmt) (PreparedStmt, bool, error) {
+	s, ok := stmt.(*stdlibStmt)
+	if !ok {
+		return nil, false, nil
+	}
+	return &stdlibStmt{stmt: e.tx.StmtContext(ctx, s.stmt)}, true, nil
+}
 
 var (
-	_ TxBeginner  = (*stdlibBeginner)(nil)
-	_ TxSession   = (*stdlibTx)(nil)
-	_ sqlExecutor = (*sql.DB)(nil)
-	_ sqlExecutor = (*sql.Conn)(nil)
-	_ sqlExecutor = (*sql.Tx)(nil)
+	_ TxBeginner   = (*stdlibBeginner)(nil)
+	_ TxSession    = (*stdlibTx)(nil)
+	_ StmtPreparer = stdlibExecutor{}
+	_ PreparedStmt = (*stdlibStmt)(nil)
+	_ txStmtBinder = (*stdlibTx)(nil)
+	_ sqlExecutor  = (*sql.DB)(nil)
+	_ sqlExecutor  = (*sql.Conn)(nil)
+	_ sqlExecutor  = (*sql.Tx)(nil)
 )

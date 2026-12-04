@@ -255,6 +255,7 @@ func (s *scanState) release() {
 
 type rowCursor struct {
 	rows       Rows
+	closeStmt  PreparedStmt
 	state      *scanState
 	dest       []any
 	resetSlots []scanSlot
@@ -279,6 +280,29 @@ func (cur *rowCursor) open(ctx context.Context, c *Client, exec Executor, op Ope
 	return nil
 }
 
+func (cur *rowCursor) openStmt(ctx context.Context, c *Client, stmt PreparedStmt, closeAfter bool, op OperationKind, target TableSource, query string, args []any, inTx bool, factories []slotFactory) error {
+	if len(c.hooks) > 0 {
+		ctx, cur.after = runHooks(ctx, c.hooks, newHookInfo(c, op, target, query, args, inTx))
+	}
+	rows, err := stmt.QueryContext(ctx, args...)
+	if err != nil {
+		if closeAfter {
+			err = errors.Join(err, stmt.Close())
+		}
+		if cur.after != nil {
+			cur.after(HookResult{Err: err})
+			cur.after = nil
+		}
+		return err
+	}
+	cur.rows = rows
+	if closeAfter {
+		cur.closeStmt = stmt
+	}
+	cur.state, cur.dest, cur.resetSlots = acquireScanState(factories)
+	return nil
+}
+
 func (cur *rowCursor) close(errp *error, requireRow bool) {
 	if cur.state != nil {
 		cur.state.release()
@@ -289,6 +313,12 @@ func (cur *rowCursor) close(errp *error, requireRow bool) {
 			*errp = errors.Join(*errp, cerr)
 		}
 		cur.rows = nil
+	}
+	if cur.closeStmt != nil {
+		if cerr := cur.closeStmt.Close(); cerr != nil {
+			*errp = errors.Join(*errp, cerr)
+		}
+		cur.closeStmt = nil
 	}
 	if requireRow && cur.count == 0 && *errp == nil {
 		*errp = ErrNoRows

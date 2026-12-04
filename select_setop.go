@@ -14,7 +14,7 @@ type selectSetOp struct {
 func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *SelectQuery[R] {
 	clone := *q
 	e := q.cloneExtra()
-	if len(q.orders) > 0 || q.hasLimit || q.hasOffset || e.lock != "" {
+	if len(q.orders) > 0 || q.hasLimit || q.hasOffset || e.limitExpr != nil || e.offsetExpr != nil || e.lock != "" {
 		left := *q
 		if left.extra != nil {
 			le := *left.extra
@@ -29,6 +29,7 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 			return nil
 		})
 		e.setOps = nil
+		e.limitExpr, e.offsetExpr = nil, nil
 		e.lock = ""
 		clone.orders = nil
 		clone.limit, clone.offset = 0, 0
@@ -43,7 +44,7 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 		}
 		// A derived table keeps operand-local ordering/paging valid on SQLite as well.
 		oe := other.extra
-		wrap := len(other.orders) > 0 || other.hasLimit || other.hasOffset || (oe != nil && (len(oe.ctes) > 0 || len(oe.setOps) > 0 || oe.lock != ""))
+		wrap := len(other.orders) > 0 || other.hasLimit || other.hasOffset || (oe != nil && (len(oe.ctes) > 0 || len(oe.setOps) > 0 || oe.limitExpr != nil || oe.offsetExpr != nil || oe.lock != ""))
 		if wrap {
 			w.WriteString("SELECT * FROM (")
 		}

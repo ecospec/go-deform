@@ -195,6 +195,19 @@ func (s *hookedTxSession) ExecContext(ctx context.Context, query string, args ..
 func (s *hookedTxSession) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
 	return s.session.QueryContext(ctx, query, args...)
 }
+func (s *hookedTxSession) PrepareContext(ctx context.Context, query string) (PreparedStmt, error) {
+	preparer, ok := s.session.(StmtPreparer)
+	if !ok {
+		return nil, errors.New("deform: executor does not implement StmtPreparer")
+	}
+	return preparer.PrepareContext(ctx, query)
+}
+func (s *hookedTxSession) bindStmt(ctx context.Context, stmt PreparedStmt) (PreparedStmt, bool, error) {
+	if binder, ok := s.session.(txStmtBinder); ok {
+		return binder.bindStmt(ctx, stmt)
+	}
+	return nil, false, nil
+}
 func (s *hookedTxSession) Commit(ctx context.Context) error {
 	hCtx, after := runTxHooks(ctx, s.client, OpTxCommit, "")
 	err := s.session.Commit(hCtx)

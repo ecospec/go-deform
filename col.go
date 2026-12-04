@@ -96,45 +96,54 @@ func (c column[V]) columnInfo() columnMeta {
 	return *c.meta
 }
 
-func (c column[V]) Eq(v V) BoolExpr                    { return c.expr().Eq(v) }
-func (c column[V]) Neq(v V) BoolExpr                   { return c.expr().Neq(v) }
-func (c column[V]) EqCol(rhs Expr[V]) BoolExpr         { return c.expr().EqCol(rhs) }
-func (c column[V]) NeqCol(rhs Expr[V]) BoolExpr        { return c.expr().NeqCol(rhs) }
-func (c column[V]) EqOpt(v *V) BoolExpr                { return c.expr().EqOpt(v) }
-func (c column[V]) Gt(v V) BoolExpr                    { return c.expr().Gt(v) }
-func (c column[V]) Gte(v V) BoolExpr                   { return c.expr().Gte(v) }
-func (c column[V]) Lt(v V) BoolExpr                    { return c.expr().Lt(v) }
-func (c column[V]) Lte(v V) BoolExpr                   { return c.expr().Lte(v) }
-func (c column[V]) GtExpr(rhs Expr[V]) BoolExpr        { return c.expr().GtExpr(rhs) }
-func (c column[V]) GteExpr(rhs Expr[V]) BoolExpr       { return c.expr().GteExpr(rhs) }
-func (c column[V]) LtExpr(rhs Expr[V]) BoolExpr        { return c.expr().LtExpr(rhs) }
-func (c column[V]) LteExpr(rhs Expr[V]) BoolExpr       { return c.expr().LteExpr(rhs) }
-func (c column[V]) Between(lo, hi V) BoolExpr          { return c.expr().Between(lo, hi) }
-func (c column[V]) NotBetween(lo, hi V) BoolExpr       { return c.expr().NotBetween(lo, hi) }
-func (c column[V]) IsNull() BoolExpr                   { return c.expr().IsNull() }
-func (c column[V]) IsNotNull() BoolExpr                { return c.expr().IsNotNull() }
-func (c column[V]) IsDistinctFrom(v V) BoolExpr        { return c.expr().IsDistinctFrom(v) }
-func (c column[V]) IsNotDistinctFrom(v V) BoolExpr     { return c.expr().IsNotDistinctFrom(v) }
-func (c column[V]) In(values ...V) BoolExpr            { return c.expr().In(values...) }
-func (c column[V]) NotIn(values ...V) BoolExpr         { return c.expr().NotIn(values...) }
-func (c column[V]) InSub(q ColSubquery[V]) BoolExpr    { return c.expr().InSub(q) }
-func (c column[V]) NotInSub(q ColSubquery[V]) BoolExpr { return c.expr().NotInSub(q) }
-func (c column[V]) Like(pattern string) BoolExpr       { return c.expr().Like(pattern) }
-func (c column[V]) NotLike(pattern string) BoolExpr    { return c.expr().NotLike(pattern) }
-func (c column[V]) ILike(pattern string) BoolExpr      { return c.expr().ILike(pattern) }
-func (c column[V]) Add(v V) ScalarExpr[V]              { return c.expr().Add(v) }
-func (c column[V]) Sub(v V) ScalarExpr[V]              { return c.expr().Sub(v) }
-func (c column[V]) Mul(v V) ScalarExpr[V]              { return c.expr().Mul(v) }
-func (c column[V]) Div(v V) ScalarExpr[V]              { return c.expr().Div(v) }
-func (c column[V]) AddExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().AddExpr(v) }
-func (c column[V]) SubExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().SubExpr(v) }
-func (c column[V]) MulExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().MulExpr(v) }
-func (c column[V]) DivExpr(v Expr[V]) ScalarExpr[V]    { return c.expr().DivExpr(v) }
-func (c column[V]) As(alias string) ScalarExpr[V]      { return c.expr().As(alias) }
-func (c column[V]) Asc() OrderExpr                     { return c.expr().Asc() }
-func (c column[V]) Desc() OrderExpr                    { return c.expr().Desc() }
-func (c column[V]) AscNullsFirst() OrderExpr           { return c.expr().AscNullsFirst() }
-func (c column[V]) DescNullsLast() OrderExpr           { return c.expr().DescNullsLast() }
+func (c column[V]) Eq(v V) BoolExpr                        { return c.expr().Eq(v) }
+func (c column[V]) Neq(v V) BoolExpr                       { return c.expr().Neq(v) }
+func (c column[V]) EqCol(rhs Expr[V]) BoolExpr             { return c.expr().EqCol(rhs) }
+func (c column[V]) NeqCol(rhs Expr[V]) BoolExpr            { return c.expr().NeqCol(rhs) }
+func (c column[V]) EqExpr(rhs Expr[V]) BoolExpr            { return c.expr().EqExpr(rhs) }
+func (c column[V]) NeqExpr(rhs Expr[V]) BoolExpr           { return c.expr().NeqExpr(rhs) }
+func (c column[V]) EqOpt(v *V) BoolExpr                    { return c.expr().EqOpt(v) }
+func (c column[V]) Gt(v V) BoolExpr                        { return c.expr().Gt(v) }
+func (c column[V]) Gte(v V) BoolExpr                       { return c.expr().Gte(v) }
+func (c column[V]) Lt(v V) BoolExpr                        { return c.expr().Lt(v) }
+func (c column[V]) Lte(v V) BoolExpr                       { return c.expr().Lte(v) }
+func (c column[V]) GtExpr(rhs Expr[V]) BoolExpr            { return c.expr().GtExpr(rhs) }
+func (c column[V]) GteExpr(rhs Expr[V]) BoolExpr           { return c.expr().GteExpr(rhs) }
+func (c column[V]) LtExpr(rhs Expr[V]) BoolExpr            { return c.expr().LtExpr(rhs) }
+func (c column[V]) LteExpr(rhs Expr[V]) BoolExpr           { return c.expr().LteExpr(rhs) }
+func (c column[V]) Between(lo, hi V) BoolExpr              { return c.expr().Between(lo, hi) }
+func (c column[V]) NotBetween(lo, hi V) BoolExpr           { return c.expr().NotBetween(lo, hi) }
+func (c column[V]) BetweenExpr(lo, hi Expr[V]) BoolExpr    { return c.expr().BetweenExpr(lo, hi) }
+func (c column[V]) NotBetweenExpr(lo, hi Expr[V]) BoolExpr { return c.expr().NotBetweenExpr(lo, hi) }
+func (c column[V]) IsNull() BoolExpr                       { return c.expr().IsNull() }
+func (c column[V]) IsNotNull() BoolExpr                    { return c.expr().IsNotNull() }
+func (c column[V]) IsDistinctFrom(v V) BoolExpr            { return c.expr().IsDistinctFrom(v) }
+func (c column[V]) IsNotDistinctFrom(v V) BoolExpr         { return c.expr().IsNotDistinctFrom(v) }
+func (c column[V]) In(values ...V) BoolExpr                { return c.expr().In(values...) }
+func (c column[V]) NotIn(values ...V) BoolExpr             { return c.expr().NotIn(values...) }
+func (c column[V]) InSub(q ColSubquery[V]) BoolExpr        { return c.expr().InSub(q) }
+func (c column[V]) NotInSub(q ColSubquery[V]) BoolExpr     { return c.expr().NotInSub(q) }
+func (c column[V]) Like(pattern string) BoolExpr           { return c.expr().Like(pattern) }
+func (c column[V]) NotLike(pattern string) BoolExpr        { return c.expr().NotLike(pattern) }
+func (c column[V]) ILike(pattern string) BoolExpr          { return c.expr().ILike(pattern) }
+func (c column[V]) LikeExpr(pattern Expr[string]) BoolExpr { return c.expr().LikeExpr(pattern) }
+func (c column[V]) NotLikeExpr(pattern Expr[string]) BoolExpr {
+	return c.expr().NotLikeExpr(pattern)
+}
+func (c column[V]) ILikeExpr(pattern Expr[string]) BoolExpr { return c.expr().ILikeExpr(pattern) }
+func (c column[V]) Add(v V) ScalarExpr[V]                   { return c.expr().Add(v) }
+func (c column[V]) Sub(v V) ScalarExpr[V]                   { return c.expr().Sub(v) }
+func (c column[V]) Mul(v V) ScalarExpr[V]                   { return c.expr().Mul(v) }
+func (c column[V]) Div(v V) ScalarExpr[V]                   { return c.expr().Div(v) }
+func (c column[V]) AddExpr(v Expr[V]) ScalarExpr[V]         { return c.expr().AddExpr(v) }
+func (c column[V]) SubExpr(v Expr[V]) ScalarExpr[V]         { return c.expr().SubExpr(v) }
+func (c column[V]) MulExpr(v Expr[V]) ScalarExpr[V]         { return c.expr().MulExpr(v) }
+func (c column[V]) DivExpr(v Expr[V]) ScalarExpr[V]         { return c.expr().DivExpr(v) }
+func (c column[V]) As(alias string) ScalarExpr[V]           { return c.expr().As(alias) }
+func (c column[V]) Asc() OrderExpr                          { return c.expr().Asc() }
+func (c column[V]) Desc() OrderExpr                         { return c.expr().Desc() }
+func (c column[V]) AscNullsFirst() OrderExpr                { return c.expr().AscNullsFirst() }
+func (c column[V]) DescNullsLast() OrderExpr                { return c.expr().DescNullsLast() }
 
 // Col is a non-nullable column; NullCol preserves the same expression value type.
 type Col[V any] struct{ column[V] }
@@ -146,10 +155,12 @@ type JSONCol[T any] struct{ column[JSON[T]] }
 func (NullCol[V]) nullableCol() {}
 func (JSONCol[T]) nullableCol() {}
 
-func (e ScalarExpr[V]) Eq(v V) BoolExpr             { return compareVal(e.node, " = ", v) }
-func (e ScalarExpr[V]) Neq(v V) BoolExpr            { return compareVal(e.node, " <> ", v) }
-func (e ScalarExpr[V]) EqCol(rhs Expr[V]) BoolExpr  { return compare(e.node, " = ", rhs) }
-func (e ScalarExpr[V]) NeqCol(rhs Expr[V]) BoolExpr { return compare(e.node, " <> ", rhs) }
+func (e ScalarExpr[V]) Eq(v V) BoolExpr              { return compareVal(e.node, " = ", v) }
+func (e ScalarExpr[V]) Neq(v V) BoolExpr             { return compareVal(e.node, " <> ", v) }
+func (e ScalarExpr[V]) EqCol(rhs Expr[V]) BoolExpr   { return compare(e.node, " = ", rhs) }
+func (e ScalarExpr[V]) NeqCol(rhs Expr[V]) BoolExpr  { return compare(e.node, " <> ", rhs) }
+func (e ScalarExpr[V]) EqExpr(rhs Expr[V]) BoolExpr  { return compare(e.node, " = ", rhs) }
+func (e ScalarExpr[V]) NeqExpr(rhs Expr[V]) BoolExpr { return compare(e.node, " <> ", rhs) }
 func (e ScalarExpr[V]) EqOpt(v *V) BoolExpr {
 	if v == nil {
 		return NoOpCond{}
@@ -169,6 +180,12 @@ func (e ScalarExpr[V]) Between(lo, hi V) BoolExpr {
 }
 func (e ScalarExpr[V]) NotBetween(lo, hi V) BoolExpr {
 	return &betweenNode{lhs: e.node, op: " NOT BETWEEN ", lo: lo, hi: hi}
+}
+func (e ScalarExpr[V]) BetweenExpr(lo, hi Expr[V]) BoolExpr {
+	return &betweenExprNode{lhs: e.node, op: " BETWEEN ", lo: lo, hi: hi}
+}
+func (e ScalarExpr[V]) NotBetweenExpr(lo, hi Expr[V]) BoolExpr {
+	return &betweenExprNode{lhs: e.node, op: " NOT BETWEEN ", lo: lo, hi: hi}
 }
 func (e ScalarExpr[V]) IsNull() BoolExpr    { return &postfixNode{lhs: e.node, op: " IS NULL"} }
 func (e ScalarExpr[V]) IsNotNull() BoolExpr { return &postfixNode{lhs: e.node, op: " IS NOT NULL"} }
@@ -193,6 +210,21 @@ func (n *betweenNode) AppendSQL(w *ast.Writer) error {
 	w.WriteString(" AND ")
 	w.AddArg(n.hi)
 	return nil
+}
+
+type betweenExprNode struct {
+	lhs    ast.Node
+	op     string
+	lo, hi ast.Node
+}
+
+func (*betweenExprNode) boolNode() {}
+func (n *betweenExprNode) AppendSQL(w *ast.Writer) error {
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	w.Check(appendOperand(w, n.lo))
+	w.WriteString(" AND ")
+	return appendOperand(w, n.hi)
 }
 
 type postfixNode struct {
@@ -317,6 +349,12 @@ func (e ScalarExpr[V]) Like(pattern string) BoolExpr { return compareVal(e.node,
 func (e ScalarExpr[V]) NotLike(pattern string) BoolExpr {
 	return compareVal(e.node, " NOT LIKE ", pattern)
 }
+func (e ScalarExpr[V]) LikeExpr(pattern Expr[string]) BoolExpr {
+	return compare(e.node, " LIKE ", pattern)
+}
+func (e ScalarExpr[V]) NotLikeExpr(pattern Expr[string]) BoolExpr {
+	return compare(e.node, " NOT LIKE ", pattern)
+}
 
 type ilikeNode struct {
 	lhs     ast.Node
@@ -339,8 +377,31 @@ func (n *ilikeNode) AppendSQL(w *ast.Writer) error {
 	return nil
 }
 
+type ilikeExprNode struct {
+	lhs     ast.Node
+	pattern ast.Node
+}
+
+func (*ilikeExprNode) boolNode() {}
+func (n *ilikeExprNode) AppendSQL(w *ast.Writer) error {
+	if w.Dialect().SupportsILike() {
+		w.Check(appendOperand(w, n.lhs))
+		w.WriteString(" ILIKE ")
+		return appendOperand(w, n.pattern)
+	}
+	w.WriteString("LOWER(")
+	w.Append(n.lhs)
+	w.WriteString(") LIKE LOWER(")
+	w.Append(n.pattern)
+	w.WriteByte(')')
+	return nil
+}
+
 func (e ScalarExpr[V]) ILike(pattern string) BoolExpr {
 	return &ilikeNode{lhs: e.node, pattern: pattern}
+}
+func (e ScalarExpr[V]) ILikeExpr(pattern Expr[string]) BoolExpr {
+	return &ilikeExprNode{lhs: e.node, pattern: pattern}
 }
 
 type arithNode struct {
