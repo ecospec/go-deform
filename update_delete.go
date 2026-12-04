@@ -98,15 +98,15 @@ func (q *UpdateQuery) LeftJoin(source TableSource, on BoolExpr) *UpdateQuery {
 	return q.join("LEFT JOIN", source, on)
 }
 func (q *UpdateQuery) Where(conds ...BoolExpr) *UpdateQuery {
-	return with(q, func(clone *UpdateQuery) { clone.where = And(q.where, And(conds...)) })
+	return with(q, func(clone *UpdateQuery) { clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds)) })
 }
 func (q *UpdateQuery) OrWhere(conds ...BoolExpr) *UpdateQuery {
-	return with(q, func(clone *UpdateQuery) { clone.where = Or(q.where, Or(conds...)) })
+	return with(q, func(clone *UpdateQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
 }
 func (q *UpdateQuery) WhereIf(ok bool, conds ...BoolExpr) *UpdateQuery {
 	clone := *q
 	if ok {
-		clone.where = And(q.where, And(conds...))
+		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
 	}
 	return &clone
 }
@@ -210,15 +210,15 @@ func (q *DeleteQuery) LeftJoin(source TableSource, on BoolExpr) *DeleteQuery {
 	return q.join("LEFT JOIN", source, on)
 }
 func (q *DeleteQuery) Where(conds ...BoolExpr) *DeleteQuery {
-	return with(q, func(clone *DeleteQuery) { clone.where = And(q.where, And(conds...)) })
+	return with(q, func(clone *DeleteQuery) { clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds)) })
 }
 func (q *DeleteQuery) OrWhere(conds ...BoolExpr) *DeleteQuery {
-	return with(q, func(clone *DeleteQuery) { clone.where = Or(q.where, Or(conds...)) })
+	return with(q, func(clone *DeleteQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
 }
 func (q *DeleteQuery) WhereIf(ok bool, conds ...BoolExpr) *DeleteQuery {
 	clone := *q
 	if ok {
-		clone.where = And(q.where, And(conds...))
+		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
 	}
 	return &clone
 }

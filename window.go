@@ -10,12 +10,10 @@ import (
 // AggExpr is a typed aggregate, optionally filtered or used over a window.
 type AggExpr[V any] struct {
 	ScalarExpr[V]
-	agg aggregateNode
 }
 
 func aggregate[V any](name string, expr ast.Node, distinct bool) AggExpr[V] {
-	node := aggregateNode{name: name, expr: expr, distinct: distinct}
-	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: node}, agg: node}
+	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &aggregateNode{name: name, expr: expr, distinct: distinct}}}
 }
 func Count[V any](expr Expr[V]) AggExpr[int64]         { return aggregate[int64]("COUNT", expr, false) }
 func CountAll() AggExpr[int64]                         { return aggregate[int64]("COUNT", nil, false) }
@@ -25,12 +23,12 @@ func Avg[V any](expr Expr[V]) AggExpr[float64]         { return aggregate[float6
 func Min[V any](expr Expr[V]) AggExpr[V]               { return aggregate[V]("MIN", expr, false) }
 func Max[V any](expr Expr[V]) AggExpr[V]               { return aggregate[V]("MAX", expr, false) }
 func (a AggExpr[V]) Filter(cond BoolExpr) AggExpr[V] {
-	a.agg.filter = cond
-	a.ScalarExpr = ScalarExpr[V]{node: a.agg}
-	return a
+	n := *a.node.(*aggregateNode)
+	n.filter = cond
+	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &n}}
 }
 func (a AggExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
-	return ScalarExpr[V]{node: overNode{expr: a, spec: spec}}
+	return ScalarExpr[V]{node: &overNode{expr: a.node, spec: spec}}
 }
 
 type aggregateNode struct {

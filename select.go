@@ -66,15 +66,17 @@ func (q *SelectQuery[R]) CrossJoin(source TableSource) *SelectQuery[R] {
 	return q.join("CROSS JOIN", source, nil)
 }
 func (q *SelectQuery[R]) Where(conds ...BoolExpr) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.where = And(q.where, And(conds...)) })
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
+	})
 }
 func (q *SelectQuery[R]) OrWhere(conds ...BoolExpr) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.where = Or(q.where, Or(conds...)) })
+	return with(q, func(clone *SelectQuery[R]) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
 }
 func (q *SelectQuery[R]) WhereIf(ok bool, conds ...BoolExpr) *SelectQuery[R] {
 	clone := *q
 	if ok {
-		clone.where = And(q.where, And(conds...))
+		clone.where = combineCond(" AND ", q.where, joinConditions(" AND ", conds))
 	}
 	return &clone
 }
@@ -82,7 +84,9 @@ func (q *SelectQuery[R]) GroupBy(exprs ...ast.Node) *SelectQuery[R] {
 	return with(q, func(clone *SelectQuery[R]) { clone.groups = append(ast.CloneSlice(q.groups), exprs...) })
 }
 func (q *SelectQuery[R]) Having(conds ...BoolExpr) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.having = And(q.having, And(conds...)) })
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.having = combineCond(" AND ", q.having, joinConditions(" AND ", conds))
+	})
 }
 func (q *SelectQuery[R]) OrderBy(orders ...OrderExpr) *SelectQuery[R] {
 	return with(q, func(clone *SelectQuery[R]) { clone.orders = append(ast.CloneSlice(q.orders), orders...) })

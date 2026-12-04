@@ -241,9 +241,7 @@ func (q *InsertQuery) SetJSON[T any](col JSONCol[T], val T) *InsertQuery {
 func (q *InsertQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *InsertQuery {
 	return q.set(col, expr)
 }
-func nullValue() ast.Node {
-	return ast.NodeFunc(func(w *ast.Writer) error { w.WriteString("NULL"); return nil })
-}
+func nullValue() ast.Node                                       { return staticSQL("NULL") }
 func (q *InsertQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
 func (q *InsertQuery) Exec(ctx context.Context) (Result, error) { return execWrite(ctx, q) }
 

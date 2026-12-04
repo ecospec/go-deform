@@ -139,8 +139,8 @@ type JSONCol[T any] struct{ column[JSON[T]] }
 func (NullCol[V]) nullableCol() {}
 func (JSONCol[T]) nullableCol() {}
 
-func (e ScalarExpr[V]) Eq(v V) BoolExpr             { return compare(e.node, " = ", Val(v).node) }
-func (e ScalarExpr[V]) Neq(v V) BoolExpr            { return compare(e.node, " <> ", Val(v).node) }
+func (e ScalarExpr[V]) Eq(v V) BoolExpr             { return compareVal(e.node, " = ", v) }
+func (e ScalarExpr[V]) Neq(v V) BoolExpr            { return compareVal(e.node, " <> ", v) }
 func (e ScalarExpr[V]) EqCol(rhs Expr[V]) BoolExpr  { return compare(e.node, " = ", rhs) }
 func (e ScalarExpr[V]) NeqCol(rhs Expr[V]) BoolExpr { return compare(e.node, " <> ", rhs) }
 func (e ScalarExpr[V]) EqOpt(v *V) BoolExpr {
@@ -149,57 +149,123 @@ func (e ScalarExpr[V]) EqOpt(v *V) BoolExpr {
 	}
 	return e.Eq(*v)
 }
-func (e ScalarExpr[V]) Gt(v V) BoolExpr              { return compare(e.node, " > ", Val(v).node) }
-func (e ScalarExpr[V]) Gte(v V) BoolExpr             { return compare(e.node, " >= ", Val(v).node) }
-func (e ScalarExpr[V]) Lt(v V) BoolExpr              { return compare(e.node, " < ", Val(v).node) }
-func (e ScalarExpr[V]) Lte(v V) BoolExpr             { return compare(e.node, " <= ", Val(v).node) }
+func (e ScalarExpr[V]) Gt(v V) BoolExpr              { return compareVal(e.node, " > ", v) }
+func (e ScalarExpr[V]) Gte(v V) BoolExpr             { return compareVal(e.node, " >= ", v) }
+func (e ScalarExpr[V]) Lt(v V) BoolExpr              { return compareVal(e.node, " < ", v) }
+func (e ScalarExpr[V]) Lte(v V) BoolExpr             { return compareVal(e.node, " <= ", v) }
 func (e ScalarExpr[V]) GtExpr(rhs Expr[V]) BoolExpr  { return compare(e.node, " > ", rhs) }
 func (e ScalarExpr[V]) GteExpr(rhs Expr[V]) BoolExpr { return compare(e.node, " >= ", rhs) }
 func (e ScalarExpr[V]) LtExpr(rhs Expr[V]) BoolExpr  { return compare(e.node, " < ", rhs) }
 func (e ScalarExpr[V]) LteExpr(rhs Expr[V]) BoolExpr { return compare(e.node, " <= ", rhs) }
-func (e ScalarExpr[V]) Between(lo, hi V) BoolExpr    { return e.between(lo, hi, " BETWEEN ") }
-func (e ScalarExpr[V]) NotBetween(lo, hi V) BoolExpr { return e.between(lo, hi, " NOT BETWEEN ") }
-func (e ScalarExpr[V]) between(lo, hi V, op string) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e.node))
-		w.WriteString(op)
-		w.AddArg(lo)
-		w.WriteString(" AND ")
-		w.AddArg(hi)
-		return nil
-	})
+func (e ScalarExpr[V]) Between(lo, hi V) BoolExpr {
+	return &betweenNode{lhs: e.node, op: " BETWEEN ", lo: lo, hi: hi}
 }
-func (e ScalarExpr[V]) IsNull() BoolExpr    { return e.postfix(" IS NULL") }
-func (e ScalarExpr[V]) IsNotNull() BoolExpr { return e.postfix(" IS NOT NULL") }
-func (e ScalarExpr[V]) postfix(op string) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e.node))
-		w.WriteString(op)
-		return nil
-	})
+func (e ScalarExpr[V]) NotBetween(lo, hi V) BoolExpr {
+	return &betweenNode{lhs: e.node, op: " NOT BETWEEN ", lo: lo, hi: hi}
 }
-func (e ScalarExpr[V]) IsDistinctFrom(v V) BoolExpr    { return e.distinct(v, true) }
-func (e ScalarExpr[V]) IsNotDistinctFrom(v V) BoolExpr { return e.distinct(v, false) }
-func (e ScalarExpr[V]) distinct(v V, negate bool) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		op, mysql := " IS NOT DISTINCT FROM ", w.Dialect().Name() == "mysql"
-		if mysql {
-			op = " <=> "
-		} else if negate {
-			op = " IS DISTINCT FROM "
+func (e ScalarExpr[V]) IsNull() BoolExpr    { return &postfixNode{lhs: e.node, op: " IS NULL"} }
+func (e ScalarExpr[V]) IsNotNull() BoolExpr { return &postfixNode{lhs: e.node, op: " IS NOT NULL"} }
+func (e ScalarExpr[V]) IsDistinctFrom(v V) BoolExpr {
+	return &distinctNode{lhs: e.node, val: v, negate: true}
+}
+func (e ScalarExpr[V]) IsNotDistinctFrom(v V) BoolExpr {
+	return &distinctNode{lhs: e.node, val: v, negate: false}
+}
+
+type betweenNode struct {
+	lhs    ast.Node
+	op     string
+	lo, hi any
+}
+
+func (*betweenNode) boolNode() {}
+func (n *betweenNode) AppendSQL(w *ast.Writer) error {
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	w.AddArg(n.lo)
+	w.WriteString(" AND ")
+	w.AddArg(n.hi)
+	return nil
+}
+
+type postfixNode struct {
+	lhs ast.Node
+	op  string
+}
+
+func (*postfixNode) boolNode() {}
+func (n *postfixNode) AppendSQL(w *ast.Writer) error {
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	return nil
+}
+
+type distinctNode struct {
+	lhs    ast.Node
+	val    any
+	negate bool
+}
+
+func (*distinctNode) boolNode() {}
+func (n *distinctNode) AppendSQL(w *ast.Writer) error {
+	op, mysql := " IS NOT DISTINCT FROM ", w.Dialect().Name() == "mysql"
+	if mysql {
+		op = " <=> "
+	} else if n.negate {
+		op = " IS DISTINCT FROM "
+	}
+	if mysql && n.negate {
+		w.WriteString("NOT (")
+	}
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(op)
+	w.AddArg(n.val)
+	if mysql && n.negate {
+		w.WriteByte(')')
+	}
+	return nil
+}
+
+type inSmallNode[V any] struct {
+	lhs    ast.Node
+	negate bool
+	n      uint8
+	values [8]V
+}
+
+func (*inSmallNode[V]) boolNode() {}
+func (n *inSmallNode[V]) AppendSQL(w *ast.Writer) error {
+	return appendInValues(w, n.lhs, n.negate, n.values[:n.n])
+}
+
+type inSliceNode[V any] struct {
+	lhs    ast.Node
+	negate bool
+	values []V
+}
+
+func (*inSliceNode[V]) boolNode() {}
+func (n *inSliceNode[V]) AppendSQL(w *ast.Writer) error {
+	return appendInValues(w, n.lhs, n.negate, n.values)
+}
+
+func appendInValues[V any](w *ast.Writer, lhs ast.Node, negate bool, values []V) error {
+	w.Check(appendOperand(w, lhs))
+	if negate {
+		w.WriteString(" NOT IN (")
+	} else {
+		w.WriteString(" IN (")
+	}
+	for i, v := range values {
+		if i > 0 {
+			w.WriteString(", ")
 		}
-		if mysql && negate {
-			w.WriteString("NOT (")
-		}
-		w.Check(appendOperand(w, e.node))
-		w.WriteString(op)
 		w.AddArg(v)
-		if mysql && negate {
-			w.WriteByte(')')
-		}
-		return nil
-	})
+	}
+	w.WriteByte(')')
+	return nil
 }
+
 func (e ScalarExpr[V]) In(values ...V) BoolExpr    { return e.inValues(false, values) }
 func (e ScalarExpr[V]) NotIn(values ...V) BoolExpr { return e.inValues(true, values) }
 func (e ScalarExpr[V]) inValues(negate bool, values []V) BoolExpr {
@@ -209,86 +275,137 @@ func (e ScalarExpr[V]) inValues(negate bool, values []V) BoolExpr {
 		}
 		return False()
 	}
-	values = slices.Clone(values)
-	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e.node))
-		if negate {
-			w.WriteString(" NOT IN (")
-		} else {
-			w.WriteString(" IN (")
-		}
-		for i, v := range values {
-			if i > 0 {
-				w.WriteString(", ")
-			}
-			w.AddArg(v)
-		}
-		w.WriteByte(')')
-		return nil
-	})
+	if len(values) <= 8 {
+		n := &inSmallNode[V]{lhs: e.node, negate: negate, n: uint8(len(values))}
+		copy(n.values[:], values)
+		return n
+	}
+	return &inSliceNode[V]{lhs: e.node, negate: negate, values: slices.Clone(values)}
 }
-func (e ScalarExpr[V]) InSub(q ColSubquery[V]) BoolExpr    { return e.inSub(q, false) }
-func (e ScalarExpr[V]) NotInSub(q ColSubquery[V]) BoolExpr { return e.inSub(q, true) }
-func (e ScalarExpr[V]) inSub(q ColSubquery[V], negate bool) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e.node))
-		if negate {
-			w.WriteString(" NOT IN (")
-		} else {
-			w.WriteString(" IN (")
-		}
-		w.Append(q)
-		w.WriteByte(')')
-		return nil
-	})
+
+type inSubNode struct {
+	lhs    ast.Node
+	negate bool
+	sub    ast.Node
 }
-func (e ScalarExpr[V]) Like(pattern string) BoolExpr {
-	return compare(e.node, " LIKE ", Val(pattern).node)
+
+func (*inSubNode) boolNode() {}
+func (n *inSubNode) AppendSQL(w *ast.Writer) error {
+	w.Check(appendOperand(w, n.lhs))
+	if n.negate {
+		w.WriteString(" NOT IN (")
+	} else {
+		w.WriteString(" IN (")
+	}
+	w.Append(n.sub)
+	w.WriteByte(')')
+	return nil
 }
+
+func (e ScalarExpr[V]) InSub(q ColSubquery[V]) BoolExpr { return &inSubNode{lhs: e.node, sub: q} }
+func (e ScalarExpr[V]) NotInSub(q ColSubquery[V]) BoolExpr {
+	return &inSubNode{lhs: e.node, negate: true, sub: q}
+}
+func (e ScalarExpr[V]) Like(pattern string) BoolExpr { return compareVal(e.node, " LIKE ", pattern) }
 func (e ScalarExpr[V]) NotLike(pattern string) BoolExpr {
-	return compare(e.node, " NOT LIKE ", Val(pattern).node)
+	return compareVal(e.node, " NOT LIKE ", pattern)
 }
+
+type ilikeNode struct {
+	lhs     ast.Node
+	pattern string
+}
+
+func (*ilikeNode) boolNode() {}
+func (n *ilikeNode) AppendSQL(w *ast.Writer) error {
+	if w.Dialect().SupportsILike() {
+		w.Check(appendOperand(w, n.lhs))
+		w.WriteString(" ILIKE ")
+		w.AddArg(n.pattern)
+		return nil
+	}
+	w.WriteString("LOWER(")
+	w.Append(n.lhs)
+	w.WriteString(") LIKE LOWER(")
+	w.AddArg(n.pattern)
+	w.WriteByte(')')
+	return nil
+}
+
 func (e ScalarExpr[V]) ILike(pattern string) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		if w.Dialect().SupportsILike() {
-			w.Check(appendOperand(w, e.node))
-			w.WriteString(" ILIKE ")
-			w.AddArg(pattern)
-			return nil
-		}
-		w.WriteString("LOWER(")
-		w.Check(e.AppendSQL(w))
-		w.WriteString(") LIKE LOWER(")
-		w.AddArg(pattern)
-		w.WriteByte(')')
-		return nil
-	})
+	return &ilikeNode{lhs: e.node, pattern: pattern}
 }
-func (e ScalarExpr[V]) Add(v V) ScalarExpr[V]           { return e.arithmetic(" + ", Val(v).node) }
-func (e ScalarExpr[V]) Sub(v V) ScalarExpr[V]           { return e.arithmetic(" - ", Val(v).node) }
-func (e ScalarExpr[V]) Mul(v V) ScalarExpr[V]           { return e.arithmetic(" * ", Val(v).node) }
-func (e ScalarExpr[V]) Div(v V) ScalarExpr[V]           { return e.arithmetic(" / ", Val(v).node) }
-func (e ScalarExpr[V]) AddExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" + ", v) }
-func (e ScalarExpr[V]) SubExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" - ", v) }
-func (e ScalarExpr[V]) MulExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" * ", v) }
-func (e ScalarExpr[V]) DivExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" / ", v) }
-func (e ScalarExpr[V]) arithmetic(op string, rhs ast.Node) ScalarExpr[V] {
-	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		w.WriteByte('(')
-		writeCompare(w, e.node, op, rhs)
-		w.WriteByte(')')
-		return nil
-	})}
+
+type arithNode struct {
+	lhs ast.Node
+	op  string
+	rhs ast.Node
+}
+
+func (n *arithNode) AppendSQL(w *ast.Writer) error {
+	w.WriteByte('(')
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	w.Check(appendOperand(w, n.rhs))
+	w.WriteByte(')')
+	return nil
+}
+
+type arithValNode struct {
+	lhs ast.Node
+	op  string
+	val any
+}
+
+func (n *arithValNode) AppendSQL(w *ast.Writer) error {
+	w.WriteByte('(')
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	w.AddArg(n.val)
+	w.WriteByte(')')
+	return nil
+}
+
+func (e ScalarExpr[V]) Add(v V) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithValNode{lhs: e.node, op: " + ", val: v}}
+}
+func (e ScalarExpr[V]) Sub(v V) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithValNode{lhs: e.node, op: " - ", val: v}}
+}
+func (e ScalarExpr[V]) Mul(v V) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithValNode{lhs: e.node, op: " * ", val: v}}
+}
+func (e ScalarExpr[V]) Div(v V) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithValNode{lhs: e.node, op: " / ", val: v}}
+}
+func (e ScalarExpr[V]) AddExpr(v Expr[V]) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithNode{lhs: e.node, op: " + ", rhs: v}}
+}
+func (e ScalarExpr[V]) SubExpr(v Expr[V]) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithNode{lhs: e.node, op: " - ", rhs: v}}
+}
+func (e ScalarExpr[V]) MulExpr(v Expr[V]) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithNode{lhs: e.node, op: " * ", rhs: v}}
+}
+func (e ScalarExpr[V]) DivExpr(v Expr[V]) ScalarExpr[V] {
+	return ScalarExpr[V]{node: &arithNode{lhs: e.node, op: " / ", rhs: v}}
+}
+
+type aliasNode struct {
+	expr  ast.Node
+	alias string
+}
+
+func (n *aliasNode) AppendSQL(w *ast.Writer) error {
+	w.Append(n.expr)
+	w.WriteString(" AS ")
+	w.Dialect().WriteIdent(w, n.alias)
+	return nil
 }
 
 // As assigns a projection alias, quoted by the active dialect.
 func (e ScalarExpr[V]) As(alias string) ScalarExpr[V] {
-	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		w.Check(e.AppendSQL(w))
-		w.WriteString(" AS ")
-		w.Dialect().WriteIdent(w, alias)
-		return nil
-	})}
+	return ScalarExpr[V]{node: &aliasNode{expr: e.node, alias: alias}}
 }
 
 // OrderExpr is an expression with ordering and optional NULL placement.

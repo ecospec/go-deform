@@ -139,7 +139,9 @@ func newConflict[Q conflictQuery[Q]](q Q, cols []ColumnRef, name string, named b
 	return &ConflictBuilder[Q]{query: q, clause: clause}
 }
 func (b *ConflictBuilder[Q]) IndexWhere(cond BoolExpr) *ConflictBuilder[Q] {
-	return with(b, func(clone *ConflictBuilder[Q]) { clone.clause.indexWhere = And(b.clause.indexWhere, cond) })
+	return with(b, func(clone *ConflictBuilder[Q]) {
+		clone.clause.indexWhere = combineCond(" AND ", b.clause.indexWhere, cond)
+	})
 }
 func (b *ConflictBuilder[Q]) DoNothing() Q { return b.query.withConflict(b.clause) }
 func (b *ConflictBuilder[Q]) DoUpdate() *ConflictUpdate[Q] {
@@ -191,7 +193,9 @@ func (q *ConflictUpdate[Q]) SetExpr[V any](col WritableCol[V], expr Expr[V]) *Co
 	return q.set(col, expr)
 }
 func (q *ConflictUpdate[Q]) Where(conds ...BoolExpr) *ConflictUpdate[Q] {
-	return with(q, func(clone *ConflictUpdate[Q]) { clone.clause.where = And(q.clause.where, And(conds...)) })
+	return with(q, func(clone *ConflictUpdate[Q]) {
+		clone.clause.where = combineCond(" AND ", q.clause.where, joinConditions(" AND ", conds))
+	})
 }
 func (q *ConflictUpdate[Q]) Done() Q { return q.query.withConflict(q.clause) }
 func (q *ConflictUpdate[Q]) ToSQL() (string, []any, error) {

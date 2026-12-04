@@ -147,30 +147,40 @@ func SelectCol[V any](expr Expr[V]) *ColQuery[V] {
 func SubSelect(exprs ...ast.Node) *SubQuery {
 	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{columns: append(ast.CloneSlice([]ast.Node(nil)), exprs...)}}
 }
+
+type scalarSubNode struct{ q ast.Node }
+
+func (n *scalarSubNode) AppendSQL(w *ast.Writer) error {
+	w.WriteByte('(')
+	w.Append(n.q)
+	w.WriteByte(')')
+	return nil
+}
+
+type existsNode struct {
+	sub    ast.Node
+	negate bool
+}
+
+func (*existsNode) boolNode() {}
+func (n *existsNode) AppendSQL(w *ast.Writer) error {
+	if n.negate {
+		w.WriteString("NOT ")
+	}
+	w.WriteString("EXISTS (")
+	w.Append(n.sub)
+	w.WriteByte(')')
+	return nil
+}
+
 func SubSelectOne() *SubQuery {
-	return SubSelect(ast.NodeFunc(func(w *ast.Writer) error { w.WriteString("1"); return nil }))
+	return SubSelect(staticSQL("1"))
 }
 func Scalar[V any](q ColSubquery[V]) ScalarExpr[V] {
-	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		w.WriteByte('(')
-		w.Append(q)
-		w.WriteByte(')')
-		return nil
-	})}
+	return ScalarExpr[V]{node: &scalarSubNode{q: q}}
 }
-func Exists(sub ast.Node) BoolExpr    { return exists(sub, false) }
-func NotExists(sub ast.Node) BoolExpr { return exists(sub, true) }
-func exists(sub ast.Node, negate bool) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		if negate {
-			w.WriteString("NOT ")
-		}
-		w.WriteString("EXISTS (")
-		w.Append(sub)
-		w.WriteByte(')')
-		return nil
-	})
-}
+func Exists(sub ast.Node) BoolExpr    { return &existsNode{sub: sub} }
+func NotExists(sub ast.Node) BoolExpr { return &existsNode{sub: sub, negate: true} }
 
 // RecursiveCTEBuilder collects the anchor columns and is a recursive table reference.
 type RecursiveCTEBuilder struct {

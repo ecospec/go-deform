@@ -22,39 +22,153 @@ func isNoOp(cond BoolExpr) bool {
 	}
 }
 
-type boolSQL func(*ast.Writer) error
+type staticSQL string
 
-func (boolSQL) boolNode()                       {}
-func (b boolSQL) AppendSQL(w *ast.Writer) error { return b(w) }
+func (s staticSQL) AppendSQL(w *ast.Writer) error { w.WriteString(string(s)); return nil }
+
+type staticBoolSQL string
+
+func (staticBoolSQL) boolNode()                       {}
+func (s staticBoolSQL) AppendSQL(w *ast.Writer) error { w.WriteString(string(s)); return nil }
 
 // Raw fragments need grouping when used as operands, but interpolate verbatim.
 func appendOperand(w *ast.Writer, node ast.Node) error {
+	if col, ok := node.(*columnMeta); ok && col != nil && col.override == nil {
+		w.WriteColumnRef(col.ident, col.name)
+		return nil
+	}
 	if operand, ok := node.(interface{ appendOperandSQL(*ast.Writer) error }); ok {
 		return operand.appendOperandSQL(w)
 	}
 	return node.AppendSQL(w)
 }
 
-func compare(lhs ast.Node, op string, rhs ast.Node) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error { writeCompare(w, lhs, op, rhs); return nil })
+type cmpNode struct {
+	lhs ast.Node
+	op  string
+	rhs ast.Node
 }
-func writeCompare(w *ast.Writer, lhs ast.Node, op string, rhs ast.Node) {
-	w.Check(appendOperand(w, lhs))
-	w.WriteString(op)
-	w.Check(appendOperand(w, rhs))
+
+func (*cmpNode) boolNode() {}
+func (n *cmpNode) AppendSQL(w *ast.Writer) error {
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	return appendOperand(w, n.rhs)
+}
+
+type cmpValNode struct {
+	lhs ast.Node
+	op  string
+	val any
+}
+
+func (*cmpValNode) boolNode() {}
+func (n *cmpValNode) AppendSQL(w *ast.Writer) error {
+	w.Check(appendOperand(w, n.lhs))
+	w.WriteString(n.op)
+	w.AddArg(n.val)
+	return nil
+}
+
+func compare(lhs ast.Node, op string, rhs ast.Node) BoolExpr {
+	return &cmpNode{lhs: lhs, op: op, rhs: rhs}
+}
+
+func compareVal(lhs ast.Node, op string, val any) BoolExpr {
+	return &cmpValNode{lhs: lhs, op: op, val: val}
+}
+
+type cond2Node struct {
+	op   string
+	a, b BoolExpr
+}
+
+func (*cond2Node) boolNode() {}
+func (n *cond2Node) AppendSQL(w *ast.Writer) error {
+	w.WriteByte('(')
+	w.Check(appendOperand(w, n.a))
+	w.WriteString(n.op)
+	w.Check(appendOperand(w, n.b))
+	w.WriteByte(')')
+	return nil
+}
+
+type cond3Node struct {
+	op      string
+	a, b, c BoolExpr
+}
+
+func (*cond3Node) boolNode() {}
+func (n *cond3Node) AppendSQL(w *ast.Writer) error {
+	w.WriteByte('(')
+	w.Check(appendOperand(w, n.a))
+	w.WriteString(n.op)
+	w.Check(appendOperand(w, n.b))
+	w.WriteString(n.op)
+	w.Check(appendOperand(w, n.c))
+	w.WriteByte(')')
+	return nil
+}
+
+type condListNode struct {
+	op    string
+	conds []BoolExpr
+}
+
+func (*condListNode) boolNode() {}
+func (n *condListNode) AppendSQL(w *ast.Writer) error {
+	w.WriteByte('(')
+	for i, c := range n.conds {
+		if i > 0 {
+			w.WriteString(n.op)
+		}
+		w.Check(appendOperand(w, c))
+	}
+	w.WriteByte(')')
+	return nil
+}
+
+func combineCond(op string, a, b BoolExpr) BoolExpr {
+	if isNoOp(a) {
+		if isNoOp(b) {
+			return NoOpCond{}
+		}
+		return b
+	}
+	if isNoOp(b) {
+		return a
+	}
+	return &cond2Node{op: op, a: a, b: b}
 }
 
 func And(conds ...BoolExpr) BoolExpr { return joinConditions(" AND ", conds) }
 func Or(conds ...BoolExpr) BoolExpr  { return joinConditions(" OR ", conds) }
 func joinConditions(op string, conds []BoolExpr) BoolExpr {
-	n, last := 0, BoolExpr(NoOpCond{})
+	var c0, c1, c2 BoolExpr
+	n := 0
 	for _, c := range conds {
-		if !isNoOp(c) {
-			n, last = n+1, c
+		if isNoOp(c) {
+			continue
 		}
+		switch n {
+		case 0:
+			c0 = c
+		case 1:
+			c1 = c
+		case 2:
+			c2 = c
+		}
+		n++
 	}
-	if n <= 1 { // no allocation when there is nothing to combine
-		return last
+	switch n {
+	case 0:
+		return NoOpCond{}
+	case 1:
+		return c0
+	case 2:
+		return &cond2Node{op: op, a: c0, b: c1}
+	case 3:
+		return &cond3Node{op: op, a: c0, b: c1, c: c2}
 	}
 	filtered := make([]BoolExpr, 0, n)
 	for _, c := range conds {
@@ -62,50 +176,52 @@ func joinConditions(op string, conds []BoolExpr) BoolExpr {
 			filtered = append(filtered, c)
 		}
 	}
-	return boolSQL(func(w *ast.Writer) error {
-		w.WriteByte('(')
-		for i, c := range filtered {
-			if i > 0 {
-				w.WriteString(op)
-			}
-			w.Check(appendOperand(w, c))
-		}
-		w.WriteByte(')')
-		return nil
-	})
+	return &condListNode{op: op, conds: filtered}
 }
+
+type notNode struct{ cond BoolExpr }
+
+func (*notNode) boolNode() {}
+func (n *notNode) AppendSQL(w *ast.Writer) error {
+	w.WriteString("NOT (")
+	w.Append(n.cond)
+	w.WriteByte(')')
+	return nil
+}
+
 func Not(cond BoolExpr) BoolExpr {
 	if isNoOp(cond) {
 		return NoOpCond{}
 	}
-	return boolSQL(func(w *ast.Writer) error {
-		w.WriteString("NOT (")
-		w.Append(cond)
-		w.WriteByte(')')
-		return nil
-	})
-}
-func True() BoolExpr {
-	return boolSQL(func(w *ast.Writer) error { w.WriteString("1 = 1"); return nil })
-}
-func False() BoolExpr {
-	return boolSQL(func(w *ast.Writer) error { w.WriteString("1 = 0"); return nil })
+	return &notNode{cond: cond}
 }
 
+func True() BoolExpr  { return staticBoolSQL("1 = 1") }
+func False() BoolExpr { return staticBoolSQL("1 = 0") }
+
+type argNode struct{ val any }
+
+func (a *argNode) AppendSQL(w *ast.Writer) error { w.AddArg(a.val); return nil }
+
 func Val[V any](v V) ScalarExpr[V] {
-	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error { w.AddArg(v); return nil })}
+	return ScalarExpr[V]{node: &argNode{val: v}}
 }
+
+type coalesceNode struct{ args []ast.Node }
+
+func (c coalesceNode) AppendSQL(w *ast.Writer) error {
+	if len(c.args) == 0 {
+		return fmt.Errorf("deform: COALESCE requires an expression")
+	}
+	return callNode{name: "COALESCE", args: c.args}.AppendSQL(w)
+}
+
 func Coalesce[V any](exprs ...Expr[V]) ScalarExpr[V] {
 	nodes := make([]ast.Node, len(exprs))
 	for i, e := range exprs {
 		nodes[i] = e
 	}
-	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		if len(nodes) == 0 {
-			return fmt.Errorf("deform: COALESCE requires an expression")
-		}
-		return callNode{name: "COALESCE", args: nodes}.AppendSQL(w)
-	})}
+	return ScalarExpr[V]{node: coalesceNode{args: nodes}}
 }
 func CoalesceVal[V any](expr Expr[V], fallback V) ScalarExpr[V] { return Coalesce(expr, Val(fallback)) }
 func NullIf[V any](lhs, rhs Expr[V]) ScalarExpr[V] {
@@ -168,6 +284,31 @@ type caseBranch[V any] struct {
 // CaseBuilder is immutable: When returns an independent branch of the CASE.
 type CaseBuilder[V any] struct{ branches []caseBranch[V] }
 
+type caseNode[V any] struct {
+	branches  []caseBranch[V]
+	otherwise Expr[V]
+}
+
+func (c *caseNode[V]) AppendSQL(w *ast.Writer) error {
+	w.WriteString("CASE")
+	for _, branch := range c.branches {
+		w.WriteString(" WHEN ")
+		cond := branch.cond
+		if isNoOp(cond) {
+			cond = True()
+		}
+		w.Append(cond)
+		w.WriteString(" THEN ")
+		w.Append(branch.then)
+	}
+	if c.otherwise != nil {
+		w.WriteString(" ELSE ")
+		w.Append(c.otherwise)
+	}
+	w.WriteString(" END")
+	return nil
+}
+
 func When[V any](cond BoolExpr, then Expr[V]) *CaseBuilder[V] {
 	return &CaseBuilder[V]{branches: []caseBranch[V]{{cond: cond, then: then}}}
 }
@@ -177,26 +318,7 @@ func (b *CaseBuilder[V]) When(cond BoolExpr, then Expr[V]) *CaseBuilder[V] {
 func (b *CaseBuilder[V]) Else(expr Expr[V]) ScalarExpr[V] { return b.end(expr) }
 func (b *CaseBuilder[V]) End() ScalarExpr[V]              { return b.end(nil) }
 func (b *CaseBuilder[V]) end(otherwise Expr[V]) ScalarExpr[V] {
-	branches := b.branches
-	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		w.WriteString("CASE")
-		for _, branch := range branches {
-			w.WriteString(" WHEN ")
-			cond := branch.cond
-			if isNoOp(cond) {
-				cond = True()
-			}
-			w.Append(cond)
-			w.WriteString(" THEN ")
-			w.Append(branch.then)
-		}
-		if otherwise != nil {
-			w.WriteString(" ELSE ")
-			w.Append(otherwise)
-		}
-		w.WriteString(" END")
-		return nil
-	})}
+	return ScalarExpr[V]{node: &caseNode[V]{branches: b.branches, otherwise: otherwise}}
 }
 
 // Raw interpolates nodes and tables, binds ordinary values, and escapes ?? as ?.
