@@ -1,13 +1,14 @@
 # go-deform
 
-[![CI](https://github.com/go-deform/deform/actions/workflows/ci.yml/badge.svg)](https://github.com/go-deform/deform/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/go-deform/deform.svg)](https://pkg.go.dev/github.com/go-deform/deform)
+[![CI](https://github.com/ecospec/go-deform/actions/workflows/ci.yml/badge.svg)](https://github.com/ecospec/go-deform/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/ecospec/go-deform.svg)](https://pkg.go.dev/github.com/ecospec/go-deform)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Type-safe SQL builder and row mapper for Go 1.27+. No code generation, no
 reflection on the hot path, zero dependencies.
 
 ```bash
-go get github.com/go-deform/deform
+go get github.com/ecospec/go-deform
 ```
 
 ## Example
@@ -51,9 +52,9 @@ so a base query can be safely branched and reused.
 
 | Module | Purpose |
 |---|---|
-| `github.com/go-deform/deform` | Core library and dialects |
-| `github.com/go-deform/deform/driver/pgx` | Native `pgx/v5` executor |
-| `github.com/go-deform/deform/otel` | OpenTelemetry tracing and metrics hook |
+| `github.com/ecospec/go-deform` | Core library and dialects |
+| `github.com/ecospec/go-deform/driver/pgx` | Native `pgx/v5` executor |
+| `github.com/ecospec/go-deform/otel` | OpenTelemetry tracing and metrics hook |
 
 ## Performance
 
@@ -68,3 +69,7 @@ go test -race ./...                        # core
 (cd otel && go test ./...)                 # sub-modules: otel, driver/pgx, benchmarks
 ./benchmarks/run.sh                        # benchmarks
 ```
+
+## License
+
+[MIT](LICENSE)

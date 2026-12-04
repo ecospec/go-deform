@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 // Propagation controls how WithinTx joins an existing transaction.

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-deform/deform"
-	"github.com/go-deform/deform/dialect/mysql"
-	"github.com/go-deform/deform/dialect/postgres"
-	"github.com/go-deform/deform/dialect/sqlite"
+	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect/mysql"
+	"github.com/ecospec/go-deform/dialect/postgres"
+	"github.com/ecospec/go-deform/dialect/sqlite"
 )
 
 var testUsers = deform.NewTable(struct {

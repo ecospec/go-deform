@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/go-deform/deform"
+	"github.com/ecospec/go-deform"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const instrumentationName = "github.com/go-deform/deform/otel"
+const instrumentationName = "github.com/ecospec/go-deform/otel"
 
 type hook struct {
 	tracerProvider  trace.TracerProvider

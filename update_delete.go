@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 func appendWriteWhere(w *ast.Writer, where BoolExpr) error {

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"unique"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 // Expr is a SQL expression with a compile-time value type.

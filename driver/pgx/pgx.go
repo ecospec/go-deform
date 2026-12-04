@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/go-deform/deform"
-	"github.com/go-deform/deform/dialect/postgres"
+	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect/postgres"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"

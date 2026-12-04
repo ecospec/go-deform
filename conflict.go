@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"iter"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 type writeAssignment struct {

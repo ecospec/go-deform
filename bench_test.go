@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/go-deform/deform"
-	"github.com/go-deform/deform/dialect/postgres"
+	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect/postgres"
 )
 
 type benchMeta struct {

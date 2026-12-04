@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-deform/deform"
+	"github.com/ecospec/go-deform"
 )
 
 type profilePayload struct {

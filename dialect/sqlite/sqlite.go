@@ -2,8 +2,8 @@
 package sqlite
 
 import (
-	"github.com/go-deform/deform/dialect"
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/dialect"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 type SchemaMode uint8

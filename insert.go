@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 // WritableCol retains the column's value type at assignment sites.

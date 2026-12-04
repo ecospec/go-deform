@@ -3,7 +3,7 @@ package deform
 import (
 	"reflect"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 func (c JSONCol[T]) PathText(path string) ScalarExpr[string] {

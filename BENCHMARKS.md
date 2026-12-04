@@ -84,7 +84,7 @@ but slower than sqlx with a prewritten string.
 
 ## go-deform before and after optimization
 
-`run.sh` compares commit `4243831` with the working tree. The public API is
+`run.sh` compares commit `7e08433` with the working tree. The public API is
 unchanged, so the same [`bench_test.go`](bench_test.go) compiles against both;
 the two test binaries run interleaved to cancel out thermal drift.
 

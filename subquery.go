@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unique"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 // WithSource is a named query that can appear in a WITH clause.

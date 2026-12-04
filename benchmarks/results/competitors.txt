@@ -1,6 +1,6 @@
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform/benchmarks
+pkg: github.com/ecospec/go-deform/benchmarks
 cpu: Apple M1 Max
 BenchmarkBuild/shape=SelectSimple/lib=deform-10         	 1454496	       818.1 ns/op	    1641 B/op	      14 allocs/op
 BenchmarkBuild/shape=SelectSimple/lib=deform-10         	 1519065	       790.2 ns/op	    1641 B/op	      14 allocs/op
@@ -383,4 +383,4 @@ BenchmarkQuery/rows=1000/lib=bun-10                     	    6310	    214973 ns/
 BenchmarkQuery/rows=1000/lib=bun-10                     	    5647	    235259 ns/op	  133409 B/op	    2773 allocs/op
 BenchmarkQuery/rows=1000/lib=bun-10                     	    5970	    202011 ns/op	  133408 B/op	    2773 allocs/op
 PASS
-ok  	github.com/go-deform/deform/benchmarks	458.383s
+ok  	github.com/ecospec/go-deform/benchmarks	458.383s

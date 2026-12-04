@@ -5,8 +5,8 @@ import (
 	"encoding/json/v2"
 	"strings"
 
-	"github.com/go-deform/deform/dialect"
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/dialect"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 type postgres struct{}

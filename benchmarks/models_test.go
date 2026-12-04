@@ -1,7 +1,7 @@
 package benchmarks
 
 import (
-	"github.com/go-deform/deform"
+	"github.com/ecospec/go-deform"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/uptrace/bun"
 )

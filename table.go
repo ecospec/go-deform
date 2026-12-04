@@ -7,7 +7,7 @@ import (
 	"sync"
 	"unique"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 // TableSource is a table reference with an interned ownership identity.

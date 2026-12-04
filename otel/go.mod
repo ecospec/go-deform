@@ -1,11 +1,11 @@
-module github.com/go-deform/deform/otel
+module github.com/ecospec/go-deform/otel
 
 go 1.27
 
-replace github.com/go-deform/deform => ..
+replace github.com/ecospec/go-deform => ..
 
 require (
-	github.com/go-deform/deform v0.0.0-00010101000000-000000000000
+	github.com/ecospec/go-deform v0.1.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0

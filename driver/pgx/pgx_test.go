@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-deform/deform"
-	"github.com/go-deform/deform/dialect/postgres"
-	pgxdeform "github.com/go-deform/deform/driver/pgx"
+	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect/postgres"
+	pgxdeform "github.com/ecospec/go-deform/driver/pgx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"

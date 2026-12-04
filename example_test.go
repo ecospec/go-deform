@@ -3,8 +3,8 @@ package deform_test
 import (
 	"fmt"
 
-	"github.com/go-deform/deform"
-	"github.com/go-deform/deform/dialect/postgres"
+	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect/postgres"
 )
 
 var Users = deform.NewTable(struct {

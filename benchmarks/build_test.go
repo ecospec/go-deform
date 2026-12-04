@@ -6,8 +6,8 @@ import (
 	sq "github.com/Masterminds/squirrel"
 	"github.com/doug-martin/goqu/v9"
 	_ "github.com/doug-martin/goqu/v9/dialect/postgres"
-	"github.com/go-deform/deform"
-	dpostgres "github.com/go-deform/deform/dialect/postgres"
+	"github.com/ecospec/go-deform"
+	dpostgres "github.com/ecospec/go-deform/dialect/postgres"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"github.com/go-deform/deform/benchmarks/fakedb"
+	"github.com/ecospec/go-deform/benchmarks/fakedb"
 )
 
 // Query-building benchmarks construct a fresh query with new parameter values

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"iter"
 
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 type rowMode uint8

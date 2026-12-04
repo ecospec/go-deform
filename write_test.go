@@ -12,10 +12,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/go-deform/deform/dialect"
-	"github.com/go-deform/deform/dialect/mysql"
-	"github.com/go-deform/deform/dialect/postgres"
-	"github.com/go-deform/deform/dialect/sqlite"
+	"github.com/ecospec/go-deform/dialect"
+	"github.com/ecospec/go-deform/dialect/mysql"
+	"github.com/ecospec/go-deform/dialect/postgres"
+	"github.com/ecospec/go-deform/dialect/sqlite"
 )
 
 type writeSQL interface{ ToSQL() (string, []any, error) }
@@ -532,7 +532,7 @@ func TestWrite_ColumnConstraints(t *testing.T) {
 func TestWrite_SetNullRejectsNonNullableColumnAtCompileTime(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "constraint_test.go")
 	source := `package deform_test
-import "github.com/go-deform/deform"
+import "github.com/ecospec/go-deform"
 func reject(c *deform.Client, col deform.Col[int64]) { c.Insert(nil).SetNull(col) }
 `
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {

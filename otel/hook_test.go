@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/go-deform/deform"
-	"github.com/go-deform/deform/dialect/postgres"
+	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect/postgres"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"

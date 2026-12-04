@@ -1,6 +1,6 @@
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform/benchmarks
+pkg: github.com/ecospec/go-deform/benchmarks
 cpu: Apple M1 Max
                     │    deform     │                squirrel                 │                 goqu                  │                  jet                   │                  gorm                  │                  bun                  │               database                │                 sqlx                  │
                     │    sec/op     │    sec/op     vs base                   │    sec/op     vs base                 │    sec/op      vs base                 │    sec/op      vs base                 │    sec/op      vs base                │   sec/op     vs base                  │   sec/op     vs base                  │

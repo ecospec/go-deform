@@ -1,13 +1,13 @@
-module github.com/go-deform/deform/benchmarks
+module github.com/ecospec/go-deform/benchmarks
 
 go 1.27
 
-replace github.com/go-deform/deform => ../
+replace github.com/ecospec/go-deform => ../
 
 require (
 	github.com/Masterminds/squirrel v1.5.4
 	github.com/doug-martin/goqu/v9 v9.27.0
-	github.com/go-deform/deform v0.0.0-00010101000000-000000000000
+	github.com/ecospec/go-deform v0.1.0
 	github.com/go-jet/jet/v2 v2.16.1
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/uptrace/bun v1.3.0

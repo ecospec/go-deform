@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-deform/deform/dialect/mysql"
-	"github.com/go-deform/deform/dialect/postgres"
-	"github.com/go-deform/deform/dialect/sqlite"
-	"github.com/go-deform/deform/internal/ast"
+	"github.com/ecospec/go-deform/dialect/mysql"
+	"github.com/ecospec/go-deform/dialect/postgres"
+	"github.com/ecospec/go-deform/dialect/sqlite"
+	"github.com/ecospec/go-deform/internal/ast"
 )
 
 type selectRows struct {

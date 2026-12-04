@@ -1,11 +1,11 @@
-module github.com/go-deform/deform/driver/pgx
+module github.com/ecospec/go-deform/driver/pgx
 
 go 1.27
 
-replace github.com/go-deform/deform => ../..
+replace github.com/ecospec/go-deform => ../..
 
 require (
-	github.com/go-deform/deform v0.0.0
+	github.com/ecospec/go-deform v0.1.0
 	github.com/jackc/pgx/v5 v5.13.0
 )
 

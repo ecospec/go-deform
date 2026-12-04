@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/doug-martin/goqu/v9"
-	"github.com/go-deform/deform"
-	dpostgres "github.com/go-deform/deform/dialect/postgres"
+	"github.com/ecospec/go-deform"
+	dpostgres "github.com/ecospec/go-deform/dialect/postgres"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/jmoiron/sqlx"
 	"github.com/uptrace/bun"
@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"github.com/go-deform/deform/benchmarks/fakedb"
+	"github.com/ecospec/go-deform/benchmarks/fakedb"
 )
 
 // Query benchmarks run the whole path through database/sql against fakedb:

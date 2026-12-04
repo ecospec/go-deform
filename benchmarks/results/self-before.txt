@@ -1,6 +1,6 @@
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1665856	       684.4 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  595692	      1981 ns/op	    2256 B/op	      15 allocs/op
@@ -13,7 +13,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   31134	     37682 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1880088	       637.3 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  600316	      1934 ns/op	    2256 B/op	      15 allocs/op
@@ -26,7 +26,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   32168	     36432 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1931836	       626.8 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  570572	      2107 ns/op	    2256 B/op	      15 allocs/op
@@ -39,7 +39,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   33393	     40163 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1824244	       644.7 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  585787	      2021 ns/op	    2256 B/op	      15 allocs/op
@@ -52,7 +52,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   32239	     40562 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1838996	       700.1 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  469527	      2457 ns/op	    2256 B/op	      15 allocs/op
@@ -65,7 +65,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   30898	     45227 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1283300	       897.1 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  557678	      2181 ns/op	    2256 B/op	      15 allocs/op
@@ -78,7 +78,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   20818	     51328 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1727576	       666.3 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  538414	      2782 ns/op	    2256 B/op	      15 allocs/op
@@ -91,7 +91,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   25489	     46662 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 2003695	       604.2 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  592394	      1907 ns/op	    2256 B/op	      15 allocs/op
@@ -104,7 +104,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   34129	     36335 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1930371	       615.6 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  644137	      1913 ns/op	    2256 B/op	      15 allocs/op
@@ -117,7 +117,7 @@ BenchmarkHandWrittenScan_1000Rows-10          	   27414	     41428 ns/op	  15025
 PASS
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
 BenchmarkSelectBuild_Simple-10                	 1633384	       707.3 ns/op	     656 B/op	       6 allocs/op
 BenchmarkSelectBuild_ComplexCTELateral-10     	  599674	      2014 ns/op	    2256 B/op	      15 allocs/op

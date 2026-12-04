@@ -1,6 +1,6 @@
 goos: darwin
 goarch: arm64
-pkg: github.com/go-deform/deform
+pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
                                   │    before     │                after                 │
                                   │    sec/op     │    sec/op     vs base                │
