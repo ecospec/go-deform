@@ -1,0 +1,70 @@
+# go-deform
+
+[![CI](https://github.com/go-deform/deform/actions/workflows/ci.yml/badge.svg)](https://github.com/go-deform/deform/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/go-deform/deform.svg)](https://pkg.go.dev/github.com/go-deform/deform)
+
+Type-safe SQL builder and row mapper for Go 1.27+. No code generation, no
+reflection on the hot path, zero dependencies.
+
+```bash
+go get github.com/go-deform/deform
+```
+
+## Example
+
+```go
+var Users = deform.NewTable(struct {
+	deform.Meta `table:"users" schema:"auth"`
+	ID          deform.Col[int64]     `db:"id,pk,auto"`
+	Name        deform.Col[string]    `db:"name"`
+	ManagerID   deform.NullCol[int64] `db:"manager_id"`
+	Balance     deform.Col[int64]     `db:"balance"`
+}{})
+
+db := deform.NewClient(sqlDB, postgres.New())
+
+users, err := db.Select(func(r *deform.Row) UserView {
+	return UserView{ID: r.Get(Users.ID), Name: r.Get(Users.Name), Manager: r.GetPtr(Users.ManagerID)}
+}).From(Users).Where(Users.Balance.Gt(100)).OrderBy(Users.ID.Desc()).Limit(20).All(ctx)
+// SELECT "users"."id", "users"."name", "users"."manager_id" FROM "auth"."users"
+// WHERE "users"."balance" > $1 ORDER BY "users"."id" DESC LIMIT 20
+
+err = db.WithinTx(ctx, func(ctx context.Context) error {
+	_, err := db.Update(Users).Set(Users.Balance, 0).Where(Users.ID.Eq(7)).Exec(ctx)
+	return err
+})
+```
+
+Column and value types are checked at compile time. Builders are immutable,
+so a base query can be safely branched and reused.
+
+## Features
+
+- Joins, `LATERAL`, subqueries, CTEs and recursive CTEs, window functions,
+  aggregate `FILTER`, `CASE`, `UNION`/`INTERSECT`/`EXCEPT`, row locks
+- `INSERT` (single, batch, from `SELECT`), `UPDATE`/`DELETE` with joins,
+  `ON CONFLICT` / `ON DUPLICATE KEY`, `RETURNING`
+- Typed JSON columns and path expressions, `Raw` escape hatches
+- `Count` and `Page`, streaming with `Iter`
+- Context-propagated transactions with savepoints, hooks for observability
+- PostgreSQL, MySQL and SQLite dialects
+
+| Module | Purpose |
+|---|---|
+| `github.com/go-deform/deform` | Core library and dialects |
+| `github.com/go-deform/deform/driver/pgx` | Native `pgx/v5` executor |
+| `github.com/go-deform/deform/otel` | OpenTelemetry tracing and metrics hook |
+
+## Performance
+
+go-deform builds queries 2–6× faster than squirrel, goqu, jet and gorm, and
+reads 1000 rows within 20% of hand-written `database/sql`. See
+[BENCHMARKS.md](BENCHMARKS.md) for methodology and reproduction.
+
+## Development
+
+```bash
+go test -race ./...                        # core
+(cd otel && go test ./...)                 # sub-modules: otel, driver/pgx, benchmarks
+./benchmarks/run.sh                        # benchmarks
+```

@@ -74,7 +74,7 @@ func (w *Writer) ResolveSchema(schema string) string {
 	return w.SchemaOverride
 }
 
-// ResolveTableSchema applies the spec's 3-tier schema precedence:
+// ResolveTableSchema applies the 3-tier schema precedence:
 // InSchema (SchemaExplicit) > client.WithSchema (SchemaOverride) > Meta schema.
 func (w *Writer) ResolveTableSchema(ident TableIdent) string {
 	if ident.SchemaExplicit {

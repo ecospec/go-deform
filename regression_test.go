@@ -68,7 +68,7 @@ func (h *auditOpHook) Before(ctx context.Context, info *deform.HookInfo) (contex
 }
 
 // Audit Critical #1: WithExecutor(TxBeginner) must propagate WithinTx and isolate rootID.
-func TestAudit_WithExecutorBeginnerPropagatesAndIsolates(t *testing.T) {
+func TestRegression_WithExecutorBeginnerPropagatesAndIsolates(t *testing.T) {
 	poolA := &auditBeginner{}
 	poolB := &auditBeginner{}
 	rootA := deform.NewClient(poolA, postgres.New())
@@ -126,7 +126,7 @@ func TestAudit_WithExecutorBeginnerPropagatesAndIsolates(t *testing.T) {
 }
 
 // Audit Important #2: Left-operand ORDER BY/LIMIT/OFFSET/FOR UPDATE must stay local to left operand in Union.
-func TestAudit_SetOpPreservesLeftOperandOrderAndLimit(t *testing.T) {
+func TestRegression_SetOpPreservesLeftOperandOrderAndLimit(t *testing.T) {
 	b := deform.NewBuilder(postgres.New())
 	q1 := b.SelectCol(testUsers.ID).From(testUsers).OrderBy(testUsers.Balance.Desc()).Limit(5)
 	q2 := b.SelectCol(testUsers.ID).From(testUsers).OrderBy(testUsers.Balance.Asc()).Limit(5)
@@ -143,7 +143,7 @@ func TestAudit_SetOpPreservesLeftOperandOrderAndLimit(t *testing.T) {
 }
 
 // Audit Important #3: MySQL WITH positioning on INSERT ... SELECT vs INSERT ... VALUES.
-func TestAudit_MySQLInsertWithCTE(t *testing.T) {
+func TestRegression_MySQLInsertWithCTE(t *testing.T) {
 	my := deform.NewBuilder(mysql.New())
 	cteB := deform.NewCTE("names")
 	nCol := cteB.Col(testUsers.Name)
@@ -163,7 +163,7 @@ func TestAudit_MySQLInsertWithCTE(t *testing.T) {
 }
 
 // Audit Important #4: MySQL multi-table DELETE preserves schema qualifier in SchemaAsDatabase mode.
-func TestAudit_MySQLMultiDeleteSchemaAsDatabase(t *testing.T) {
+func TestRegression_MySQLMultiDeleteSchemaAsDatabase(t *testing.T) {
 	my := deform.NewBuilder(mysql.New(mysql.WithSchemaMode(mysql.SchemaAsDatabase)))
 	auditUsers := deform.InSchema(testUsers, "audit")
 	sql, _, err := my.Delete(testUsers).Using(auditUsers).Where(testUsers.ID.EqCol(auditUsers.ID)).ToSQL()
@@ -174,7 +174,7 @@ func TestAudit_MySQLMultiDeleteSchemaAsDatabase(t *testing.T) {
 }
 
 // Audit Important #5: SQLite RETURNING emits unqualified column names.
-func TestAudit_SQLiteReturningUnqualified(t *testing.T) {
+func TestRegression_SQLiteReturningUnqualified(t *testing.T) {
 	sq := deform.NewBuilder(sqlite.New(sqlite.WithSchemaMode(sqlite.SchemaAsAttached)))
 	u := deform.Alias(testUsers, "u")
 	sql, args, err := sq.Insert(u).Set(u.Name, "alice").ReturningCol(u.ID).ToSQL()
@@ -185,7 +185,7 @@ func TestAudit_SQLiteReturningUnqualified(t *testing.T) {
 }
 
 // Audit Minor #6: Raw / RawCond renders named CTE/Subquery via AppendTableSQL.
-func TestAudit_RawWithNamedCTEAndDerivedSubquery(t *testing.T) {
+func TestRegression_RawWithNamedCTEAndDerivedSubquery(t *testing.T) {
 	pg := deform.NewBuilder(postgres.New())
 	cteB := deform.NewCTE("active")
 	_ = cteB.Col(testUsers.ID)
@@ -198,7 +198,7 @@ func TestAudit_RawWithNamedCTEAndDerivedSubquery(t *testing.T) {
 }
 
 // Audit Minor #7: Nil TableSource in Delete(nil) and Join(nil, ...) returns error instead of panicking.
-func TestAudit_NilTableSourceNoPanic(t *testing.T) {
+func TestRegression_NilTableSourceNoPanic(t *testing.T) {
 	pg := deform.NewBuilder(postgres.New())
 	if _, _, err := pg.Delete(nil).AllowGlobal().ToSQL(); err == nil {
 		t.Fatal("expected error for Delete(nil)")
@@ -212,7 +212,7 @@ func TestAudit_NilTableSourceNoPanic(t *testing.T) {
 }
 
 // Audit Minor #8: Manual BeginTx emits OpTxBegin, OpTxCommit, and OpTxRollback hooks.
-func TestAudit_BeginTxEmitsLifecycleHooks(t *testing.T) {
+func TestRegression_BeginTxEmitsLifecycleHooks(t *testing.T) {
 	hk := &auditOpHook{}
 	db := deform.NewClient(&auditBeginner{}, postgres.New(), deform.WithHooks(hk))
 	tx, txCtx, err := db.BeginTx(context.Background())

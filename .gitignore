@@ -1,0 +1,11 @@
+# Build and test artifacts
+*.test
+*.out
+*.prof
+/benchmarks/results/.*.test
+
+# Local tooling
+.superpowers/
+.idea/
+.vscode/
+.DS_Store
