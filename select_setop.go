@@ -13,30 +13,37 @@ type selectSetOp struct {
 
 func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *SelectQuery[R] {
 	clone := *q
-	if len(q.orders) > 0 || q.hasLimit || q.hasOffset || q.lock != "" {
+	e := q.cloneExtra()
+	if len(q.orders) > 0 || q.hasLimit || q.hasOffset || e.lock != "" {
 		left := *q
-		left.ctes = nil
-		clone.leftWrapped = ast.NodeFunc(func(w *ast.Writer) error {
+		if left.extra != nil {
+			le := *left.extra
+			le.ctes = nil
+			left.extra = &le
+		}
+		e.leftWrapped = ast.NodeFunc(func(w *ast.Writer) error {
 			w.WriteString("SELECT * FROM (")
 			w.Append(&left)
 			w.WriteString(") AS ")
 			w.Dialect().WriteIdent(w, "_deform_set")
 			return nil
 		})
-		clone.setOps = nil
-		clone.orders, clone.lock = nil, ""
+		e.setOps = nil
+		e.lock = ""
+		clone.orders = nil
 		clone.limit, clone.offset = 0, 0
 		clone.hasLimit, clone.hasOffset = false, false
 	}
-	clone.setOps = append(ast.CloneSlice(clone.setOps), selectSetOp{kind: kind, query: ast.NodeFunc(func(w *ast.Writer) error {
+	e.setOps = append(ast.CloneSlice(e.setOps), selectSetOp{kind: kind, query: ast.NodeFunc(func(w *ast.Writer) error {
 		if other == nil {
 			return fmt.Errorf("deform: set operation requires a query")
 		}
-		if len(q.columns) != len(other.columns) {
+		if len(q.cols()) != len(other.cols()) {
 			return fmt.Errorf("deform: set operands must project the same number of columns")
 		}
 		// A derived table keeps operand-local ordering/paging valid on SQLite as well.
-		wrap := len(other.ctes) > 0 || len(other.setOps) > 0 || len(other.orders) > 0 || other.hasLimit || other.hasOffset || other.lock != ""
+		oe := other.extra
+		wrap := len(other.orders) > 0 || other.hasLimit || other.hasOffset || (oe != nil && (len(oe.ctes) > 0 || len(oe.setOps) > 0 || oe.lock != ""))
 		if wrap {
 			w.WriteString("SELECT * FROM (")
 		}
@@ -47,21 +54,23 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 		}
 		return nil
 	})})
+	clone.extra = e
 	return &clone
 }
 
 func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int) error {
 	if n == 0 {
-		if q.leftWrapped != nil {
-			return q.leftWrapped.AppendSQL(w)
+		if q.extra != nil && q.extra.leftWrapped != nil {
+			return q.extra.leftWrapped.AppendSQL(w)
 		}
 		return q.appendSelectBody(w)
 	}
-	op := q.setOps[n-1]
+	setOps := q.extra.setOps
+	op := setOps[n-1]
 	// Preserve fluent left association where INTERSECT would otherwise bind tighter.
 	wrap := false
 	if op.kind == "INTERSECT" {
-		for _, prior := range q.setOps[:n-1] {
+		for _, prior := range setOps[:n-1] {
 			if prior.kind != "INTERSECT" {
 				wrap = true
 				break
@@ -84,7 +93,7 @@ func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int) error {
 
 // Compound ORDER BY addresses output columns, not tables inside the operands.
 func (q *SelectQuery[R]) appendOrders(w *ast.Writer) error {
-	if len(q.setOps) == 0 {
+	if q.extra == nil || len(q.extra.setOps) == 0 {
 		return appendSQLList(w, q.orders)
 	}
 	for i, order := range q.orders {

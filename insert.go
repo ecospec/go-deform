@@ -11,10 +11,12 @@ import (
 type WritableCol[V any] interface {
 	Expr[V]
 	columnInfo() columnMeta
+	columnMeta() *columnMeta
 }
 type ColumnRef interface {
 	ast.Node
 	columnInfo() columnMeta
+	columnMeta() *columnMeta
 }
 
 // NullableCol excludes non-nullable Col values at compile time.
@@ -23,31 +25,47 @@ type NullableCol interface {
 	nullableCol()
 }
 
-type writeBase struct {
-	client    *Client
-	table     TableSource
-	ctes      []WithSource
-	operation OperationKind
-	err       error
+func colMeta(col ColumnRef) *columnMeta {
+	if col == nil {
+		return nil
+	}
+	return col.columnMeta()
 }
 
-func (c *Client) newWrite(table TableSource, op OperationKind) writeBase {
-	return writeBase{client: c, table: table, ctes: ast.CloneSlice(c.withCTEs), operation: op}
+type writeBase struct {
+	client *Client
+	table  TableSource
+	err    error
+}
+
+func (c *Client) newWrite(table TableSource) writeBase {
+	return writeBase{client: c, table: normalizeSource(table)}
+}
+func (b writeBase) ctes() []WithSource {
+	if b.client == nil {
+		return nil
+	}
+	return b.client.withCTEs
 }
 func (b writeBase) writeInfo() writeBase { return b }
-func (b writeBase) checkColumn(col ColumnRef) error {
+func (b writeBase) checkMeta(m *columnMeta) error {
 	if b.err != nil {
 		return b.err
 	}
-	if col == nil || b.table == nil || col.columnInfo().handle != b.table.TableHandle() {
+	tm, ok := b.table.(*tableMeta)
+	if m == nil || !ok || m.handle != tm.handle {
 		return ErrForeignColumn
 	}
 	return nil
+}
+func (b writeBase) checkColumn(col ColumnRef) error {
+	return b.checkMeta(colMeta(col))
 }
 
 type writeQuery interface {
 	ast.Node
 	writeInfo() writeBase
+	writeOp() OperationKind
 	writeChunks() ([]ast.Node, error)
 	registerTables(*ast.Writer)
 }
@@ -91,7 +109,7 @@ func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 		callCtx := ctx
 		var after func(HookResult)
 		if len(b.client.hooks) > 0 {
-			callCtx, after = runHooks(ctx, b.client.hooks, newHookInfo(b.client, b.operation, b.table, sql, args, inTx))
+			callCtx, after = runHooks(ctx, b.client.hooks, newHookInfo(b.client, q.writeOp(), b.table, sql, args, inTx))
 		}
 		result, err := exec.ExecContext(callCtx, sql, args...)
 		var n int64
@@ -118,9 +136,10 @@ func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 
 type insertState struct {
 	writeBase
+	head     *setLink // reverse-linked assignments for single-row InsertQuery
+	setLen   int
 	cols     []ColumnRef
 	rows     [][]ast.Node
-	values   []ast.Node // the single row of an InsertQuery
 	source   ast.Node
 	conflict *conflictClause
 }
@@ -131,6 +150,7 @@ func (q *insertState) writeChunks() ([]ast.Node, error) {
 	}
 	return []ast.Node{q}, nil
 }
+func (q *insertState) writeOp() OperationKind { return OpInsert }
 func (q *insertState) registerTables(w *ast.Writer) {
 	if q.table != nil {
 		w.RegisterTable(q.table.TableAST())
@@ -143,24 +163,56 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if q.table == nil {
 		return fmt.Errorf("deform: INSERT requires a target table")
 	}
-	rows := q.rows
-	if q.values != nil {
-		rows = [][]ast.Node{q.values}
-	}
-	if len(q.cols) == 0 || (q.source == nil && len(rows) == 0) {
+	if q.head == nil && (len(q.cols) == 0 || (q.source == nil && len(q.rows) == 0)) {
 		return ErrEmptyValues
 	}
+	ctes := q.ctes()
 	mysql := w.Dialect().Name() == "mysql"
-	if mysql && len(q.ctes) > 0 && q.source == nil {
+	if mysql && len(ctes) > 0 && q.source == nil {
 		return ErrUnsupportedByDialect
 	}
 	defer w.PopScope(w.PushScope())
 	if !mysql {
-		w.Check(appendCTEs(w, q.ctes))
+		w.Check(appendCTEs(w, ctes))
 	}
 	q.registerTables(w)
 	w.WriteString("INSERT INTO ")
 	w.Check(q.table.AppendTableSQL(w))
+	if q.head != nil {
+		var linkBuf [16]*setLink
+		links := linkBuf[:q.setLen]
+		if q.setLen > len(linkBuf) {
+			links = make([]*setLink, q.setLen)
+		}
+		for i, cur := q.setLen-1, q.head; cur != nil; i, cur = i-1, cur.prev {
+			links[i] = cur
+		}
+		w.WriteString(" (")
+		for i, link := range links {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			w.Dialect().WriteIdent(w, link.col.name)
+		}
+		w.WriteString(") VALUES (")
+		for i, link := range links {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			if !link.isExpr {
+				w.AddArg(link.rhs)
+			} else if expr, ok := link.rhs.(ast.Node); ok && expr != nil {
+				w.Append(expr)
+			} else {
+				return fmt.Errorf("deform: assignment requires an expression")
+			}
+		}
+		w.WriteByte(')')
+		if q.conflict != nil {
+			return q.conflict.appendSQL(w, links[0].col, false)
+		}
+		return nil
+	}
 	w.WriteString(" (")
 	for i, col := range q.cols {
 		if err := q.checkColumn(col); err != nil {
@@ -169,14 +221,14 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		w.Dialect().WriteIdent(w, col.columnInfo().name)
+		w.Dialect().WriteIdent(w, col.columnMeta().name)
 	}
 	w.WriteString(") ")
 	if q.source != nil {
 		// SQLite otherwise parses ON CONFLICT as a SELECT join's ON clause.
 		wrap := q.conflict != nil && w.Dialect().Name() == "sqlite"
-		if mysql && len(q.ctes) > 0 {
-			w.Check(appendCTEs(w, q.ctes))
+		if mysql && len(ctes) > 0 {
+			w.Check(appendCTEs(w, ctes))
 		}
 		if wrap {
 			w.WriteString("SELECT * FROM (")
@@ -189,7 +241,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		}
 	} else {
 		w.WriteString("VALUES ")
-		for i, row := range rows {
+		for i, row := range q.rows {
 			if len(row) != len(q.cols) {
 				return fmt.Errorf("deform: batch rows must write identical columns in the same order")
 			}
@@ -202,7 +254,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		}
 	}
 	if q.conflict != nil {
-		return q.conflict.appendSQL(w, q.cols, q.source != nil)
+		return q.conflict.appendSQL(w, q.cols[0].columnMeta(), q.source != nil)
 	}
 	return nil
 }
@@ -211,35 +263,43 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 type InsertQuery struct{ insertState }
 
 func (c *Client) Insert(table TableSource) *InsertQuery {
-	return &InsertQuery{writeBase: c.newWrite(table, OpInsert)}
+	return &InsertQuery{insertState: insertState{writeBase: writeBase{client: c, table: normalizeSource(table)}}}
 }
-func (q *InsertQuery) set(col ColumnRef, expr ast.Node) *InsertQuery {
+func (q *InsertQuery) setVal(col *columnMeta, val any) *InsertQuery {
 	clone := *q
-	clone.err = q.checkColumn(col)
-	if clone.err != nil {
-		return &clone
+	if clone.err = q.checkMeta(col); clone.err == nil {
+		clone.head = &setLink{prev: q.head, col: col, rhs: val}
+		clone.setLen++
 	}
-	clone.cols = append(ast.CloneSlice(q.cols), col)
-	clone.values = append(ast.CloneSlice(q.values), expr)
+	return &clone
+}
+func (q *InsertQuery) setExpr(col *columnMeta, expr ast.Node) *InsertQuery {
+	clone := *q
+	if clone.err = q.checkMeta(col); clone.err == nil {
+		clone.head = &setLink{prev: q.head, col: col, rhs: expr, isExpr: true}
+		clone.setLen++
+	}
 	return &clone
 }
 func (q *InsertQuery) Set[V any](col WritableCol[V], val V) *InsertQuery {
-	return q.set(col, Val(val).node)
+	return q.setVal(colMeta(col), val)
 }
 func (q *InsertQuery) SetOpt[V any](col WritableCol[V], ptr *V) *InsertQuery {
 	if ptr != nil {
-		return q.Set(col, *ptr)
+		return q.setVal(colMeta(col), *ptr)
 	}
 	clone := *q
-	clone.err = q.checkColumn(col)
+	clone.err = q.checkMeta(colMeta(col))
 	return &clone
 }
-func (q *InsertQuery) SetNull(col NullableCol) *InsertQuery { return q.set(col, nullValue()) }
+func (q *InsertQuery) SetNull(col NullableCol) *InsertQuery {
+	return q.setExpr(colMeta(col), nullValue())
+}
 func (q *InsertQuery) SetJSON[T any](col JSONCol[T], val T) *InsertQuery {
-	return q.Set(col, NewJSON(val))
+	return q.setVal(col.meta, NewJSON(val))
 }
 func (q *InsertQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *InsertQuery {
-	return q.set(col, expr)
+	return q.setExpr(colMeta(col), expr)
 }
 func nullValue() ast.Node                                       { return staticSQL("NULL") }
 func (q *InsertQuery) ToSQL() (string, []any, error)            { return compileWrite(q.writeBase, q) }
@@ -261,8 +321,8 @@ func (w *RowWriter) set(col ColumnRef, expr ast.Node) {
 	if w.err != nil {
 		return
 	}
-	w.cols = append(ast.CloneSlice(w.cols), col)
-	w.values = append(ast.CloneSlice(w.values), expr)
+	w.cols = append(w.cols, col)
+	w.values = append(w.values, expr)
 }
 func (w *RowWriter) Set[V any](col WritableCol[V], val V) { w.set(col, Val(val).node) }
 func (w *RowWriter) SetOpt[V any](col WritableCol[V], ptr *V) {
@@ -283,7 +343,7 @@ type BatchInsertQuery struct {
 }
 
 func (c *Client) InsertBatch[E any](table TableSource, items []E, fn func(E, *RowWriter)) *BatchInsertQuery {
-	q := &BatchInsertQuery{writeBase: c.newWrite(table, OpInsert), rows: make([][]ast.Node, len(items))}
+	q := &BatchInsertQuery{insertState: insertState{writeBase: c.newWrite(table), rows: make([][]ast.Node, len(items))}}
 	for i, item := range items {
 		writer := &RowWriter{base: q.writeBase}
 		fn(item, writer)
@@ -348,7 +408,7 @@ func (q *BatchInsertQuery) Exec(ctx context.Context) (Result, error) { return ex
 type InsertFromQuery struct{ insertState }
 
 func (c *Client) InsertFrom(table TableSource) *InsertFromQuery {
-	return &InsertFromQuery{writeBase: c.newWrite(table, OpInsert)}
+	return &InsertFromQuery{insertState: insertState{writeBase: c.newWrite(table)}}
 }
 func (q *InsertFromQuery) Cols(cols ...ColumnRef) *InsertFromQuery {
 	clone := *q

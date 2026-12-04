@@ -15,17 +15,60 @@ type TableSource interface {
 	TableAST() ast.TableIdent
 	TableHandle() unique.Handle[ast.TableIdent]
 	AppendTableSQL(*ast.Writer) error
+	tableSource() TableSource
 }
 
-// Meta is embedded in a table definition with table and optional schema tags.
-type Meta struct {
+type tableMeta struct {
 	ident  ast.TableIdent
 	handle unique.Handle[ast.TableIdent]
 }
 
-func (m Meta) TableAST() ast.TableIdent                   { return m.ident }
-func (m Meta) TableHandle() unique.Handle[ast.TableIdent] { return m.handle }
-func (m Meta) AppendTableSQL(w *ast.Writer) error         { w.WriteTableIdent(m.ident); return nil }
+func (m *tableMeta) TableAST() ast.TableIdent                   { return m.ident }
+func (m *tableMeta) TableHandle() unique.Handle[ast.TableIdent] { return m.handle }
+func (m *tableMeta) AppendTableSQL(w *ast.Writer) error         { w.WriteTableIdent(m.ident); return nil }
+func (m *tableMeta) tableSource() TableSource                   { return m }
+
+// Meta is embedded in a table definition with table and optional schema tags.
+type Meta struct {
+	meta *tableMeta
+}
+
+func newMeta(ident ast.TableIdent) Meta {
+	return Meta{meta: &tableMeta{ident: ident, handle: unique.Make(ident)}}
+}
+
+func (m Meta) TableAST() ast.TableIdent {
+	if m.meta == nil {
+		return ast.TableIdent{}
+	}
+	return m.meta.ident
+}
+func (m Meta) TableHandle() unique.Handle[ast.TableIdent] {
+	if m.meta == nil {
+		return unique.Handle[ast.TableIdent]{}
+	}
+	return m.meta.handle
+}
+func (m Meta) AppendTableSQL(w *ast.Writer) error {
+	w.WriteTableIdent(m.TableAST())
+	return nil
+}
+func (m Meta) tableSource() TableSource {
+	if m.meta == nil {
+		return nil
+	}
+	return m.meta
+}
+
+// normalizeSource unwraps table structs embedding Meta to their preallocated
+// *tableMeta pointer so passing a table value to From/Join/Insert/Update/Delete
+// does not copy the whole table struct onto the heap.
+func normalizeSource(s TableSource) TableSource {
+	if s == nil {
+		return nil
+	}
+	return s.tableSource()
+}
 
 type columnSetter interface {
 	setColumn(columnMeta)
@@ -108,11 +151,11 @@ func inspectTable(typ reflect.Type) tableLayout {
 func NewTable[S any](schema S) S {
 	layout := layoutFor[S]()
 	value := reflect.ValueOf(&schema).Elem()
-	meta := Meta{ident: layout.ident, handle: unique.Make(layout.ident)}
+	meta := newMeta(layout.ident)
 	value.Field(layout.metaIndex).Set(reflect.ValueOf(meta))
 	for _, field := range layout.columns {
 		info := field.info
-		info.ident, info.handle = meta.ident, meta.handle
+		info.ident, info.handle = meta.meta.ident, meta.meta.handle
 		value.Field(field.index).Addr().Interface().(columnSetter).setColumn(info)
 	}
 	return schema
@@ -133,16 +176,17 @@ func rebindTable[S any](schema S, update func(*ast.TableIdent)) S {
 	layout := layoutFor[S]()
 	value := reflect.ValueOf(&schema).Elem()
 	meta := value.Field(layout.metaIndex).Interface().(Meta)
-	if meta.handle == (unique.Handle[ast.TableIdent]{}) {
+	if meta.meta == nil || meta.meta.handle == (unique.Handle[ast.TableIdent]{}) {
 		panic("deform: initialize tables with NewTable before cloning")
 	}
-	update(&meta.ident)
-	meta.handle = unique.Make(meta.ident)
+	ident := meta.meta.ident
+	update(&ident)
+	meta = newMeta(ident)
 	value.Field(layout.metaIndex).Set(reflect.ValueOf(meta))
 	for _, field := range layout.columns {
 		col := value.Field(field.index).Addr().Interface().(columnSetter)
 		info := col.columnInfo()
-		info.ident, info.handle = meta.ident, meta.handle
+		info.ident, info.handle = meta.meta.ident, meta.meta.handle
 		col.setColumn(info)
 	}
 	return schema

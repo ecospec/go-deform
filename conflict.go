@@ -8,24 +8,30 @@ import (
 	"github.com/ecospec/go-deform/internal/ast"
 )
 
-type writeAssignment struct {
-	col  ColumnRef
-	expr ast.Node
+// setLink is an immutable reverse-linked node of column assignments. Each Set
+// call is O(1) and safe to branch concurrently without copying prior slices.
+type setLink struct {
+	prev   *setLink
+	col    *columnMeta
+	rhs    any // literal argument when !isExpr, ast.Node when isExpr
+	isExpr bool
 }
+
 type conflictClause struct {
 	cols              []ColumnRef
 	constraint        string
 	named             bool
 	indexWhere, where BoolExpr
 	update            bool
-	sets              []writeAssignment
+	head              *setLink
+	setLen            int
 	err               error
 }
-type excludedValue struct{ col ColumnRef }
+type excludedValue struct{ col *columnMeta }
 
 func (e excludedValue) AppendSQL(w *ast.Writer) error { return e.appendSQL(w, false) }
 func (e excludedValue) appendSQL(w *ast.Writer, fromSelect bool) error {
-	name := e.col.columnInfo().name
+	name := e.col.name
 	if w.Dialect().Name() == "mysql" {
 		if fromSelect || w.Dialect().MySQLUseLegacyValues() {
 			w.WriteString("VALUES(")
@@ -41,7 +47,7 @@ func (e excludedValue) appendSQL(w *ast.Writer, fromSelect bool) error {
 	w.Dialect().WriteIdent(w, name)
 	return nil
 }
-func (c *conflictClause) appendSQL(w *ast.Writer, inserted []ColumnRef, fromSelect bool) error {
+func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSelect bool) error {
 	if c.err != nil {
 		return c.err
 	}
@@ -49,7 +55,7 @@ func (c *conflictClause) appendSQL(w *ast.Writer, inserted []ColumnRef, fromSele
 	if (c.named && w.Dialect().Name() != "postgresql") || (mysql && (!isNoOp(c.indexWhere) || !isNoOp(c.where))) {
 		return ErrUnsupportedByDialect
 	}
-	if c.update && len(c.sets) == 0 {
+	if c.update && c.setLen == 0 {
 		return ErrEmptyUpdateSet
 	}
 	if mysql {
@@ -59,13 +65,13 @@ func (c *conflictClause) appendSQL(w *ast.Writer, inserted []ColumnRef, fromSele
 		}
 		w.WriteString(" ON DUPLICATE KEY UPDATE ")
 		if !c.update {
-			col := inserted[0]
+			col := firstCol
 			if len(c.cols) > 0 {
-				col = c.cols[0]
+				col = c.cols[0].columnMeta()
 			}
-			w.Dialect().WriteIdent(w, col.columnInfo().name)
+			w.Dialect().WriteIdent(w, col.name)
 			w.WriteString(" = ")
-			w.Dialect().WriteIdent(w, col.columnInfo().name)
+			w.Dialect().WriteIdent(w, col.name)
 			return nil
 		}
 	} else {
@@ -79,7 +85,7 @@ func (c *conflictClause) appendSQL(w *ast.Writer, inserted []ColumnRef, fromSele
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				w.Dialect().WriteIdent(w, col.columnInfo().name)
+				w.Dialect().WriteIdent(w, col.columnMeta().name)
 			}
 			w.WriteByte(')')
 		}
@@ -90,28 +96,36 @@ func (c *conflictClause) appendSQL(w *ast.Writer, inserted []ColumnRef, fromSele
 		}
 		w.WriteString(" DO UPDATE SET ")
 	}
-	w.Check(appendAssignments(w, c.sets, false, fromSelect))
+	w.Check(appendSetLinks(w, c.head, c.setLen, false, fromSelect))
 	return appendWriteWhere(w, c.where)
 }
-func appendAssignments(w *ast.Writer, sets []writeAssignment, qualified, fromSelect bool) error {
-	for i, set := range sets {
+func appendSetLinks(w *ast.Writer, head *setLink, n int, qualified, fromSelect bool) error {
+	var stackBuf [16]*setLink
+	links := stackBuf[:n]
+	if n > len(stackBuf) {
+		links = make([]*setLink, n)
+	}
+	for i, cur := n-1, head; cur != nil; i, cur = i-1, cur.prev {
+		links[i] = cur
+	}
+	for i, link := range links {
 		if i > 0 {
 			w.WriteString(", ")
 		}
 		if qualified {
-			info := set.col.columnInfo()
-			w.WriteColumnRef(info.ident, info.name)
+			w.WriteColumnRef(link.col.ident, link.col.name)
 		} else {
-			w.Dialect().WriteIdent(w, set.col.columnInfo().name)
+			w.Dialect().WriteIdent(w, link.col.name)
 		}
 		w.WriteString(" = ")
-		if excluded, ok := set.expr.(excludedValue); ok {
+		if !link.isExpr {
+			w.AddArg(link.rhs)
+		} else if excluded, ok := link.rhs.(excludedValue); ok {
 			w.Check(excluded.appendSQL(w, fromSelect))
+		} else if expr, ok := link.rhs.(ast.Node); ok && expr != nil {
+			w.Append(expr)
 		} else {
-			if set.expr == nil {
-				return fmt.Errorf("deform: assignment requires an expression")
-			}
-			w.Append(set.expr)
+			return fmt.Errorf("deform: assignment requires an expression")
 		}
 	}
 	return nil
@@ -156,41 +170,55 @@ type ConflictUpdate[Q conflictQuery[Q]] struct {
 	clause conflictClause
 }
 
-func (q *ConflictUpdate[Q]) set(col ColumnRef, expr ast.Node) *ConflictUpdate[Q] {
+func (q *ConflictUpdate[Q]) setVal(col *columnMeta, val any) *ConflictUpdate[Q] {
 	clone := *q
 	if clone.clause.err != nil {
 		return &clone
 	}
-	clone.clause.err = q.query.writeInfo().checkColumn(col)
+	clone.clause.err = q.query.writeInfo().checkMeta(col)
 	if clone.clause.err == nil {
-		clone.clause.sets = append(ast.CloneSlice(q.clause.sets), writeAssignment{col, expr})
+		clone.clause.head = &setLink{prev: q.clause.head, col: col, rhs: val}
+		clone.clause.setLen++
+	}
+	return &clone
+}
+func (q *ConflictUpdate[Q]) setExpr(col *columnMeta, expr ast.Node) *ConflictUpdate[Q] {
+	clone := *q
+	if clone.clause.err != nil {
+		return &clone
+	}
+	clone.clause.err = q.query.writeInfo().checkMeta(col)
+	if clone.clause.err == nil {
+		clone.clause.head = &setLink{prev: q.clause.head, col: col, rhs: expr, isExpr: true}
+		clone.clause.setLen++
 	}
 	return &clone
 }
 func (q *ConflictUpdate[Q]) Set[V any](col WritableCol[V], val V) *ConflictUpdate[Q] {
-	return q.set(col, Val(val).node)
+	return q.setVal(colMeta(col), val)
 }
 func (q *ConflictUpdate[Q]) SetOpt[V any](col WritableCol[V], ptr *V) *ConflictUpdate[Q] {
 	if ptr != nil {
-		return q.Set(col, *ptr)
+		return q.setVal(colMeta(col), *ptr)
 	}
 	clone := *q
 	if clone.clause.err == nil {
-		clone.clause.err = q.query.writeInfo().checkColumn(col)
+		clone.clause.err = q.query.writeInfo().checkMeta(colMeta(col))
 	}
 	return &clone
 }
 func (q *ConflictUpdate[Q]) SetNull(col NullableCol) *ConflictUpdate[Q] {
-	return q.set(col, nullValue())
+	return q.setExpr(colMeta(col), nullValue())
 }
 func (q *ConflictUpdate[Q]) SetJSON[T any](col JSONCol[T], val T) *ConflictUpdate[Q] {
-	return q.Set(col, NewJSON(val))
+	return q.setVal(col.meta, NewJSON(val))
 }
 func (q *ConflictUpdate[Q]) SetExcluded(col ColumnRef) *ConflictUpdate[Q] {
-	return q.set(col, excludedValue{col})
+	m := colMeta(col)
+	return q.setExpr(m, excludedValue{m})
 }
 func (q *ConflictUpdate[Q]) SetExpr[V any](col WritableCol[V], expr Expr[V]) *ConflictUpdate[Q] {
-	return q.set(col, expr)
+	return q.setExpr(colMeta(col), expr)
 }
 func (q *ConflictUpdate[Q]) Where(conds ...BoolExpr) *ConflictUpdate[Q] {
 	return with(q, func(clone *ConflictUpdate[Q]) {
@@ -297,7 +325,7 @@ func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield
 	if exec == nil {
 		return ErrNoExecutor
 	}
-	return scanRows(ctx, b.client, exec, b.operation, b.table, sql, args, inTx, q.factories, q.fn, yield, requireRow)
+	return scanRows(ctx, b.client, exec, q.query.writeOp(), b.table, sql, args, inTx, q.factories, q.fn, yield, requireRow)
 }
 
 func (s *insertState) setConflict(c conflictClause) {

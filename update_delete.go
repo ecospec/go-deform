@@ -49,7 +49,8 @@ func registerWriteTables(w *ast.Writer, target, source TableSource, joins []sele
 // UpdateQuery refuses empty assignments and missing predicates unless explicitly allowed.
 type UpdateQuery struct {
 	writeBase
-	sets                       []writeAssignment
+	head                       *setLink
+	setLen                     int
 	from                       TableSource
 	joins                      []selectJoin
 	where                      BoolExpr
@@ -57,39 +58,52 @@ type UpdateQuery struct {
 }
 
 func (c *Client) Update(table TableSource) *UpdateQuery {
-	return &UpdateQuery{writeBase: c.newWrite(table, OpUpdate)}
+	return &UpdateQuery{writeBase: writeBase{client: c, table: normalizeSource(table)}}
 }
-func (q *UpdateQuery) set(col ColumnRef, expr ast.Node) *UpdateQuery {
+func (*UpdateQuery) writeOp() OperationKind { return OpUpdate }
+func (q *UpdateQuery) setVal(col *columnMeta, val any) *UpdateQuery {
 	clone := *q
-	clone.err = q.checkColumn(col)
-	if clone.err == nil {
-		clone.sets = append(ast.CloneSlice(q.sets), writeAssignment{col, expr})
+	if clone.err = q.checkMeta(col); clone.err == nil {
+		clone.head = &setLink{prev: q.head, col: col, rhs: val}
+		clone.setLen++
+	}
+	return &clone
+}
+func (q *UpdateQuery) setExpr(col *columnMeta, expr ast.Node) *UpdateQuery {
+	clone := *q
+	if clone.err = q.checkMeta(col); clone.err == nil {
+		clone.head = &setLink{prev: q.head, col: col, rhs: expr, isExpr: true}
+		clone.setLen++
 	}
 	return &clone
 }
 func (q *UpdateQuery) Set[V any](col WritableCol[V], val V) *UpdateQuery {
-	return q.set(col, Val(val).node)
+	return q.setVal(colMeta(col), val)
 }
 func (q *UpdateQuery) SetOpt[V any](col WritableCol[V], ptr *V) *UpdateQuery {
 	if ptr != nil {
-		return q.Set(col, *ptr)
+		return q.setVal(colMeta(col), *ptr)
 	}
 	clone := *q
-	clone.err = q.checkColumn(col)
+	clone.err = q.checkMeta(colMeta(col))
 	return &clone
 }
-func (q *UpdateQuery) SetNull(col NullableCol) *UpdateQuery { return q.set(col, nullValue()) }
+func (q *UpdateQuery) SetNull(col NullableCol) *UpdateQuery {
+	return q.setExpr(colMeta(col), nullValue())
+}
 func (q *UpdateQuery) SetJSON[T any](col JSONCol[T], val T) *UpdateQuery {
-	return q.Set(col, NewJSON(val))
+	return q.setVal(col.meta, NewJSON(val))
 }
 func (q *UpdateQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *UpdateQuery {
-	return q.set(col, expr)
+	return q.setExpr(colMeta(col), expr)
 }
 func (q *UpdateQuery) From(source TableSource) *UpdateQuery {
-	return with(q, func(clone *UpdateQuery) { clone.from = source })
+	return with(q, func(clone *UpdateQuery) { clone.from = normalizeSource(source) })
 }
 func (q *UpdateQuery) join(kind string, source TableSource, on BoolExpr) *UpdateQuery {
-	return with(q, func(clone *UpdateQuery) { clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, source, on}) })
+	return with(q, func(clone *UpdateQuery) {
+		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, normalizeSource(source), on})
+	})
 }
 func (q *UpdateQuery) Join(source TableSource, on BoolExpr) *UpdateQuery {
 	return q.join("JOIN", source, on)
@@ -122,7 +136,7 @@ func (q *UpdateQuery) writeChunks() ([]ast.Node, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
-	if len(q.sets) == 0 && q.allowEmptySet {
+	if q.setLen == 0 && q.allowEmptySet {
 		return nil, nil
 	}
 	return []ast.Node{q}, nil
@@ -137,7 +151,7 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 	if q.table == nil {
 		return fmt.Errorf("deform: UPDATE requires a target table")
 	}
-	if len(q.sets) == 0 {
+	if q.setLen == 0 {
 		return ErrEmptyUpdateSet
 	}
 	if isNoOp(q.where) && !q.allowGlobal {
@@ -149,7 +163,7 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 		}
 	}
 	defer w.PopScope(w.PushScope())
-	w.Check(appendCTEs(w, q.ctes))
+	w.Check(appendCTEs(w, q.ctes()))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
 	multi := q.from != nil || len(q.joins) > 0
@@ -163,7 +177,7 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 		w.Check(appendWriteJoins(w, q.joins))
 	}
 	w.WriteString(" SET ")
-	w.Check(appendAssignments(w, q.sets, mysql && multi, false))
+	w.Check(appendSetLinks(w, q.head, q.setLen, mysql && multi, false))
 	where := q.where
 	if !mysql {
 		if q.from != nil {
@@ -195,13 +209,16 @@ type DeleteQuery struct {
 }
 
 func (c *Client) Delete(table TableSource) *DeleteQuery {
-	return &DeleteQuery{writeBase: c.newWrite(table, OpDelete)}
+	return &DeleteQuery{writeBase: writeBase{client: c, table: normalizeSource(table)}}
 }
+func (*DeleteQuery) writeOp() OperationKind { return OpDelete }
 func (q *DeleteQuery) Using(source TableSource) *DeleteQuery {
-	return with(q, func(clone *DeleteQuery) { clone.using = source })
+	return with(q, func(clone *DeleteQuery) { clone.using = normalizeSource(source) })
 }
 func (q *DeleteQuery) join(kind string, source TableSource, on BoolExpr) *DeleteQuery {
-	return with(q, func(clone *DeleteQuery) { clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, source, on}) })
+	return with(q, func(clone *DeleteQuery) {
+		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind, normalizeSource(source), on})
+	})
 }
 func (q *DeleteQuery) Join(source TableSource, on BoolExpr) *DeleteQuery {
 	return q.join("JOIN", source, on)
@@ -256,7 +273,7 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 		return ErrUnsupportedByDialect
 	}
 	defer w.PopScope(w.PushScope())
-	w.Check(appendCTEs(w, q.ctes))
+	w.Check(appendCTEs(w, q.ctes()))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
 	w.WriteString("DELETE ")

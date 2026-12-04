@@ -3,7 +3,6 @@ package deform
 import (
 	"fmt"
 	"strings"
-	"unique"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -54,8 +53,7 @@ func NewSub(alias string) *SubBuilder     { return &SubBuilder{name: alias} }
 func NewLateral(alias string) *SubBuilder { return NewSub(alias) }
 
 func namedQueryMeta(name string) Meta {
-	ident := ast.TableIdent{Name: name, SchemaExplicit: true}
-	return Meta{ident: ident, handle: unique.Make(ident)}
+	return newMeta(ast.TableIdent{Name: name, SchemaExplicit: true})
 }
 
 func (b *SubBuilder) Col[V any](expr Expr[V]) Col[V] {
@@ -85,7 +83,7 @@ func (b *SubBuilder) register[V any](expr Expr[V], name string) Col[V] {
 	b.names = append(ast.CloneSlice(b.names), name)
 	meta := namedQueryMeta(b.name)
 	var result Col[V]
-	info := columnMeta{ident: meta.ident, handle: meta.handle, name: name}
+	info := columnMeta{ident: meta.TableAST(), handle: meta.TableHandle(), name: name}
 	if b.err != nil {
 		err := b.err
 		info.override = ast.NodeFunc(func(*ast.Writer) error { return err })
@@ -95,7 +93,12 @@ func (b *SubBuilder) register[V any](expr Expr[V], name string) Col[V] {
 }
 
 func (b *SubBuilder) From(src TableSource) *SubQuery {
-	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{columns: ast.CloneSlice(b.columns), from: src}, Meta: namedQueryMeta(b.name), cte: b.cte, err: b.err}
+	return &SubQuery{
+		SelectQuery: &SelectQuery[struct{}]{plan: &selectPlan[struct{}]{columns: ast.CloneSlice(b.columns)}, from: normalizeSource(src)},
+		Meta:        namedQueryMeta(b.name),
+		cte:         b.cte,
+		err:         b.err,
+	}
 }
 
 // SubQuery is a dialect-independent SELECT, optionally named as a CTE or table.
@@ -106,6 +109,7 @@ type SubQuery struct {
 	err error
 }
 
+func (q *SubQuery) tableSource() TableSource { return q }
 func (q *SubQuery) AppendSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
@@ -116,17 +120,18 @@ func (q *SubQuery) AppendTableSQL(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
 	}
-	if strings.TrimSpace(q.ident.Name) == "" {
+	name := q.TableAST().Name
+	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("deform: derived table requires an alias")
 	}
 	if q.cte {
-		w.Dialect().WriteIdent(w, q.ident.Name)
+		w.Dialect().WriteIdent(w, name)
 		return nil
 	}
 	w.WriteByte('(')
 	w.Append(q)
 	w.WriteString(") AS ")
-	w.Dialect().WriteIdent(w, q.ident.Name)
+	w.Dialect().WriteIdent(w, name)
 	return nil
 }
 func (*SubQuery) cteRecursive() bool { return false }
@@ -134,7 +139,7 @@ func (q *SubQuery) appendCTEDef(w *ast.Writer) error {
 	if !q.cte {
 		return fmt.Errorf("deform: WITH requires NewCTE, not a derived table")
 	}
-	w.Dialect().WriteIdent(w, q.ident.Name)
+	w.Dialect().WriteIdent(w, q.TableAST().Name)
 	w.WriteString(" AS (")
 	w.Append(q)
 	w.WriteByte(')')
@@ -145,7 +150,7 @@ func SelectCol[V any](expr Expr[V]) *ColQuery[V] {
 	return (&Client{}).SelectCol(expr)
 }
 func SubSelect(exprs ...ast.Node) *SubQuery {
-	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{columns: append(ast.CloneSlice([]ast.Node(nil)), exprs...)}}
+	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{plan: &selectPlan[struct{}]{columns: append(ast.CloneSlice([]ast.Node(nil)), exprs...)}}}
 }
 
 type scalarSubNode struct{ q ast.Node }
@@ -228,7 +233,7 @@ func (b *RecursiveAnchorBuilder) union(kind string, fn func(*RecursiveStep) *Sub
 	if recursive != nil {
 		clone := *recursive
 		query := *recursive.SelectQuery
-		query.columns = ast.CloneSlice(step.columns)
+		query.plan = &selectPlan[struct{}]{columns: ast.CloneSlice(step.columns)}
 		clone.SelectQuery = &query
 		recursive = &clone
 	}
@@ -245,7 +250,7 @@ type RecursiveStep struct {
 
 func (s *RecursiveStep) Next[V any](target Col[V], expr Expr[V]) {
 	info := target.columnInfo()
-	if info.handle != s.meta.handle {
+	if info.handle != s.meta.TableHandle() {
 		s.err = fmt.Errorf("deform: recursive target is not an anchor column")
 		return
 	}
@@ -266,7 +271,7 @@ func (s *RecursiveStep) Next[V any](target Col[V], expr Expr[V]) {
 	s.err = fmt.Errorf("deform: unknown recursive target %q", info.name)
 }
 func (s *RecursiveStep) From(src TableSource) *SubQuery {
-	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{columns: ast.CloneSlice(s.columns), from: src}, err: s.err}
+	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{plan: &selectPlan[struct{}]{columns: ast.CloneSlice(s.columns)}, from: normalizeSource(src)}, err: s.err}
 }
 
 type RecursiveCTE struct {
@@ -281,7 +286,7 @@ func (q *RecursiveCTE) appendCTEDef(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
 	}
-	w.Dialect().WriteIdent(w, q.ident.Name)
+	w.Dialect().WriteIdent(w, q.TableAST().Name)
 	w.WriteString(" AS (")
 	w.Append(q.anchor)
 	w.WriteByte(' ')

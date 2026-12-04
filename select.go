@@ -14,28 +14,54 @@ type selectJoin struct {
 	on     BoolExpr
 }
 
+type selectExtra struct {
+	ctes        []WithSource
+	leftWrapped ast.Node
+	setOps      []selectSetOp
+	distinctOn  []ast.Node
+	lock        string
+	distinct    bool
+}
+
 // SelectQuery is immutable; each builder call returns an independent query.
+// Rarely used clauses live behind extra so common queries stay compact to clone.
 type SelectQuery[R any] struct {
-	client                        *Client
-	ctes                          []WithSource
-	leftWrapped                   ast.Node
-	setOps                        []selectSetOp
-	fn                            func(*Row) R
-	columns                       []ast.Node
-	factories                     []slotFactory
-	from                          TableSource
-	joins                         []selectJoin
-	where, having                 BoolExpr
-	groups, distinctOn            []ast.Node
-	orders                        []OrderExpr
-	limit, offset                 int
-	hasLimit, hasOffset, distinct bool
-	lock                          string
+	client    *Client
+	plan      *selectPlan[R]
+	from      TableSource
+	joins     []selectJoin
+	where     BoolExpr
+	groups    []ast.Node
+	having    BoolExpr
+	orders    []OrderExpr
+	extra     *selectExtra
+	limit     int
+	offset    int
+	hasLimit  bool
+	hasOffset bool
+}
+
+func (q *SelectQuery[R]) cloneExtra() *selectExtra {
+	if q.extra == nil {
+		return &selectExtra{}
+	}
+	e := *q.extra
+	return &e
+}
+
+func (q *SelectQuery[R]) cols() []ast.Node {
+	if q.plan == nil {
+		return nil
+	}
+	return q.plan.columns
 }
 
 func (c *Client) Select[R any](fn func(*Row) R) *SelectQuery[R] {
-	plan := newPlan(fn)
-	return &SelectQuery[R]{client: c, ctes: ast.CloneSlice(c.withCTEs), fn: fn, columns: plan.exprs, factories: plan.factories}
+	var extra *selectExtra
+	if len(c.withCTEs) > 0 {
+		extra = &selectExtra{ctes: ast.CloneSlice(c.withCTEs)}
+	}
+	return &SelectQuery[R]{client: c, plan: newSelectPlan(fn), extra: extra}
 }
 
 func (c *Client) SelectCol[V any](expr Expr[V]) *ColQuery[V] {
@@ -43,11 +69,11 @@ func (c *Client) SelectCol[V any](expr Expr[V]) *ColQuery[V] {
 }
 
 func (q *SelectQuery[R]) From(source TableSource) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.from = source })
+	return with(q, func(clone *SelectQuery[R]) { clone.from = normalizeSource(source) })
 }
 func (q *SelectQuery[R]) join(kind string, source TableSource, on BoolExpr) *SelectQuery[R] {
 	return with(q, func(clone *SelectQuery[R]) {
-		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind: kind, source: source, on: on})
+		clone.joins = append(ast.CloneSlice(q.joins), selectJoin{kind: kind, source: normalizeSource(source), on: on})
 	})
 }
 func (q *SelectQuery[R]) Join(source TableSource, on BoolExpr) *SelectQuery[R] {
@@ -98,16 +124,32 @@ func (q *SelectQuery[R]) Offset(n int) *SelectQuery[R] {
 	return with(q, func(clone *SelectQuery[R]) { clone.offset, clone.hasOffset = n, true })
 }
 func (q *SelectQuery[R]) Distinct() *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.distinct, clone.distinctOn = true, nil })
+	return with(q, func(clone *SelectQuery[R]) {
+		e := q.cloneExtra()
+		e.distinct, e.distinctOn = true, nil
+		clone.extra = e
+	})
 }
 func (q *SelectQuery[R]) DistinctOn(exprs ...ast.Node) *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.distinctOn = append(ast.CloneSlice(q.distinctOn), exprs...) })
+	return with(q, func(clone *SelectQuery[R]) {
+		e := q.cloneExtra()
+		e.distinctOn = append(ast.CloneSlice(e.distinctOn), exprs...)
+		clone.extra = e
+	})
 }
 func (q *SelectQuery[R]) ForUpdate() *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.lock = "FOR UPDATE" })
+	return with(q, func(clone *SelectQuery[R]) {
+		e := q.cloneExtra()
+		e.lock = "FOR UPDATE"
+		clone.extra = e
+	})
 }
 func (q *SelectQuery[R]) ForShare() *SelectQuery[R] {
-	return with(q, func(clone *SelectQuery[R]) { clone.lock = "FOR SHARE" })
+	return with(q, func(clone *SelectQuery[R]) {
+		e := q.cloneExtra()
+		e.lock = "FOR SHARE"
+		clone.extra = e
+	})
 }
 
 func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
@@ -119,23 +161,31 @@ func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
 
 func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 	defer w.PopScope(w.PushScope())
-	w.Check(appendCTEs(w, q.ctes))
-	w.Check(q.appendSetSQL(w, len(q.setOps)))
+	if e := q.extra; e != nil {
+		w.Check(appendCTEs(w, e.ctes))
+		w.Check(q.appendSetSQL(w, len(e.setOps)))
+	} else {
+		w.Check(q.appendSelectBody(w))
+	}
 	return q.appendSelectTail(w)
 }
 
 func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
-	if len(q.columns) == 0 {
+	cols := q.cols()
+	if len(cols) == 0 {
 		return fmt.Errorf("deform: SELECT requires a projection")
 	}
 	if (q.hasLimit && q.limit < 0) || (q.hasOffset && q.offset < 0) {
 		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")
 	}
-	if len(q.distinctOn) > 0 && w.Dialect().Name() != "postgresql" {
-		return ErrUnsupportedByDialect
-	}
-	if q.lock != "" && w.Dialect().Name() == "sqlite" {
-		return ErrUnsupportedByDialect
+	e := q.extra
+	if e != nil {
+		if len(e.distinctOn) > 0 && w.Dialect().Name() != "postgresql" {
+			return ErrUnsupportedByDialect
+		}
+		if e.lock != "" && w.Dialect().Name() == "sqlite" {
+			return ErrUnsupportedByDialect
+		}
 	}
 	if q.from != nil {
 		w.RegisterTable(q.from.TableAST())
@@ -150,14 +200,16 @@ func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
 		w.RegisterTable(join.source.TableAST())
 	}
 	w.WriteString("SELECT ")
-	if len(q.distinctOn) > 0 {
-		w.WriteString("DISTINCT ON (")
-		w.Check(appendSQLList(w, q.distinctOn))
-		w.WriteString(") ")
-	} else if q.distinct {
-		w.WriteString("DISTINCT ")
+	if e != nil {
+		if len(e.distinctOn) > 0 {
+			w.WriteString("DISTINCT ON (")
+			w.Check(appendSQLList(w, e.distinctOn))
+			w.WriteString(") ")
+		} else if e.distinct {
+			w.WriteString("DISTINCT ")
+		}
 	}
-	w.Check(appendSQLList(w, q.columns))
+	w.Check(appendSQLList(w, cols))
 	if q.from != nil {
 		w.WriteString(" FROM ")
 		w.Check(q.from.AppendTableSQL(w))
@@ -195,7 +247,11 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	if (q.hasLimit && q.limit < 0) || (q.hasOffset && q.offset < 0) {
 		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")
 	}
-	if q.lock != "" && w.Dialect().Name() == "sqlite" {
+	var lock string
+	if q.extra != nil {
+		lock = q.extra.lock
+	}
+	if lock != "" && w.Dialect().Name() == "sqlite" {
 		return ErrUnsupportedByDialect
 	}
 	if len(q.orders) > 0 {
@@ -217,9 +273,9 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 		w.WriteString(" OFFSET ")
 		w.WriteInt(q.offset)
 	}
-	if q.lock != "" {
+	if lock != "" {
 		w.WriteByte(' ')
-		w.WriteString(q.lock)
+		w.WriteString(lock)
 	}
 	return nil
 }
@@ -246,7 +302,7 @@ func (q *SelectQuery[R]) open(ctx context.Context, cur *rowCursor) error {
 	if err != nil {
 		return err
 	}
-	return cur.open(ctx, q.client, exec, OpSelect, q.from, query, args, inTx, q.factories)
+	return cur.open(ctx, q.client, exec, OpSelect, q.from, query, args, inTx, q.plan.factories)
 }
 
 func (q *SelectQuery[R]) All(ctx context.Context) (values []R, err error) {
@@ -264,7 +320,7 @@ func (q *SelectQuery[R]) All(ctx context.Context) (values []R, err error) {
 	if q.hasLimit && q.limit > 0 {
 		capHint = min(q.limit, 1024)
 	}
-	return scanAll(&cur, q.fn, capHint)
+	return scanAll(&cur, q.plan.fn, capHint)
 }
 
 func (q *SelectQuery[R]) One(ctx context.Context) (R, error) {
@@ -287,7 +343,7 @@ func (q *SelectQuery[R]) readOneRow(ctx context.Context) (value R, err error) {
 			value = zero
 		}
 	}()
-	return scanOne(&cur, q.fn)
+	return scanOne(&cur, q.plan.fn)
 }
 
 func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
@@ -306,7 +362,7 @@ func (q *SelectQuery[R]) iterRun(ctx context.Context, yield func(R, error) bool)
 		return false, err
 	}
 	defer cur.close(&err, false)
-	return scanIter(&cur, q.fn, yield)
+	return scanIter(&cur, q.plan.fn, yield)
 }
 
 // ColQuery also serves as a typed, single-column subquery.

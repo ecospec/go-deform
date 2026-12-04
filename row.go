@@ -96,12 +96,37 @@ type Row struct {
 	err       error
 }
 
-// planRow backs typical projections with inline storage, so planning a
-// projection of up to eight columns costs a single allocation.
+// selectPlan holds the immutable projection and scan slot blueprint produced
+// once during Select planning, keeping SelectQuery itself small to clone.
+type selectPlan[R any] struct {
+	fn         func(*Row) R
+	columns    []ast.Node
+	factories  []slotFactory
+	exprBuf    [4]ast.Node
+	factoryBuf [4]slotFactory
+}
+
+var planRowPool = sync.Pool{New: func() any {
+	return &Row{mode: modePlan}
+}}
+
+func newSelectPlan[R any](fn func(*Row) R) *selectPlan[R] {
+	p := &selectPlan[R]{fn: fn}
+	r := planRowPool.Get().(*Row)
+	r.mode = modePlan
+	r.exprs, r.factories = p.exprBuf[:0], p.factoryBuf[:0]
+	fn(r)
+	p.columns, p.factories = r.exprs, r.factories
+	r.exprs, r.factories = nil, nil
+	planRowPool.Put(r)
+	return p
+}
+
+// planRow backs ReturningQuery projections with inline storage.
 type planRow struct {
 	Row
-	exprBuf    [inlineScanCols]ast.Node
-	factoryBuf [inlineScanCols]slotFactory
+	exprBuf    [4]ast.Node
+	factoryBuf [4]slotFactory
 }
 
 func newPlan[R any](fn func(*Row) R) *Row {

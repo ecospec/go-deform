@@ -10,14 +10,26 @@ import (
 func (q *SelectQuery[R]) countQuery() *SelectQuery[int64] {
 	// Reuse the regular typed scan plan, executor resolution, hooks and row cleanup.
 	count := (&Client{}).SelectCol(CountAll()).SelectQuery
-	count.client, count.ctes = q.client, ast.CloneSlice(q.ctes)
-	if !q.distinct && len(q.distinctOn) == 0 && len(q.groups) == 0 && isNoOp(q.having) && len(q.setOps) == 0 {
+	count.client = q.client
+	e := q.extra
+	if len(q.groups) == 0 && isNoOp(q.having) && (e == nil || (!e.distinct && len(e.distinctOn) == 0 && len(e.setOps) == 0)) {
 		count.from, count.joins, count.where = q.from, ast.CloneSlice(q.joins), q.where
+		if e != nil && len(e.ctes) > 0 {
+			count.extra = &selectExtra{ctes: ast.CloneSlice(e.ctes)}
+		}
 		return count
 	}
+	if e != nil && len(e.ctes) > 0 {
+		count.extra = &selectExtra{ctes: ast.CloneSlice(e.ctes)}
+	}
 	stripped := *q
-	stripped.orders, stripped.lock, stripped.ctes = nil, "", nil
+	stripped.orders = nil
 	stripped.hasLimit, stripped.hasOffset = false, false
+	if e != nil {
+		se := *e
+		se.ctes, se.lock = nil, ""
+		stripped.extra = &se
+	}
 	count.from = countSource{Meta: namedQueryMeta("_deform_cnt"), query: &stripped}
 	return count
 }
@@ -27,11 +39,13 @@ type countSource struct {
 	query ast.Node
 }
 
+func (s countSource) tableSource() TableSource { return s }
+
 func (s countSource) AppendTableSQL(w *ast.Writer) error {
 	w.WriteByte('(')
 	w.Append(s.query)
 	w.WriteString(") AS ")
-	w.Dialect().WriteIdent(w, s.ident.Name)
+	w.Dialect().WriteIdent(w, s.TableAST().Name)
 	return nil
 }
 

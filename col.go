@@ -82,6 +82,7 @@ func (c *column[V]) setColumn(info columnMeta) {
 	m := info
 	c.meta = &m
 }
+func (c column[V]) columnMeta() *columnMeta { return c.meta }
 func (c column[V]) columnInfo() columnMeta {
 	if c.meta == nil {
 		return columnMeta{}

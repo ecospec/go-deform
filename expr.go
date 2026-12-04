@@ -373,7 +373,7 @@ func (r rawNode) AppendSQL(w *ast.Writer) error {
 		}
 		switch arg := r.args[argIndex].(type) {
 		case *SubQuery:
-			if arg.cte || strings.TrimSpace(arg.ident.Name) != "" {
+			if arg.cte || strings.TrimSpace(arg.TableAST().Name) != "" {
 				w.Check(arg.AppendTableSQL(w))
 			} else {
 				w.Append(arg)
