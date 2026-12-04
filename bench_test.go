@@ -223,3 +223,24 @@ func BenchmarkUpdateConstructAndBuild(b *testing.B) {
 		}
 	}
 }
+
+// Floor for the scan benchmarks: the same mock rows read by hand-written code.
+func BenchmarkHandWrittenScan_1000Rows(b *testing.B) {
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		rows, _ := benchExec{rows: 1000}.QueryContext(ctx, "")
+		var out []benchUserRow
+		for rows.Next() {
+			var u benchUserRow
+			if err := rows.Scan(&u.ID, &u.Name, &u.Balance); err != nil {
+				b.Fatal(err)
+			}
+			out = append(out, u)
+		}
+		rows.Close()
+		if len(out) != 1000 {
+			b.Fatal(len(out))
+		}
+	}
+}

@@ -217,7 +217,9 @@ func (q *InsertQuery) set(col ColumnRef, expr ast.Node) *InsertQuery {
 	clone.values = append(ast.CloneSlice(q.values), expr)
 	return &clone
 }
-func (q *InsertQuery) Set[V any](col WritableCol[V], val V) *InsertQuery { return q.set(col, Val(val).node) }
+func (q *InsertQuery) Set[V any](col WritableCol[V], val V) *InsertQuery {
+	return q.set(col, Val(val).node)
+}
 func (q *InsertQuery) SetOpt[V any](col WritableCol[V], ptr *V) *InsertQuery {
 	if ptr != nil {
 		return q.Set(col, *ptr)

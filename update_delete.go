@@ -67,7 +67,9 @@ func (q *UpdateQuery) set(col ColumnRef, expr ast.Node) *UpdateQuery {
 	}
 	return &clone
 }
-func (q *UpdateQuery) Set[V any](col WritableCol[V], val V) *UpdateQuery { return q.set(col, Val(val).node) }
+func (q *UpdateQuery) Set[V any](col WritableCol[V], val V) *UpdateQuery {
+	return q.set(col, Val(val).node)
+}
 func (q *UpdateQuery) SetOpt[V any](col WritableCol[V], ptr *V) *UpdateQuery {
 	if ptr != nil {
 		return q.Set(col, *ptr)

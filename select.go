@@ -262,11 +262,11 @@ type ColQuery[V any] struct {
 
 func (*ColQuery[V]) colSubqueryType(V)            {}
 func (q *ColQuery[V]) setQuery(s *SelectQuery[V]) { q.SelectQuery = s }
-func (q *SelectQuery[R]) JoinLateral(s TableSource, on BoolExpr) *SelectQuery[R] {
-	return q.join("JOIN LATERAL", s, on)
+func (q *SelectQuery[R]) JoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
+	return q.join("JOIN LATERAL", source, on)
 }
-func (q *SelectQuery[R]) LeftJoinLateral(s TableSource, on BoolExpr) *SelectQuery[R] {
-	return q.join("LEFT JOIN LATERAL", s, on)
+func (q *SelectQuery[R]) LeftJoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
+	return q.join("LEFT JOIN LATERAL", source, on)
 }
 
 // chain re-exposes SelectQuery's builder methods on a wrapper type P (*S), so
@@ -294,11 +294,11 @@ func (c chain[R, S, P]) FullJoin(s TableSource, on BoolExpr) P {
 	return c.wrap(c.SelectQuery.FullJoin(s, on))
 }
 func (c chain[R, S, P]) CrossJoin(s TableSource) P { return c.wrap(c.SelectQuery.CrossJoin(s)) }
-func (c chain[R, S, P]) JoinLateral(s TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.JoinLateral(s, on))
+func (c chain[R, S, P]) JoinLateral(source TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.JoinLateral(source, on))
 }
-func (c chain[R, S, P]) LeftJoinLateral(s TableSource, on BoolExpr) P {
-	return c.wrap(c.SelectQuery.LeftJoinLateral(s, on))
+func (c chain[R, S, P]) LeftJoinLateral(source TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.LeftJoinLateral(source, on))
 }
 func (c chain[R, S, P]) Where(conds ...BoolExpr) P   { return c.wrap(c.SelectQuery.Where(conds...)) }
 func (c chain[R, S, P]) OrWhere(conds ...BoolExpr) P { return c.wrap(c.SelectQuery.OrWhere(conds...)) }
