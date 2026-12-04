@@ -2,7 +2,6 @@ package deform
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"iter"
 
@@ -41,7 +40,7 @@ func (c *Client) Select[R any](fn func(*Row) R) *SelectQuery[R] {
 }
 
 func (c *Client) SelectCol[V any](expr Expr[V]) *ColQuery[V] {
-	return &ColQuery[V]{c.Select(func(r *Row) V { return r.Get(expr) })}
+	return ColQuery[V]{}.wrap(c.Select(func(r *Row) V { return r.Get(expr) }))
 }
 
 func (q *SelectQuery[R]) From(source TableSource) *SelectQuery[R] {
@@ -280,40 +279,16 @@ func appendSQLList[N ast.Node](w *ast.Writer, nodes []N) error {
 	return nil
 }
 
-func (q *SelectQuery[R]) All(ctx context.Context) ([]R, error) {
-	var values []R
-	err := q.read(ctx, func(v R) bool { values = append(values, v); return true }, false)
-	if err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-
+func (q *SelectQuery[R]) All(ctx context.Context) ([]R, error) { return readAll(ctx, q.read) }
 func (q *SelectQuery[R]) One(ctx context.Context) (R, error) {
 	if !q.hasLimit {
 		q = q.Limit(1)
 	}
-	var value R
-	err := q.read(ctx, func(v R) bool { value = v; return false }, true)
-	if err != nil {
-		var zero R
-		return zero, err
-	}
-	return value, nil
+	return readOne(ctx, q.read)
 }
+func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] { return readIter(ctx, q.read) }
 
-func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
-	return func(yield func(R, error) bool) {
-		stopped := false
-		err := q.read(ctx, func(v R) bool { stopped = !yield(v, nil); return !stopped }, false)
-		if err != nil && !stopped {
-			var zero R
-			yield(zero, err)
-		}
-	}
-}
-
-func (q *SelectQuery[R]) read(ctx context.Context, yield func(R) bool, requireRow bool) (err error) {
+func (q *SelectQuery[R]) read(ctx context.Context, yield func(R) bool, requireRow bool) error {
 	if q.client == nil {
 		return ErrNoExecutor
 	}
@@ -325,112 +300,70 @@ func (q *SelectQuery[R]) read(ctx context.Context, yield func(R) bool, requireRo
 	if err != nil {
 		return err
 	}
-	info := &HookInfo{Operation: OpSelect, Dialect: q.client.dialect.Name(), SQL: query, Args: args, InTx: inTx}
-	if q.from != nil {
-		ident := q.from.TableAST()
-		info.Schema, info.Table = ident.Schema, ident.Name
-		if !ident.SchemaExplicit && q.client.schemaOverride != "" {
-			info.Schema = q.client.schemaOverride
-		}
-	}
-	ctx, after := runHooks(ctx, q.client.hooks, info)
-	var rows Rows
-	var count int64
-	defer func() {
-		if rows != nil {
-			err = errors.Join(err, rows.Close())
-		}
-		if requireRow && count == 0 && err == nil {
-			err = ErrNoRows
-		}
-		after(HookResult{Rows: count, Err: err})
-	}()
-	rows, err = exec.QueryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	r := &Row{mode: modeScan, slots: make([]scanSlot, len(q.factories))}
-	dest := make([]any, len(r.slots))
-	for i, factory := range q.factories {
-		r.slots[i] = factory()
-		dest[i] = r.slots[i].scanTarget()
-	}
-	for rows.Next() {
-		for _, slot := range r.slots {
-			slot.reset()
-		}
-		r.slotIdx, r.err = 0, nil
-		if err := rows.Scan(dest...); err != nil {
-			return err
-		}
-		value := q.fn(r)
-		if r.err != nil || r.slotIdx != len(r.slots) {
-			return ErrInconsistentRowRead
-		}
-		count++
-		if !yield(value) {
-			break
-		}
-	}
-	return rows.Err()
+	info := newHookInfo(q.client, OpSelect, q.from, query, args, inTx)
+	return scanRows(ctx, q.client, exec, info, q.factories, q.fn, yield, requireRow)
 }
 
 // ColQuery also serves as a typed, single-column subquery.
-type ColQuery[V any] struct{ *SelectQuery[V] }
+type ColQuery[V any] struct {
+	chain[V, ColQuery[V], *ColQuery[V]]
+}
 
-func (*ColQuery[V]) colSubqueryType(V)                 {}
-func (q *ColQuery[V]) From(s TableSource) *ColQuery[V] { return &ColQuery[V]{q.SelectQuery.From(s)} }
-func (q *ColQuery[V]) Join(s TableSource, on BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.Join(s, on)}
+func (*ColQuery[V]) colSubqueryType(V)            {}
+func (q *ColQuery[V]) setQuery(s *SelectQuery[V]) { q.SelectQuery = s }
+func (q *SelectQuery[R]) JoinLateral(s TableSource, on BoolExpr) *SelectQuery[R] {
+	return q.join("JOIN LATERAL", s, on)
 }
-func (q *ColQuery[V]) LeftJoin(s TableSource, on BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.LeftJoin(s, on)}
+func (q *SelectQuery[R]) LeftJoinLateral(s TableSource, on BoolExpr) *SelectQuery[R] {
+	return q.join("LEFT JOIN LATERAL", s, on)
 }
-func (q *ColQuery[V]) RightJoin(s TableSource, on BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.RightJoin(s, on)}
-}
-func (q *ColQuery[V]) FullJoin(s TableSource, on BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.FullJoin(s, on)}
-}
-func (q *ColQuery[V]) CrossJoin(s TableSource) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.CrossJoin(s)}
-}
-func (q *ColQuery[V]) Where(conds ...BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.Where(conds...)}
-}
-func (q *ColQuery[V]) OrWhere(conds ...BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.OrWhere(conds...)}
-}
-func (q *ColQuery[V]) WhereIf(ok bool, conds ...BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.WhereIf(ok, conds...)}
-}
-func (q *ColQuery[V]) GroupBy(exprs ...ast.Node) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.GroupBy(exprs...)}
-}
-func (q *ColQuery[V]) Having(conds ...BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.Having(conds...)}
-}
-func (q *ColQuery[V]) OrderBy(orders ...OrderExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.OrderBy(orders...)}
-}
-func (q *ColQuery[V]) Limit(n int) *ColQuery[V]  { return &ColQuery[V]{q.SelectQuery.Limit(n)} }
-func (q *ColQuery[V]) Offset(n int) *ColQuery[V] { return &ColQuery[V]{q.SelectQuery.Offset(n)} }
-func (q *ColQuery[V]) Distinct() *ColQuery[V]    { return &ColQuery[V]{q.SelectQuery.Distinct()} }
-func (q *ColQuery[V]) DistinctOn(exprs ...ast.Node) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.DistinctOn(exprs...)}
-}
-func (q *ColQuery[V]) ForUpdate() *ColQuery[V] { return &ColQuery[V]{q.SelectQuery.ForUpdate()} }
-func (q *ColQuery[V]) ForShare() *ColQuery[V]  { return &ColQuery[V]{q.SelectQuery.ForShare()} }
 
-func (q *SelectQuery[R]) JoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
-	return q.join("JOIN LATERAL", source, on)
+// chain re-exposes SelectQuery's builder methods on a wrapper type P (*S), so
+// wrappers such as ColQuery and TupleNQuery keep their own type through a chain.
+type chain[R, S any, P interface {
+	*S
+	setQuery(*SelectQuery[R])
+}] struct{ *SelectQuery[R] }
+
+func (c chain[R, S, P]) wrap(q *SelectQuery[R]) P {
+	var s S
+	p := P(&s)
+	p.setQuery(q)
+	return p
 }
-func (q *SelectQuery[R]) LeftJoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
-	return q.join("LEFT JOIN LATERAL", source, on)
+func (c chain[R, S, P]) From(s TableSource) P              { return c.wrap(c.SelectQuery.From(s)) }
+func (c chain[R, S, P]) Join(s TableSource, on BoolExpr) P { return c.wrap(c.SelectQuery.Join(s, on)) }
+func (c chain[R, S, P]) LeftJoin(s TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.LeftJoin(s, on))
 }
-func (q *ColQuery[V]) JoinLateral(source TableSource, on BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.JoinLateral(source, on)}
+func (c chain[R, S, P]) RightJoin(s TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.RightJoin(s, on))
 }
-func (q *ColQuery[V]) LeftJoinLateral(source TableSource, on BoolExpr) *ColQuery[V] {
-	return &ColQuery[V]{q.SelectQuery.LeftJoinLateral(source, on)}
+func (c chain[R, S, P]) FullJoin(s TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.FullJoin(s, on))
 }
+func (c chain[R, S, P]) CrossJoin(s TableSource) P { return c.wrap(c.SelectQuery.CrossJoin(s)) }
+func (c chain[R, S, P]) JoinLateral(s TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.JoinLateral(s, on))
+}
+func (c chain[R, S, P]) LeftJoinLateral(s TableSource, on BoolExpr) P {
+	return c.wrap(c.SelectQuery.LeftJoinLateral(s, on))
+}
+func (c chain[R, S, P]) Where(conds ...BoolExpr) P   { return c.wrap(c.SelectQuery.Where(conds...)) }
+func (c chain[R, S, P]) OrWhere(conds ...BoolExpr) P { return c.wrap(c.SelectQuery.OrWhere(conds...)) }
+func (c chain[R, S, P]) WhereIf(ok bool, conds ...BoolExpr) P {
+	return c.wrap(c.SelectQuery.WhereIf(ok, conds...))
+}
+func (c chain[R, S, P]) GroupBy(exprs ...ast.Node) P { return c.wrap(c.SelectQuery.GroupBy(exprs...)) }
+func (c chain[R, S, P]) Having(conds ...BoolExpr) P  { return c.wrap(c.SelectQuery.Having(conds...)) }
+func (c chain[R, S, P]) OrderBy(orders ...OrderExpr) P {
+	return c.wrap(c.SelectQuery.OrderBy(orders...))
+}
+func (c chain[R, S, P]) Limit(n int) P  { return c.wrap(c.SelectQuery.Limit(n)) }
+func (c chain[R, S, P]) Offset(n int) P { return c.wrap(c.SelectQuery.Offset(n)) }
+func (c chain[R, S, P]) Distinct() P    { return c.wrap(c.SelectQuery.Distinct()) }
+func (c chain[R, S, P]) DistinctOn(exprs ...ast.Node) P {
+	return c.wrap(c.SelectQuery.DistinctOn(exprs...))
+}
+func (c chain[R, S, P]) ForUpdate() P { return c.wrap(c.SelectQuery.ForUpdate()) }
+func (c chain[R, S, P]) ForShare() P  { return c.wrap(c.SelectQuery.ForShare()) }

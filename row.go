@@ -1,7 +1,10 @@
 package deform
 
 import (
+	"context"
 	"database/sql"
+	"errors"
+	"iter"
 
 	"github.com/go-deform/deform/internal/ast"
 )
@@ -74,4 +77,79 @@ func (r *Row) GetJSONPtr[T any](col JSONCol[T]) *T {
 		return nil
 	}
 	return new(j.V)
+}
+
+// rowReader streams mapped rows to yield; requireRow turns an empty result into ErrNoRows.
+type rowReader[R any] func(ctx context.Context, yield func(R) bool, requireRow bool) error
+
+func readAll[R any](ctx context.Context, read rowReader[R]) ([]R, error) {
+	var values []R
+	if err := read(ctx, func(v R) bool { values = append(values, v); return true }, false); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func readOne[R any](ctx context.Context, read rowReader[R]) (R, error) {
+	var value R
+	if err := read(ctx, func(v R) bool { value = v; return false }, true); err != nil {
+		var zero R
+		return zero, err
+	}
+	return value, nil
+}
+
+func readIter[R any](ctx context.Context, read rowReader[R]) iter.Seq2[R, error] {
+	return func(yield func(R, error) bool) {
+		stopped := false
+		err := read(ctx, func(v R) bool { stopped = !yield(v, nil); return !stopped }, false)
+		if err != nil && !stopped {
+			var zero R
+			yield(zero, err)
+		}
+	}
+}
+
+// scanRows executes a planned projection and replays fn over typed scan slots.
+func scanRows[R any](ctx context.Context, c *Client, exec Executor, info *HookInfo, factories []func() scanSlot, fn func(*Row) R, yield func(R) bool, requireRow bool) (err error) {
+	ctx, after := runHooks(ctx, c.hooks, info)
+	var rows Rows
+	var count int64
+	defer func() {
+		if rows != nil {
+			err = errors.Join(err, rows.Close())
+		}
+		if requireRow && count == 0 && err == nil {
+			err = ErrNoRows
+		}
+		after(HookResult{Rows: count, Err: err})
+	}()
+	rows, err = exec.QueryContext(ctx, info.SQL, info.Args...)
+	if err != nil {
+		return err
+	}
+	r := &Row{mode: modeScan, slots: make([]scanSlot, len(factories))}
+	dest := make([]any, len(r.slots))
+	for i, factory := range factories {
+		r.slots[i] = factory()
+		dest[i] = r.slots[i].scanTarget()
+	}
+	for rows.Next() {
+		for _, slot := range r.slots {
+			slot.reset()
+		}
+		r.slotIdx, r.err = 0, nil
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		value := fn(r)
+		if r.err != nil || r.slotIdx != len(r.slots) {
+			return ErrInconsistentRowRead
+		}
+		count++
+		if !yield(value) {
+			break
+		}
+	}
+	return rows.Err()
 }

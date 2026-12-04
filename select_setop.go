@@ -133,7 +133,7 @@ func (q *ColQuery[V]) setOperation(kind string, other *ColQuery[V]) *ColQuery[V]
 	if other != nil {
 		operand = other.SelectQuery
 	}
-	return &ColQuery[V]{q.SelectQuery.setOperation(kind, operand)}
+	return q.wrap(q.SelectQuery.setOperation(kind, operand))
 }
 func (q *ColQuery[V]) Union(other *ColQuery[V]) *ColQuery[V] { return q.setOperation("UNION", other) }
 func (q *ColQuery[V]) UnionAll(other *ColQuery[V]) *ColQuery[V] {

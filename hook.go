@@ -46,3 +46,15 @@ func runHooks(ctx context.Context, hooks []Hook, info *HookInfo) (context.Contex
 		}
 	}
 }
+
+func newHookInfo(c *Client, op OperationKind, target TableSource, sql string, args []any, inTx bool) *HookInfo {
+	info := &HookInfo{Operation: op, Dialect: c.dialect.Name(), SQL: sql, Args: args, InTx: inTx}
+	if target != nil {
+		ident := target.TableAST()
+		info.Schema, info.Table = ident.Schema, ident.Name
+		if !ident.SchemaExplicit && c.schemaOverride != "" {
+			info.Schema = c.schemaOverride
+		}
+	}
+	return info
+}

@@ -58,17 +58,6 @@ func compileWrite(b writeBase, node ast.Node) (string, []any, error) {
 	}
 	return ast.CompileWithSchema(b.client.dialect, b.client.schemaOverride, node)
 }
-func (b writeBase) hookInfo(sql string, args []any, inTx bool) *HookInfo {
-	var schema, table string
-	if b.table != nil {
-		ident := b.table.TableAST()
-		schema, table = ident.Schema, ident.Name
-		if !ident.SchemaExplicit && b.client.schemaOverride != "" {
-			schema = b.client.schemaOverride
-		}
-	}
-	return &HookInfo{Operation: b.operation, Dialect: b.client.dialect.Name(), Schema: schema, Table: table, SQL: sql, Args: args, InTx: inTx}
-}
 
 type zeroResult struct{}
 
@@ -99,7 +88,7 @@ func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 		if exec == nil {
 			return affectedResult(total), ErrNoExecutor
 		}
-		callCtx, after := runHooks(ctx, b.client.hooks, b.hookInfo(sql, args, inTx))
+		callCtx, after := runHooks(ctx, b.client.hooks, newHookInfo(b.client, b.operation, b.table, sql, args, inTx))
 		result, err := exec.ExecContext(callCtx, sql, args...)
 		var n int64
 		if err == nil {

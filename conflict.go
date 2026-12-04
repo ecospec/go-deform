@@ -2,7 +2,6 @@ package deform
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"iter"
 
@@ -258,32 +257,10 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 func (q *ReturningQuery[R]) ToSQL() (string, []any, error) {
 	return compileWrite(q.query.writeInfo(), q)
 }
-func (q *ReturningQuery[R]) All(ctx context.Context) ([]R, error) {
-	var values []R
-	err := q.read(ctx, func(v R) bool { values = append(values, v); return true }, false)
-	if err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-func (q *ReturningQuery[R]) One(ctx context.Context) (R, error) {
-	var value R
-	err := q.read(ctx, func(v R) bool { value = v; return false }, true)
-	if err != nil {
-		var zero R
-		return zero, err
-	}
-	return value, nil
-}
+func (q *ReturningQuery[R]) All(ctx context.Context) ([]R, error) { return readAll(ctx, q.read) }
+func (q *ReturningQuery[R]) One(ctx context.Context) (R, error)   { return readOne(ctx, q.read) }
 func (q *ReturningQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
-	return func(yield func(R, error) bool) {
-		stopped := false
-		err := q.read(ctx, func(v R) bool { stopped = !yield(v, nil); return !stopped }, false)
-		if err != nil && !stopped {
-			var zero R
-			yield(zero, err)
-		}
-	}
+	return readIter(ctx, q.read)
 }
 func (q *ReturningQuery[R]) read(ctx context.Context, yield func(R) bool, requireRow bool) error {
 	b := q.query.writeInfo()
@@ -321,7 +298,7 @@ func (q *ReturningQuery[R]) read(ctx context.Context, yield func(R) bool, requir
 	}
 	return nil
 }
-func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield func(R) bool, requireRow bool) (err error) {
+func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield func(R) bool, requireRow bool) error {
 	b := q.query.writeInfo()
 	sql, args, err := compileWrite(b, ast.NodeFunc(func(w *ast.Writer) error { return q.appendQuery(w, chunk) }))
 	if err != nil {
@@ -331,46 +308,8 @@ func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield
 	if exec == nil {
 		return ErrNoExecutor
 	}
-	ctx, after := runHooks(ctx, b.client.hooks, b.hookInfo(sql, args, inTx))
-	var rows Rows
-	var count int64
-	defer func() {
-		if rows != nil {
-			err = errors.Join(err, rows.Close())
-		}
-		if requireRow && count == 0 && err == nil {
-			err = ErrNoRows
-		}
-		after(HookResult{Rows: count, Err: err})
-	}()
-	rows, err = exec.QueryContext(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	r := &Row{mode: modeScan, slots: make([]scanSlot, len(q.factories))}
-	dest := make([]any, len(r.slots))
-	for i, factory := range q.factories {
-		r.slots[i] = factory()
-		dest[i] = r.slots[i].scanTarget()
-	}
-	for rows.Next() {
-		for _, slot := range r.slots {
-			slot.reset()
-		}
-		r.slotIdx, r.err = 0, nil
-		if err := rows.Scan(dest...); err != nil {
-			return err
-		}
-		value := q.fn(r)
-		if r.err != nil || r.slotIdx != len(r.slots) {
-			return ErrInconsistentRowRead
-		}
-		count++
-		if !yield(value) {
-			break
-		}
-	}
-	return rows.Err()
+	info := newHookInfo(b.client, b.operation, b.table, sql, args, inTx)
+	return scanRows(ctx, b.client, exec, info, q.factories, q.fn, yield, requireRow)
 }
 
 func (q *InsertQuery) withConflict(clause conflictClause) *InsertQuery {

@@ -296,158 +296,78 @@ func (q *RecursiveCTE) appendCTEDef(w *ast.Writer) error {
 	return nil
 }
 
-func (q *SubQuery) From(src TableSource) *SubQuery {
+func (q *SubQuery) with(s *SelectQuery[struct{}]) *SubQuery {
 	clone := *q
-	clone.SelectQuery = q.SelectQuery.From(src)
+	clone.SelectQuery = s
 	return &clone
 }
-
+func (q *SubQuery) From(src TableSource) *SubQuery { return q.with(q.SelectQuery.From(src)) }
 func (q *SubQuery) Join(src TableSource, on BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.Join(src, on)
-	return &clone
+	return q.with(q.SelectQuery.Join(src, on))
 }
-
-func (b *RecursiveAnchorBuilder) Join(src TableSource, on BoolExpr) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.Join(src, on)
-	return &clone
-}
-
 func (q *SubQuery) LeftJoin(src TableSource, on BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.LeftJoin(src, on)
-	return &clone
+	return q.with(q.SelectQuery.LeftJoin(src, on))
 }
-
-func (b *RecursiveAnchorBuilder) LeftJoin(src TableSource, on BoolExpr) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.LeftJoin(src, on)
-	return &clone
-}
-
 func (q *SubQuery) RightJoin(src TableSource, on BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.RightJoin(src, on)
-	return &clone
+	return q.with(q.SelectQuery.RightJoin(src, on))
 }
-
 func (q *SubQuery) FullJoin(src TableSource, on BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.FullJoin(src, on)
-	return &clone
+	return q.with(q.SelectQuery.FullJoin(src, on))
 }
-
-func (q *SubQuery) CrossJoin(src TableSource) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.CrossJoin(src)
-	return &clone
-}
-
+func (q *SubQuery) CrossJoin(src TableSource) *SubQuery { return q.with(q.SelectQuery.CrossJoin(src)) }
 func (q *SubQuery) JoinLateral(src TableSource, on BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.JoinLateral(src, on)
-	return &clone
+	return q.with(q.SelectQuery.JoinLateral(src, on))
 }
-
 func (q *SubQuery) LeftJoinLateral(src TableSource, on BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.LeftJoinLateral(src, on)
-	return &clone
+	return q.with(q.SelectQuery.LeftJoinLateral(src, on))
 }
-
-func (q *SubQuery) Where(conds ...BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.Where(conds...)
-	return &clone
-}
-
-func (b *RecursiveAnchorBuilder) Where(conds ...BoolExpr) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.Where(conds...)
-	return &clone
-}
-
+func (q *SubQuery) Where(conds ...BoolExpr) *SubQuery { return q.with(q.SelectQuery.Where(conds...)) }
 func (q *SubQuery) OrWhere(conds ...BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.OrWhere(conds...)
-	return &clone
+	return q.with(q.SelectQuery.OrWhere(conds...))
 }
-
-func (b *RecursiveAnchorBuilder) OrWhere(conds ...BoolExpr) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.OrWhere(conds...)
-	return &clone
-}
-
 func (q *SubQuery) WhereIf(ok bool, conds ...BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.WhereIf(ok, conds...)
-	return &clone
+	return q.with(q.SelectQuery.WhereIf(ok, conds...))
 }
-
-func (b *RecursiveAnchorBuilder) WhereIf(ok bool, conds ...BoolExpr) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.WhereIf(ok, conds...)
-	return &clone
-}
-
 func (q *SubQuery) GroupBy(exprs ...ast.Node) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.GroupBy(exprs...)
-	return &clone
+	return q.with(q.SelectQuery.GroupBy(exprs...))
 }
-
-func (b *RecursiveAnchorBuilder) GroupBy(exprs ...ast.Node) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.GroupBy(exprs...)
-	return &clone
-}
-
-func (q *SubQuery) Having(conds ...BoolExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.Having(conds...)
-	return &clone
-}
-
-func (b *RecursiveAnchorBuilder) Having(conds ...BoolExpr) *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.Having(conds...)
-	return &clone
-}
-
+func (q *SubQuery) Having(conds ...BoolExpr) *SubQuery { return q.with(q.SelectQuery.Having(conds...)) }
 func (q *SubQuery) OrderBy(orders ...OrderExpr) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.OrderBy(orders...)
-	return &clone
+	return q.with(q.SelectQuery.OrderBy(orders...))
 }
-
-func (q *SubQuery) Limit(n int) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.Limit(n)
-	return &clone
-}
-
-func (q *SubQuery) Offset(n int) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.Offset(n)
-	return &clone
-}
-
-func (q *SubQuery) Distinct() *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.Distinct()
-	return &clone
-}
-
-func (b *RecursiveAnchorBuilder) Distinct() *RecursiveAnchorBuilder {
-	clone := *b
-	clone.query = b.query.Distinct()
-	return &clone
-}
-
+func (q *SubQuery) Limit(n int) *SubQuery  { return q.with(q.SelectQuery.Limit(n)) }
+func (q *SubQuery) Offset(n int) *SubQuery { return q.with(q.SelectQuery.Offset(n)) }
+func (q *SubQuery) Distinct() *SubQuery    { return q.with(q.SelectQuery.Distinct()) }
 func (q *SubQuery) DistinctOn(exprs ...ast.Node) *SubQuery {
-	clone := *q
-	clone.SelectQuery = q.SelectQuery.DistinctOn(exprs...)
+	return q.with(q.SelectQuery.DistinctOn(exprs...))
+}
+
+func (b *RecursiveAnchorBuilder) with(q *SubQuery) *RecursiveAnchorBuilder {
+	clone := *b
+	clone.query = q
 	return &clone
+}
+func (b *RecursiveAnchorBuilder) Join(src TableSource, on BoolExpr) *RecursiveAnchorBuilder {
+	return b.with(b.query.Join(src, on))
+}
+func (b *RecursiveAnchorBuilder) LeftJoin(src TableSource, on BoolExpr) *RecursiveAnchorBuilder {
+	return b.with(b.query.LeftJoin(src, on))
+}
+func (b *RecursiveAnchorBuilder) Where(conds ...BoolExpr) *RecursiveAnchorBuilder {
+	return b.with(b.query.Where(conds...))
+}
+func (b *RecursiveAnchorBuilder) OrWhere(conds ...BoolExpr) *RecursiveAnchorBuilder {
+	return b.with(b.query.OrWhere(conds...))
+}
+func (b *RecursiveAnchorBuilder) WhereIf(ok bool, conds ...BoolExpr) *RecursiveAnchorBuilder {
+	return b.with(b.query.WhereIf(ok, conds...))
+}
+func (b *RecursiveAnchorBuilder) GroupBy(exprs ...ast.Node) *RecursiveAnchorBuilder {
+	return b.with(b.query.GroupBy(exprs...))
+}
+func (b *RecursiveAnchorBuilder) Having(conds ...BoolExpr) *RecursiveAnchorBuilder {
+	return b.with(b.query.Having(conds...))
+}
+func (b *RecursiveAnchorBuilder) Distinct() *RecursiveAnchorBuilder {
+	return b.with(b.query.Distinct())
 }
