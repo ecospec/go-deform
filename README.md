@@ -58,9 +58,10 @@ so a base query can be safely branched and reused.
 
 ## Performance
 
-go-deform builds queries 2–6× faster than squirrel, goqu, jet and gorm, and
-reads 1000 rows within 20% of hand-written `database/sql`. See
-[BENCHMARKS.md](BENCHMARKS.md) for methodology and reproduction.
+go-deform builds queries 1.4–1.7× faster than bun and 3.5–8.5× faster than
+squirrel, goqu, jet and gorm, and reads 1000 rows within 4% of hand-written
+`database/sql`. See [BENCHMARKS.md](BENCHMARKS.md) for methodology and
+reproduction.
 
 ## Development
 

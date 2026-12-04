@@ -4,37 +4,37 @@ pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
                                   │    before     │                after                 │
                                   │    sec/op     │    sec/op     vs base                │
-SelectBuild_Simple-10                655.5n ±  8%   354.4n ±  9%  -45.94% (p=0.000 n=10)
-SelectBuild_ComplexCTELateral-10     2.018µ ± 22%   1.324µ ± 10%  -34.37% (p=0.000 n=10)
-SelectScan_1000Rows-10               28.92µ ± 10%   29.95µ ± 36%        ~ (p=0.089 n=10)
-SelectIter_1000Rows-10               20.49µ ±  5%   21.60µ ±  8%   +5.40% (p=0.004 n=10)
-SelectConstructAndBuild_Simple-10   1271.5n ±  7%   801.3n ± 20%  -36.98% (p=0.000 n=10)
-InsertConstructAndBuild-10           949.1n ± 14%   687.7n ± 31%  -27.55% (p=0.002 n=10)
-UpdateConstructAndBuild-10           879.9n ± 13%   606.0n ± 11%  -31.12% (p=0.000 n=10)
-HandWrittenScan_1000Rows-10          40.36µ ± 16%   39.25µ ± 16%        ~ (p=0.436 n=10)
-geomean                              3.679µ         2.818µ        -23.41%
+SelectBuild_Simple-10                600.2n ± 18%   257.6n ± 15%  -57.08% (p=0.000 n=10)
+SelectBuild_ComplexCTELateral-10     1.902µ ± 29%   1.065µ ±  7%  -44.03% (p=0.000 n=10)
+SelectScan_1000Rows-10               26.45µ ± 11%   15.09µ ± 10%  -42.94% (p=0.000 n=10)
+SelectIter_1000Rows-10              19.181µ ± 15%   8.439µ ±  6%  -56.01% (p=0.000 n=10)
+SelectConstructAndBuild_Simple-10   1129.0n ± 16%   512.1n ±  4%  -54.64% (p=0.000 n=10)
+InsertConstructAndBuild-10           874.3n ± 16%   308.1n ± 11%  -64.76% (p=0.000 n=10)
+UpdateConstructAndBuild-10           841.2n ± 14%   358.2n ± 14%  -57.42% (p=0.000 n=10)
+HandWrittenScan_1000Rows-10          33.86µ ± 11%   35.74µ ±  7%        ~ (p=0.436 n=10)
+geomean                              3.361µ         1.702µ        -49.35%
 
                                   │    before    │                after                 │
                                   │     B/op     │     B/op      vs base                │
 SelectBuild_Simple-10                 656.0 ± 0%     208.0 ± 0%  -68.29% (p=0.000 n=10)
 SelectBuild_ComplexCTELateral-10     2256.0 ± 0%     832.0 ± 0%  -63.12% (p=0.000 n=10)
-SelectScan_1000Rows-10              69.52Ki ± 0%   69.10Ki ± 0%   -0.60% (p=0.000 n=10)
-SelectIter_1000Rows-10                912.0 ± 0%     480.0 ± 0%  -47.37% (p=0.000 n=10)
-SelectConstructAndBuild_Simple-10   2.000Ki ± 0%   1.617Ki ± 0%  -19.14% (p=0.000 n=10)
-InsertConstructAndBuild-10          1.625Ki ± 0%   1.070Ki ± 0%  -34.13% (p=0.000 n=10)
-UpdateConstructAndBuild-10          1.609Ki ± 0%   1.016Ki ± 0%  -36.89% (p=0.000 n=10)
+SelectScan_1000Rows-10              69.52Ki ± 0%   68.76Ki ± 0%   -1.10% (p=0.000 n=10)
+SelectIter_1000Rows-10               912.00 ± 0%     96.00 ± 0%  -89.47% (p=0.000 n=10)
+SelectConstructAndBuild_Simple-10    2048.0 ± 0%     952.0 ± 0%  -53.52% (p=0.000 n=10)
+InsertConstructAndBuild-10           1664.0 ± 0%     680.0 ± 0%  -59.13% (p=0.000 n=10)
+UpdateConstructAndBuild-10           1648.0 ± 0%     688.0 ± 0%  -58.25% (p=0.000 n=10)
 HandWrittenScan_1000Rows-10         146.7Ki ± 0%   146.7Ki ± 0%        ~ (p=1.000 n=10)
-geomean                             4.012Ki        2.469Ki       -38.46%
+geomean                             4.012Ki        1.684Ki       -58.02%
 
                                   │   before    │                 after                 │
                                   │  allocs/op  │  allocs/op   vs base                  │
 SelectBuild_Simple-10                6.000 ± 0%    2.000 ± 0%  -66.67% (p=0.000 n=10)
 SelectBuild_ComplexCTELateral-10    15.000 ± 0%    3.000 ± 0%  -80.00% (p=0.000 n=10)
-SelectScan_1000Rows-10               24.00 ± 0%    21.00 ± 0%  -12.50% (p=0.000 n=10)
-SelectIter_1000Rows-10               13.00 ± 0%    10.00 ± 0%  -23.08% (p=0.000 n=10)
-SelectConstructAndBuild_Simple-10    32.00 ± 0%    14.00 ± 0%  -56.25% (p=0.000 n=10)
-InsertConstructAndBuild-10           28.00 ± 0%    17.00 ± 0%  -39.29% (p=0.000 n=10)
-UpdateConstructAndBuild-10           26.00 ± 0%    15.00 ± 0%  -42.31% (p=0.000 n=10)
+SelectScan_1000Rows-10               24.00 ± 0%    13.00 ± 0%  -45.83% (p=0.000 n=10)
+SelectIter_1000Rows-10              13.000 ± 0%    2.000 ± 0%  -84.62% (p=0.000 n=10)
+SelectConstructAndBuild_Simple-10    32.00 ± 0%    10.00 ± 0%  -68.75% (p=0.000 n=10)
+InsertConstructAndBuild-10           28.00 ± 0%    10.00 ± 0%  -64.29% (p=0.000 n=10)
+UpdateConstructAndBuild-10           26.00 ± 0%    11.00 ± 0%  -57.69% (p=0.000 n=10)
 HandWrittenScan_1000Rows-10         2.012k ± 0%   2.012k ± 0%        ~ (p=1.000 n=10) ¹
-geomean                              32.73         17.56       -46.34%
+geomean                              32.73         11.68       -64.33%
 ¹ all samples are equal
