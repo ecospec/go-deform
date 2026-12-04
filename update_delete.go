@@ -146,7 +146,7 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 			return fmt.Errorf("deform: JOIN requires a table source")
 		}
 	}
-	defer w.PushScope()()
+	defer w.PopScope(w.PushScope())
 	w.Check(appendCTEs(w, q.ctes))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"
@@ -253,7 +253,7 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 	if multi && !w.Dialect().SupportsDeleteUsing() {
 		return ErrUnsupportedByDialect
 	}
-	defer w.PushScope()()
+	defer w.PopScope(w.PushScope())
 	w.Check(appendCTEs(w, q.ctes))
 	q.registerTables(w)
 	mysql := w.Dialect().Name() == "mysql"

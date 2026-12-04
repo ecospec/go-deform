@@ -180,3 +180,46 @@ func BenchmarkSelectIter_1000Rows(b *testing.B) {
 		}
 	}
 }
+
+// Realistic request path: construct a fresh query with new parameters, then compile.
+func BenchmarkSelectConstructAndBuild_Simple(b *testing.B) {
+	builder := deform.NewBuilder(postgres.New())
+	b.ReportAllocs()
+	var i int64
+	for b.Loop() {
+		i++
+		q := builder.Select(func(r *deform.Row) benchUserRow {
+			return benchUserRow{ID: r.Get(benchUsers.ID), Name: r.Get(benchUsers.Name), Balance: r.Get(benchUsers.Balance)}
+		}).From(benchUsers).Where(benchUsers.ID.Eq(i), benchUsers.Balance.Gt(100)).OrderBy(benchUsers.ID.Desc()).Limit(20)
+		sql, args, err := q.ToSQL()
+		if err != nil || sql == "" || len(args) != 2 {
+			b.Fatalf("unexpected: %q %v %v", sql, args, err)
+		}
+	}
+}
+
+func BenchmarkInsertConstructAndBuild(b *testing.B) {
+	builder := deform.NewBuilder(postgres.New())
+	b.ReportAllocs()
+	var i int64
+	for b.Loop() {
+		i++
+		sql, args, err := builder.Insert(benchUsers).Set(benchUsers.DeptID, i).Set(benchUsers.Name, "alice").Set(benchUsers.Balance, 100).ToSQL()
+		if err != nil || sql == "" || len(args) != 3 {
+			b.Fatalf("unexpected: %q %v %v", sql, args, err)
+		}
+	}
+}
+
+func BenchmarkUpdateConstructAndBuild(b *testing.B) {
+	builder := deform.NewBuilder(postgres.New())
+	b.ReportAllocs()
+	var i int64
+	for b.Loop() {
+		i++
+		sql, args, err := builder.Update(benchUsers).Set(benchUsers.Name, "bob").Set(benchUsers.Balance, i).Where(benchUsers.ID.Eq(i)).ToSQL()
+		if err != nil || sql == "" || len(args) != 3 {
+			b.Fatalf("unexpected: %q %v %v", sql, args, err)
+		}
+	}
+}

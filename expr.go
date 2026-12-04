@@ -214,7 +214,7 @@ type rawNode struct {
 
 func (r rawNode) appendOperandSQL(w *ast.Writer) error {
 	w.WriteByte('(')
-	w.Append(r)
+	w.Check(r.AppendSQL(w))
 	w.WriteByte(')')
 	return nil
 }

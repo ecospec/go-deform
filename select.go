@@ -115,7 +115,7 @@ func (q *SelectQuery[R]) ToSQL() (string, []any, error) {
 }
 
 func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
-	defer w.PushScope()()
+	defer w.PopScope(w.PushScope())
 	w.Check(appendCTEs(w, q.ctes))
 	w.Check(q.appendSetSQL(w, len(q.setOps)))
 	return q.appendSelectTail(w)
@@ -226,7 +226,7 @@ func appendSQLList[N ast.Node](w *ast.Writer, nodes []N) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		w.Append(node)
+		w.Check(node.AppendSQL(w))
 	}
 	return nil
 }

@@ -96,7 +96,7 @@ func (q *SelectQuery[R]) appendOrders(w *ast.Writer) error {
 				order.expr = ast.NodeFunc(func(w *ast.Writer) error { w.Dialect().WriteIdent(w, name); return nil })
 			}
 		}
-		w.Append(order)
+		w.Check(order.AppendSQL(w))
 	}
 	return nil
 }

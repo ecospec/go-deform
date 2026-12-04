@@ -255,7 +255,7 @@ func (e ScalarExpr[V]) ILike(pattern string) BoolExpr {
 			return compare(e, " ILIKE ", Val(pattern)).AppendSQL(w)
 		}
 		w.WriteString("LOWER(")
-		w.Append(e)
+		w.Check(e.AppendSQL(w))
 		w.WriteString(") LIKE LOWER(")
 		w.AddArg(pattern)
 		w.WriteByte(')')
@@ -282,7 +282,7 @@ func (e ScalarExpr[V]) arithmetic(op string, rhs Expr[V]) ScalarExpr[V] {
 // As assigns a projection alias, quoted by the active dialect.
 func (e ScalarExpr[V]) As(alias string) ScalarExpr[V] {
 	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
-		w.Append(e)
+		w.Check(e.AppendSQL(w))
 		w.WriteString(" AS ")
 		w.Dialect().WriteIdent(w, alias)
 		return nil

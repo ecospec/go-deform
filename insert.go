@@ -143,7 +143,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if mysql && len(q.ctes) > 0 && q.source == nil {
 		return ErrUnsupportedByDialect
 	}
-	defer w.PushScope()()
+	defer w.PopScope(w.PushScope())
 	if !mysql {
 		w.Check(appendCTEs(w, q.ctes))
 	}

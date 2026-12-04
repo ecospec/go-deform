@@ -230,10 +230,10 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		return fmt.Errorf("deform: RETURNING requires a projection")
 	}
 	w.Append(query)
-	defer w.PushScope()()
+	defer w.PopScope(w.PushScope())
 	if w.Dialect().Name() == "sqlite" {
 		// SQLite RETURNING only allows unqualified column references of the modified table.
-		defer w.PushUnqualifiedColumns()()
+		defer w.PopScope(w.PushUnqualifiedColumns())
 	} else {
 		q.query.registerTables(w)
 	}

@@ -1,7 +1,6 @@
 package ast
 
 import (
-	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,16 +15,22 @@ type Writer struct {
 	buf             []byte
 	args            []any
 	dialect         DialectSpec
-	tables          map[string]tableSchemas
+	tables          []tableEntry // scope stack; the last entry for a name wins
 	unqualifiedCols bool
 	err             error
 	// SchemaOverride supplies a default for tables with no explicit schema.
 	SchemaOverride string
 }
 
-type tableSchemas struct {
-	schema    string
-	collision bool
+type tableEntry struct {
+	name, schema string
+	collision    bool
+}
+
+// Scope is the saved state restored by PopScope.
+type Scope struct {
+	tables          int
+	unqualifiedCols bool
 }
 
 func (w *Writer) Dialect() DialectSpec { return w.dialect }
@@ -81,23 +86,36 @@ func (w *Writer) WriteTableIdent(ident TableIdent) {
 
 // PushScope isolates inner table registrations from leaking outward while
 // inheriting outer scope collisions for correlated subqueries.
-func (w *Writer) PushScope() func() {
-	prev := w.tables
-	prevUnqual := w.unqualifiedCols
-	w.tables = maps.Clone(prev)
+func (w *Writer) PushScope() Scope {
+	prev := Scope{tables: len(w.tables), unqualifiedCols: w.unqualifiedCols}
 	w.unqualifiedCols = false
-	return func() {
-		w.tables = prev
-		w.unqualifiedCols = prevUnqual
-	}
+	return prev
+}
+
+// PopScope drops registrations made since the matching PushScope.
+func (w *Writer) PopScope(s Scope) {
+	clear(w.tables[s.tables:])
+	w.tables = w.tables[:s.tables]
+	w.unqualifiedCols = s.unqualifiedCols
 }
 
 // PushUnqualifiedColumns forces column references in the current clause (such
 // as SQLite RETURNING) to emit bare column names without table or schema prefixes.
-func (w *Writer) PushUnqualifiedColumns() func() {
-	prev := w.unqualifiedCols
+func (w *Writer) PushUnqualifiedColumns() Scope {
+	prev := Scope{tables: len(w.tables), unqualifiedCols: w.unqualifiedCols}
 	w.unqualifiedCols = true
-	return func() { w.unqualifiedCols = prev }
+	return prev
+}
+
+// lookupTable finds the innermost registration; case folding conservatively
+// also disambiguates case-insensitive dialects.
+func (w *Writer) lookupTable(table string) (tableEntry, bool) {
+	for i := len(w.tables) - 1; i >= 0; i-- {
+		if strings.EqualFold(w.tables[i].name, table) {
+			return w.tables[i], true
+		}
+	}
+	return tableEntry{}, false
 }
 
 func (w *Writer) RegisterTable(ident TableIdent) {
@@ -105,18 +123,15 @@ func (w *Writer) RegisterTable(ident TableIdent) {
 		return
 	}
 	schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
-	// Case folding conservatively also disambiguates case-insensitive dialects.
-	table = strings.ToLower(table)
-	if w.tables == nil {
-		w.tables = make(map[string]tableSchemas)
-	}
-	seen, ok := w.tables[table]
-	if !ok {
-		seen.schema = schema
-	} else if seen.schema != schema {
+	seen, ok := w.lookupTable(table)
+	switch {
+	case !ok:
+		w.tables = append(w.tables, tableEntry{name: table, schema: schema})
+	case seen.schema != schema && !seen.collision:
+		// Shadow rather than mutate so an enclosing scope keeps its own view.
 		seen.collision = true
+		w.tables = append(w.tables, seen)
 	}
-	w.tables[table] = seen
 }
 
 func (w *Writer) WriteColumnRef(ident TableIdent, col string) {
@@ -128,7 +143,7 @@ func (w *Writer) WriteColumnRef(ident TableIdent, col string) {
 		w.dialect.WriteIdent(w, ident.Alias)
 	} else {
 		schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
-		if schema != "" && w.tables[strings.ToLower(table)].collision {
+		if seen, _ := w.lookupTable(table); schema != "" && seen.collision {
 			w.dialect.WriteIdent(w, schema)
 			w.WriteByte('.')
 		}
@@ -151,18 +166,26 @@ func CompileWithSchema(d DialectSpec, schemaOverride string, root Node) (string,
 	if w.err != nil {
 		return "", nil, w.err
 	}
-	return string(w.buf), w.args, nil
+	// Arguments accumulate in pooled scratch space; the caller gets an exact copy.
+	var args []any
+	if len(w.args) > 0 {
+		args = make([]any, len(w.args))
+		copy(args, w.args)
+	}
+	return string(w.buf), args, nil
 }
 
 func (w *Writer) release() {
-	w.args = nil // The returned argument slice belongs to the caller, never the pool.
+	clear(w.args)
+	w.args = w.args[:0]
 	w.dialect = nil
 	w.SchemaOverride = ""
 	w.unqualifiedCols = false
 	w.err = nil
 	clear(w.tables)
-	if cap(w.buf) > 65536 {
-		w.buf = nil
+	w.tables = w.tables[:0]
+	if cap(w.buf) > 65536 || cap(w.args) > 4096 {
+		w.buf, w.args = nil, nil // let oversized scratch space be collected
 		return
 	}
 	w.buf = w.buf[:0]

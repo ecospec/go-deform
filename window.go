@@ -108,7 +108,7 @@ type overNode struct {
 func (o overNode) AppendSQL(w *ast.Writer) error {
 	w.Append(o.expr)
 	w.WriteString(" OVER (")
-	w.Append(o.spec)
+	w.Check(o.spec.AppendSQL(w))
 	w.WriteByte(')')
 	return nil
 }
@@ -204,7 +204,7 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			w.Append(o)
+			w.Check(o.AppendSQL(w))
 		}
 	}
 	if s.frame != "" {
