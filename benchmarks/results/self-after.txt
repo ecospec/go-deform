@@ -2,129 +2,129 @@ goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4338090	       279.2 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1076 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   81901	     14869 ns/op	   70407 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  144746	      8301 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2351110	       510.0 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3455163	       342.5 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3404332	       457.8 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   29601	     45073 ns/op	  150257 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4483202	       271.7 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	  939711	      1191 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   77852	     17055 ns/op	   70406 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  141259	      8496 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2227698	       547.6 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3966735	       325.3 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3244946	       377.6 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   29786	     40507 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4655678	       256.5 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1060 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   81129	     14935 ns/op	   70408 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  143665	      8396 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2336619	       516.7 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3939814	       302.2 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3499239	       342.1 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   33146	     34515 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4400024	       271.9 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1088 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   74840	     17894 ns/op	   70406 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  136177	      9600 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2180998	       570.4 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 2946398	       377.1 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3114822	       373.0 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   28225	     41269 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4665160	       254.2 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1061 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   80743	     14982 ns/op	   70408 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  144970	      8273 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2343782	       509.6 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3955172	       299.6 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3506894	       338.1 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   36223	     33251 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 3793100	       335.9 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1157 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   73191	     16472 ns/op	   70406 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  141184	      9606 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2215214	       554.9 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3747602	       328.4 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3225795	       370.4 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   32378	     36697 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4636261	       257.5 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1062 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   78946	     15057 ns/op	   70407 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  145354	      8295 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2364698	       511.3 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3981882	       307.3 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3439580	       349.5 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   36044	     34606 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4182464	       283.2 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1094 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   73257	     19158 ns/op	   70406 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  125962	      8772 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2261625	       538.6 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3312562	       329.4 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3325818	       360.6 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   32607	     36881 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4731543	       253.3 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1067 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   80253	     14914 ns/op	   70406 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  140098	      8481 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2334819	       510.6 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 4033382	       298.2 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3539593	       338.5 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   36486	     33272 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4394248	       298.8 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	  852435	      1307 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   65170	     17038 ns/op	   70406 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  139825	      9184 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2196478	       585.1 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3638523	       351.9 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3265336	       370.2 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   28251	     42357 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4615051	       257.7 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1062 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   80235	     16440 ns/op	   70407 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  142038	      8512 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2384575	       531.2 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3884714	       305.2 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3500172	       368.3 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   33364	     36465 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4042842	       318.7 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	  825600	      1271 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   60170	     17922 ns/op	   70405 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  120120	      8726 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2259698	       538.2 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3838483	       346.2 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3352416	       363.1 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   31722	     37066 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4669050	       255.8 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1061 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   80896	     15123 ns/op	   70407 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  145486	      8274 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2363030	       510.1 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3982261	       308.9 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3566241	       338.6 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   36717	     36194 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4492990	       273.6 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1126 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   74658	     16396 ns/op	   70405 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  142028	      8561 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 1530948	       738.4 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3399602	       354.0 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3305605	       375.0 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   30253	     38942 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4505073	       297.5 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1083 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   81126	     15196 ns/op	   70408 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  143680	      8529 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2296328	       513.0 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3962564	       322.2 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 2891514	       407.8 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   30592	     35615 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4492832	       263.6 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1100 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   77599	     15622 ns/op	   70405 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  131647	      8746 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2225839	       538.3 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3769672	       322.8 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 2730181	       387.3 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   27061	     43739 ns/op	  150256 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4641798	       264.7 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1138 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   77779	     16550 ns/op	   70406 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  142518	      8956 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 2344261	       516.1 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 3577972	       316.0 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 3404914	       366.9 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   32481	     35861 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4376364	       267.5 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1095 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   75807	     15879 ns/op	   70404 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  139204	      8647 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2262817	       527.2 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3886525	       317.4 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 3291530	       358.1 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   32536	     59519 ns/op	  150257 B/op	    2012 allocs/op
 PASS
 goos: darwin
 goarch: arm64
 pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
-BenchmarkSelectBuild_Simple-10                	 4574391	       426.1 ns/op	     208 B/op	       2 allocs/op
-BenchmarkSelectBuild_ComplexCTELateral-10     	  972238	      1211 ns/op	     832 B/op	       3 allocs/op
-BenchmarkSelectScan_1000Rows-10               	   76753	     21256 ns/op	   70405 B/op	      13 allocs/op
-BenchmarkSelectIter_1000Rows-10               	  141243	     12055 ns/op	      96 B/op	       2 allocs/op
-BenchmarkSelectConstructAndBuild_Simple-10    	 1456510	       873.9 ns/op	     952 B/op	      10 allocs/op
-BenchmarkInsertConstructAndBuild-10           	 2536728	       402.0 ns/op	     680 B/op	      10 allocs/op
-BenchmarkUpdateConstructAndBuild-10           	 2750110	       399.3 ns/op	     688 B/op	      11 allocs/op
-BenchmarkHandWrittenScan_1000Rows-10          	   31122	     37625 ns/op	  150256 B/op	    2012 allocs/op
+BenchmarkSelectBuild_Simple-10                	 4488165	       266.5 ns/op	     208 B/op	       2 allocs/op
+BenchmarkSelectBuild_ComplexCTELateral-10     	 1000000	      1104 ns/op	     832 B/op	       3 allocs/op
+BenchmarkSelectScan_1000Rows-10               	   74602	     15983 ns/op	   70404 B/op	      13 allocs/op
+BenchmarkSelectIter_1000Rows-10               	  139376	      8878 ns/op	      96 B/op	       2 allocs/op
+BenchmarkSelectConstructAndBuild_Simple-10    	 2254702	       537.2 ns/op	     952 B/op	      10 allocs/op
+BenchmarkInsertConstructAndBuild-10           	 3800256	       325.1 ns/op	     680 B/op	      10 allocs/op
+BenchmarkUpdateConstructAndBuild-10           	 2430248	       422.2 ns/op	     688 B/op	      11 allocs/op
+BenchmarkHandWrittenScan_1000Rows-10          	   32898	     37607 ns/op	  150256 B/op	    2012 allocs/op
 PASS

@@ -47,6 +47,8 @@ so a base query can be safely branched and reused.
   `ON CONFLICT` / `ON DUPLICATE KEY`, `RETURNING`
 - Typed JSON columns and path expressions, `Raw` escape hatches
 - `Count` and `Page`, streaming with `Iter`
+- Precompiled parameterized query templates (`CompileSelect` / `CompileExec` /
+  `CompileReturning`) with optional database-level `.Prepare(ctx)` statements
 - Context-propagated transactions with savepoints, hooks for observability
 - PostgreSQL, MySQL and SQLite dialects
 
@@ -58,10 +60,11 @@ so a base query can be safely branched and reused.
 
 ## Performance
 
-go-deform builds queries 1.4–1.7× faster than bun and 3.5–8.5× faster than
-squirrel, goqu, jet and gorm, and reads 1000 rows within 4% of hand-written
-`database/sql`. See [BENCHMARKS.md](BENCHMARKS.md) for methodology and
-reproduction.
+go-deform builds queries 3.2–8.0× faster than squirrel, goqu, jet and gorm (and
+up to 2.0× faster than bun), reads 1000 rows on par with hand-written
+`database/sql`, and with `CompileSelect` executes single-row queries in 597 ns
+(faster than prepared `sqlx`, `bun`, and `gorm`). See
+[BENCHMARKS.md](BENCHMARKS.md) for methodology and reproduction.
 
 ## Development
 

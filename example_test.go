@@ -36,3 +36,17 @@ func Example() {
 	// SELECT "users"."id", "users"."name", "users"."manager_id" FROM "auth"."users" WHERE "users"."balance" > $1 ORDER BY "users"."id" DESC LIMIT 20 [100]
 	// UPDATE "auth"."users" SET "balance" = $1 WHERE "users"."id" = $2 [0 7]
 }
+
+func ExampleCompileSelect() {
+	db := deform.NewBuilder(postgres.New())
+
+	findByBalance := deform.MustCompileSelect(func(minBal *deform.Params[int64]) *deform.SelectQuery[UserView] {
+		return db.Select(func(r *deform.Row) UserView {
+			return UserView{ID: r.Get(Users.ID), Name: r.Get(Users.Name), Manager: r.GetPtr(Users.ManagerID)}
+		}).From(Users).Where(Users.Balance.GtExpr(minBal.Value())).Limit(20)
+	})
+	sql, args := findByBalance.Bind(500) // findByBalance.All(ctx, 500) or findByBalance.Prepare(ctx)
+	fmt.Println(sql, args)
+	// Output:
+	// SELECT "users"."id", "users"."name", "users"."manager_id" FROM "auth"."users" WHERE "users"."balance" > $1 LIMIT 20 [500]
+}

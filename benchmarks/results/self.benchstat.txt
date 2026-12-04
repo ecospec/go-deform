@@ -4,15 +4,15 @@ pkg: github.com/ecospec/go-deform
 cpu: Apple M1 Max
                                   │    before     │                after                 │
                                   │    sec/op     │    sec/op     vs base                │
-SelectBuild_Simple-10                600.2n ± 18%   257.6n ± 15%  -57.08% (p=0.000 n=10)
-SelectBuild_ComplexCTELateral-10     1.902µ ± 29%   1.065µ ±  7%  -44.03% (p=0.000 n=10)
-SelectScan_1000Rows-10               26.45µ ± 11%   15.09µ ± 10%  -42.94% (p=0.000 n=10)
-SelectIter_1000Rows-10              19.181µ ± 15%   8.439µ ±  6%  -56.01% (p=0.000 n=10)
-SelectConstructAndBuild_Simple-10   1129.0n ± 16%   512.1n ±  4%  -54.64% (p=0.000 n=10)
-InsertConstructAndBuild-10           874.3n ± 16%   308.1n ± 11%  -64.76% (p=0.000 n=10)
-UpdateConstructAndBuild-10           841.2n ± 14%   358.2n ± 14%  -57.42% (p=0.000 n=10)
-HandWrittenScan_1000Rows-10          33.86µ ± 11%   35.74µ ±  7%        ~ (p=0.436 n=10)
-geomean                              3.361µ         1.702µ        -49.35%
+SelectBuild_Simple-10                624.0n ±  4%   272.8n ± 17%  -56.29% (p=0.000 n=10)
+SelectBuild_ComplexCTELateral-10     1.983µ ±  2%   1.115µ ± 14%  -43.76% (p=0.000 n=10)
+SelectScan_1000Rows-10               28.65µ ±  3%   16.76µ ±  7%  -41.53% (p=0.000 n=10)
+SelectIter_1000Rows-10              19.697µ ±  8%   8.759µ ± 10%  -55.53% (p=0.000 n=10)
+SelectConstructAndBuild_Simple-10   1187.5n ±  5%   543.1n ±  8%  -54.27% (p=0.000 n=10)
+InsertConstructAndBuild-10           914.1n ±  9%   328.9n ±  8%  -64.02% (p=0.000 n=10)
+UpdateConstructAndBuild-10           877.2n ± 13%   371.7n ±  4%  -57.62% (p=0.000 n=10)
+HandWrittenScan_1000Rows-10          39.21µ ±  4%   39.72µ ± 10%        ~ (p=0.912 n=10)
+geomean                              3.565µ         1.815µ        -49.08%
 
                                   │    before    │                after                 │
                                   │     B/op     │     B/op      vs base                │
