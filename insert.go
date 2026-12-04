@@ -114,6 +114,7 @@ type insertState struct {
 	writeBase
 	cols     []ColumnRef
 	rows     [][]ast.Node
+	values   []ast.Node // the single row of an InsertQuery
 	source   ast.Node
 	conflict *conflictClause
 }
@@ -136,7 +137,11 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if q.table == nil {
 		return fmt.Errorf("deform: INSERT requires a target table")
 	}
-	if len(q.cols) == 0 || (q.source == nil && len(q.rows) == 0) {
+	rows := q.rows
+	if q.values != nil {
+		rows = [][]ast.Node{q.values}
+	}
+	if len(q.cols) == 0 || (q.source == nil && len(rows) == 0) {
 		return ErrEmptyValues
 	}
 	mysql := w.Dialect().Name() == "mysql"
@@ -178,7 +183,7 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		}
 	} else {
 		w.WriteString("VALUES ")
-		for i, row := range q.rows {
+		for i, row := range rows {
 			if len(row) != len(q.cols) {
 				return fmt.Errorf("deform: batch rows must write identical columns in the same order")
 			}
@@ -209,14 +214,10 @@ func (q *InsertQuery) set(col ColumnRef, expr ast.Node) *InsertQuery {
 		return &clone
 	}
 	clone.cols = append(ast.CloneSlice(q.cols), col)
-	var values []ast.Node
-	if len(q.rows) > 0 {
-		values = q.rows[0]
-	}
-	clone.rows = [][]ast.Node{append(ast.CloneSlice(values), expr)}
+	clone.values = append(ast.CloneSlice(q.values), expr)
 	return &clone
 }
-func (q *InsertQuery) Set[V any](col WritableCol[V], val V) *InsertQuery { return q.set(col, Val(val)) }
+func (q *InsertQuery) Set[V any](col WritableCol[V], val V) *InsertQuery { return q.set(col, Val(val).node) }
 func (q *InsertQuery) SetOpt[V any](col WritableCol[V], ptr *V) *InsertQuery {
 	if ptr != nil {
 		return q.Set(col, *ptr)
@@ -257,7 +258,7 @@ func (w *RowWriter) set(col ColumnRef, expr ast.Node) {
 	w.cols = append(ast.CloneSlice(w.cols), col)
 	w.values = append(ast.CloneSlice(w.values), expr)
 }
-func (w *RowWriter) Set[V any](col WritableCol[V], val V) { w.set(col, Val(val)) }
+func (w *RowWriter) Set[V any](col WritableCol[V], val V) { w.set(col, Val(val).node) }
 func (w *RowWriter) SetOpt[V any](col WritableCol[V], ptr *V) {
 	if ptr == nil {
 		w.set(col, nullValue())

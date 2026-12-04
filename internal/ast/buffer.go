@@ -18,8 +18,19 @@ type Writer struct {
 	tables          []tableEntry // scope stack; the last entry for a name wins
 	unqualifiedCols bool
 	err             error
+	gen             uint32 // bumped whenever column qualification may change
+	ref             refCache
 	// SchemaOverride supplies a default for tables with no explicit schema.
 	SchemaOverride string
+}
+
+// refCache remembers where the previous column's table qualifier was written,
+// so consecutive columns of one table copy those bytes instead of re-resolving.
+type refCache struct {
+	ident      TableIdent
+	override   string
+	gen        uint32
+	start, end int
 }
 
 type tableEntry struct {
@@ -87,6 +98,7 @@ func (w *Writer) WriteTableIdent(ident TableIdent) {
 // PushScope isolates inner table registrations from leaking outward while
 // inheriting outer scope collisions for correlated subqueries.
 func (w *Writer) PushScope() Scope {
+	w.gen++
 	prev := Scope{tables: len(w.tables), unqualifiedCols: w.unqualifiedCols}
 	w.unqualifiedCols = false
 	return prev
@@ -94,6 +106,7 @@ func (w *Writer) PushScope() Scope {
 
 // PopScope drops registrations made since the matching PushScope.
 func (w *Writer) PopScope(s Scope) {
+	w.gen++
 	clear(w.tables[s.tables:])
 	w.tables = w.tables[:s.tables]
 	w.unqualifiedCols = s.unqualifiedCols
@@ -102,6 +115,7 @@ func (w *Writer) PopScope(s Scope) {
 // PushUnqualifiedColumns forces column references in the current clause (such
 // as SQLite RETURNING) to emit bare column names without table or schema prefixes.
 func (w *Writer) PushUnqualifiedColumns() Scope {
+	w.gen++
 	prev := Scope{tables: len(w.tables), unqualifiedCols: w.unqualifiedCols}
 	w.unqualifiedCols = true
 	return prev
@@ -124,6 +138,7 @@ func (w *Writer) RegisterTable(ident TableIdent) {
 	}
 	schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
 	seen, ok := w.lookupTable(table)
+	w.gen++
 	switch {
 	case !ok:
 		w.tables = append(w.tables, tableEntry{name: table, schema: schema})
@@ -139,17 +154,23 @@ func (w *Writer) WriteColumnRef(ident TableIdent, col string) {
 		w.dialect.WriteIdent(w, col)
 		return
 	}
-	if ident.Alias != "" {
-		w.dialect.WriteIdent(w, ident.Alias)
+	if c := &w.ref; c.gen == w.gen && c.ident == ident && c.override == w.SchemaOverride && c.end > c.start {
+		w.buf = append(w.buf, w.buf[c.start:c.end]...)
 	} else {
-		schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
-		if seen, _ := w.lookupTable(table); schema != "" && seen.collision {
-			w.dialect.WriteIdent(w, schema)
-			w.WriteByte('.')
+		start := len(w.buf)
+		if ident.Alias != "" {
+			w.dialect.WriteIdent(w, ident.Alias)
+		} else {
+			schema, table := w.dialect.TableQualifier(w.ResolveTableSchema(ident), ident.Name)
+			if seen, _ := w.lookupTable(table); schema != "" && seen.collision {
+				w.dialect.WriteIdent(w, schema)
+				w.WriteByte('.')
+			}
+			w.dialect.WriteIdent(w, table)
 		}
-		w.dialect.WriteIdent(w, table)
+		w.WriteByte('.')
+		*c = refCache{ident: ident, override: w.SchemaOverride, gen: w.gen, start: start, end: len(w.buf)}
 	}
-	w.WriteByte('.')
 	w.dialect.WriteIdent(w, col)
 }
 
@@ -182,6 +203,7 @@ func (w *Writer) release() {
 	w.SchemaOverride = ""
 	w.unqualifiedCols = false
 	w.err = nil
+	w.ref = refCache{}
 	clear(w.tables)
 	w.tables = w.tables[:0]
 	if cap(w.buf) > 65536 || cap(w.args) > 4096 {

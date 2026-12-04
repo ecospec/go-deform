@@ -22,7 +22,7 @@ type SelectQuery[R any] struct {
 	setOps                        []selectSetOp
 	fn                            func(*Row) R
 	columns                       []ast.Node
-	factories                     []func() scanSlot
+	factories                     []slotFactory
 	from                          TableSource
 	joins                         []selectJoin
 	where, having                 BoolExpr
@@ -34,8 +34,7 @@ type SelectQuery[R any] struct {
 }
 
 func (c *Client) Select[R any](fn func(*Row) R) *SelectQuery[R] {
-	plan := &Row{mode: modePlan}
-	fn(plan)
+	plan := newPlan(fn)
 	return &SelectQuery[R]{client: c, ctes: ast.CloneSlice(c.withCTEs), fn: fn, columns: plan.exprs, factories: plan.factories}
 }
 

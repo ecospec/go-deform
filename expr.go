@@ -36,27 +36,31 @@ func appendOperand(w *ast.Writer, node ast.Node) error {
 }
 
 func compare(lhs ast.Node, op string, rhs ast.Node) BoolExpr {
-	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, lhs))
-		w.WriteString(op)
-		return appendOperand(w, rhs)
-	})
+	return boolSQL(func(w *ast.Writer) error { writeCompare(w, lhs, op, rhs); return nil })
+}
+func writeCompare(w *ast.Writer, lhs ast.Node, op string, rhs ast.Node) {
+	w.Check(appendOperand(w, lhs))
+	w.WriteString(op)
+	w.Check(appendOperand(w, rhs))
 }
 
 func And(conds ...BoolExpr) BoolExpr { return joinConditions(" AND ", conds) }
 func Or(conds ...BoolExpr) BoolExpr  { return joinConditions(" OR ", conds) }
 func joinConditions(op string, conds []BoolExpr) BoolExpr {
-	filtered := make([]BoolExpr, 0, len(conds))
+	n, last := 0, BoolExpr(NoOpCond{})
+	for _, c := range conds {
+		if !isNoOp(c) {
+			n, last = n+1, c
+		}
+	}
+	if n <= 1 { // no allocation when there is nothing to combine
+		return last
+	}
+	filtered := make([]BoolExpr, 0, n)
 	for _, c := range conds {
 		if !isNoOp(c) {
 			filtered = append(filtered, c)
 		}
-	}
-	if len(filtered) == 0 {
-		return NoOpCond{}
-	}
-	if len(filtered) == 1 {
-		return filtered[0]
 	}
 	return boolSQL(func(w *ast.Writer) error {
 		w.WriteByte('(')

@@ -23,6 +23,13 @@ type scanSlot interface {
 
 type valueSlot[V any] struct{ value V }
 
+// slotFactory values are zero-size slotOf[V]{} stamps; storing one in an
+// interface does not allocate, unlike a closure capturing the generic dictionary.
+type slotFactory interface{ newSlot() scanSlot }
+type slotOf[V any] struct{}
+
+func (slotOf[V]) newSlot() scanSlot { return new(valueSlot[V]) }
+
 func (s *valueSlot[V]) reset()          { var zero V; s.value = zero }
 func (s *valueSlot[V]) scanTarget() any { return &s.value }
 
@@ -31,17 +38,32 @@ func (s *valueSlot[V]) scanTarget() any { return &s.value }
 type Row struct {
 	mode      rowMode
 	exprs     []ast.Node
-	factories []func() scanSlot
+	factories []slotFactory
 	slots     []scanSlot
 	slotIdx   int
 	err       error
+}
+
+// planRow backs typical projections with inline storage, so planning a
+// projection of up to eight columns costs a single allocation.
+type planRow struct {
+	Row
+	exprBuf    [8]ast.Node
+	factoryBuf [8]slotFactory
+}
+
+func newPlan[R any](fn func(*Row) R) *Row {
+	p := &planRow{Row: Row{mode: modePlan}}
+	p.exprs, p.factories = p.exprBuf[:0], p.factoryBuf[:0]
+	fn(&p.Row)
+	return &p.Row
 }
 
 func (r *Row) read[V any](expr ast.Node) V {
 	var zero V
 	if r.mode == modePlan {
 		r.exprs = append(r.exprs, expr)
-		r.factories = append(r.factories, func() scanSlot { return new(valueSlot[V]) })
+		r.factories = append(r.factories, slotOf[V]{})
 		return zero
 	}
 	if r.slotIdx >= len(r.slots) {
@@ -111,7 +133,7 @@ func readIter[R any](ctx context.Context, read rowReader[R]) iter.Seq2[R, error]
 }
 
 // scanRows executes a planned projection and replays fn over typed scan slots.
-func scanRows[R any](ctx context.Context, c *Client, exec Executor, info *HookInfo, factories []func() scanSlot, fn func(*Row) R, yield func(R) bool, requireRow bool) (err error) {
+func scanRows[R any](ctx context.Context, c *Client, exec Executor, info *HookInfo, factories []slotFactory, fn func(*Row) R, yield func(R) bool, requireRow bool) (err error) {
 	ctx, after := runHooks(ctx, c.hooks, info)
 	var rows Rows
 	var count int64
@@ -131,7 +153,7 @@ func scanRows[R any](ctx context.Context, c *Client, exec Executor, info *HookIn
 	r := &Row{mode: modeScan, slots: make([]scanSlot, len(factories))}
 	dest := make([]any, len(r.slots))
 	for i, factory := range factories {
-		r.slots[i] = factory()
+		r.slots[i] = factory.newSlot()
 		dest[i] = r.slots[i].scanTarget()
 	}
 	for rows.Next() {

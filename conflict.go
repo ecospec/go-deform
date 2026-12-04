@@ -166,7 +166,7 @@ func (q *ConflictUpdate[Q]) set(col ColumnRef, expr ast.Node) *ConflictUpdate[Q]
 	return &clone
 }
 func (q *ConflictUpdate[Q]) Set[V any](col WritableCol[V], val V) *ConflictUpdate[Q] {
-	return q.set(col, Val(val))
+	return q.set(col, Val(val).node)
 }
 func (q *ConflictUpdate[Q]) SetOpt[V any](col WritableCol[V], ptr *V) *ConflictUpdate[Q] {
 	if ptr != nil {
@@ -213,12 +213,11 @@ type ReturningQuery[R any] struct {
 	query     writeQuery
 	fn        func(*Row) R
 	columns   []ast.Node
-	factories []func() scanSlot
+	factories []slotFactory
 }
 
 func newReturning[R any](q writeQuery, fn func(*Row) R) *ReturningQuery[R] {
-	plan := &Row{mode: modePlan}
-	fn(plan)
+	plan := newPlan(fn)
 	return &ReturningQuery[R]{query: q, fn: fn, columns: ast.CloneSlice(plan.exprs), factories: ast.CloneSlice(plan.factories)}
 }
 func (q *ReturningQuery[R]) AppendSQL(w *ast.Writer) error { return q.appendQuery(w, q.query) }

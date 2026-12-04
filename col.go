@@ -71,11 +71,12 @@ func (c column[V]) expr() ScalarExpr[V] {
 }
 func (c column[V]) AppendSQL(w *ast.Writer) error        { return c.meta.AppendSQL(w) }
 func (c column[V]) appendOperandSQL(w *ast.Writer) error { return c.meta.appendOperandSQL(w) }
-func (c column[V]) orderColumn() (string, bool) {
-	if c.meta == nil {
+func (c column[V]) orderColumn() (string, bool) { return c.meta.orderColumn() }
+func (m *columnMeta) orderColumn() (string, bool) {
+	if m == nil {
 		return "", false
 	}
-	return c.meta.name, c.meta.override == nil && c.meta.name != ""
+	return m.name, m.override == nil && m.name != ""
 }
 func (c *column[V]) setColumn(info columnMeta) {
 	m := info
@@ -138,29 +139,29 @@ type JSONCol[T any] struct{ column[JSON[T]] }
 func (NullCol[V]) nullableCol() {}
 func (JSONCol[T]) nullableCol() {}
 
-func (e ScalarExpr[V]) Eq(v V) BoolExpr             { return e.EqCol(Val(v)) }
-func (e ScalarExpr[V]) Neq(v V) BoolExpr            { return e.NeqCol(Val(v)) }
-func (e ScalarExpr[V]) EqCol(rhs Expr[V]) BoolExpr  { return compare(e, " = ", rhs) }
-func (e ScalarExpr[V]) NeqCol(rhs Expr[V]) BoolExpr { return compare(e, " <> ", rhs) }
+func (e ScalarExpr[V]) Eq(v V) BoolExpr { return compare(e.node, " = ", Val(v).node) }
+func (e ScalarExpr[V]) Neq(v V) BoolExpr { return compare(e.node, " <> ", Val(v).node) }
+func (e ScalarExpr[V]) EqCol(rhs Expr[V]) BoolExpr  { return compare(e.node, " = ", rhs) }
+func (e ScalarExpr[V]) NeqCol(rhs Expr[V]) BoolExpr { return compare(e.node, " <> ", rhs) }
 func (e ScalarExpr[V]) EqOpt(v *V) BoolExpr {
 	if v == nil {
 		return NoOpCond{}
 	}
 	return e.Eq(*v)
 }
-func (e ScalarExpr[V]) Gt(v V) BoolExpr              { return e.GtExpr(Val(v)) }
-func (e ScalarExpr[V]) Gte(v V) BoolExpr             { return e.GteExpr(Val(v)) }
-func (e ScalarExpr[V]) Lt(v V) BoolExpr              { return e.LtExpr(Val(v)) }
-func (e ScalarExpr[V]) Lte(v V) BoolExpr             { return e.LteExpr(Val(v)) }
-func (e ScalarExpr[V]) GtExpr(rhs Expr[V]) BoolExpr  { return compare(e, " > ", rhs) }
-func (e ScalarExpr[V]) GteExpr(rhs Expr[V]) BoolExpr { return compare(e, " >= ", rhs) }
-func (e ScalarExpr[V]) LtExpr(rhs Expr[V]) BoolExpr  { return compare(e, " < ", rhs) }
-func (e ScalarExpr[V]) LteExpr(rhs Expr[V]) BoolExpr { return compare(e, " <= ", rhs) }
+func (e ScalarExpr[V]) Gt(v V) BoolExpr { return compare(e.node, " > ", Val(v).node) }
+func (e ScalarExpr[V]) Gte(v V) BoolExpr { return compare(e.node, " >= ", Val(v).node) }
+func (e ScalarExpr[V]) Lt(v V) BoolExpr { return compare(e.node, " < ", Val(v).node) }
+func (e ScalarExpr[V]) Lte(v V) BoolExpr { return compare(e.node, " <= ", Val(v).node) }
+func (e ScalarExpr[V]) GtExpr(rhs Expr[V]) BoolExpr  { return compare(e.node, " > ", rhs) }
+func (e ScalarExpr[V]) GteExpr(rhs Expr[V]) BoolExpr { return compare(e.node, " >= ", rhs) }
+func (e ScalarExpr[V]) LtExpr(rhs Expr[V]) BoolExpr  { return compare(e.node, " < ", rhs) }
+func (e ScalarExpr[V]) LteExpr(rhs Expr[V]) BoolExpr { return compare(e.node, " <= ", rhs) }
 func (e ScalarExpr[V]) Between(lo, hi V) BoolExpr    { return e.between(lo, hi, " BETWEEN ") }
 func (e ScalarExpr[V]) NotBetween(lo, hi V) BoolExpr { return e.between(lo, hi, " NOT BETWEEN ") }
 func (e ScalarExpr[V]) between(lo, hi V, op string) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e))
+		w.Check(appendOperand(w, e.node))
 		w.WriteString(op)
 		w.AddArg(lo)
 		w.WriteString(" AND ")
@@ -170,14 +171,14 @@ func (e ScalarExpr[V]) between(lo, hi V, op string) BoolExpr {
 }
 func (e ScalarExpr[V]) IsNull() BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e))
+		w.Check(appendOperand(w, e.node))
 		w.WriteString(" IS NULL")
 		return nil
 	})
 }
 func (e ScalarExpr[V]) IsNotNull() BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e))
+		w.Check(appendOperand(w, e.node))
 		w.WriteString(" IS NOT NULL")
 		return nil
 	})
@@ -186,21 +187,22 @@ func (e ScalarExpr[V]) IsDistinctFrom(v V) BoolExpr    { return e.distinct(v, tr
 func (e ScalarExpr[V]) IsNotDistinctFrom(v V) BoolExpr { return e.distinct(v, false) }
 func (e ScalarExpr[V]) distinct(v V, negate bool) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		if w.Dialect().Name() == "mysql" {
-			if negate {
-				w.WriteString("NOT (")
-			}
-			w.Append(compare(e, " <=> ", Val(v)))
-			if negate {
-				w.WriteByte(')')
-			}
-			return nil
-		}
-		op := " IS NOT DISTINCT FROM "
-		if negate {
+		op, mysql := " IS NOT DISTINCT FROM ", w.Dialect().Name() == "mysql"
+		if mysql {
+			op = " <=> "
+		} else if negate {
 			op = " IS DISTINCT FROM "
 		}
-		return compare(e, op, Val(v)).AppendSQL(w)
+		if mysql && negate {
+			w.WriteString("NOT (")
+		}
+		w.Check(appendOperand(w, e.node))
+		w.WriteString(op)
+		w.AddArg(v)
+		if mysql && negate {
+			w.WriteByte(')')
+		}
+		return nil
 	})
 }
 func (e ScalarExpr[V]) In(values ...V) BoolExpr    { return e.inValues(false, values) }
@@ -214,7 +216,7 @@ func (e ScalarExpr[V]) inValues(negate bool, values []V) BoolExpr {
 	}
 	values = slices.Clone(values)
 	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e))
+		w.Check(appendOperand(w, e.node))
 		if negate {
 			w.WriteString(" NOT IN (")
 		} else {
@@ -234,7 +236,7 @@ func (e ScalarExpr[V]) InSub(q ColSubquery[V]) BoolExpr    { return e.inSub(q, f
 func (e ScalarExpr[V]) NotInSub(q ColSubquery[V]) BoolExpr { return e.inSub(q, true) }
 func (e ScalarExpr[V]) inSub(q ColSubquery[V], negate bool) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
-		w.Check(appendOperand(w, e))
+		w.Check(appendOperand(w, e.node))
 		if negate {
 			w.WriteString(" NOT IN (")
 		} else {
@@ -245,14 +247,17 @@ func (e ScalarExpr[V]) inSub(q ColSubquery[V], negate bool) BoolExpr {
 		return nil
 	})
 }
-func (e ScalarExpr[V]) Like(pattern string) BoolExpr { return compare(e, " LIKE ", Val(pattern)) }
+func (e ScalarExpr[V]) Like(pattern string) BoolExpr { return compare(e.node, " LIKE ", Val(pattern).node) }
 func (e ScalarExpr[V]) NotLike(pattern string) BoolExpr {
-	return compare(e, " NOT LIKE ", Val(pattern))
+	return compare(e.node, " NOT LIKE ", Val(pattern).node)
 }
 func (e ScalarExpr[V]) ILike(pattern string) BoolExpr {
 	return boolSQL(func(w *ast.Writer) error {
 		if w.Dialect().SupportsILike() {
-			return compare(e, " ILIKE ", Val(pattern)).AppendSQL(w)
+			w.Check(appendOperand(w, e.node))
+			w.WriteString(" ILIKE ")
+			w.AddArg(pattern)
+			return nil
 		}
 		w.WriteString("LOWER(")
 		w.Check(e.AppendSQL(w))
@@ -262,18 +267,18 @@ func (e ScalarExpr[V]) ILike(pattern string) BoolExpr {
 		return nil
 	})
 }
-func (e ScalarExpr[V]) Add(v V) ScalarExpr[V]           { return e.AddExpr(Val(v)) }
-func (e ScalarExpr[V]) Sub(v V) ScalarExpr[V]           { return e.SubExpr(Val(v)) }
-func (e ScalarExpr[V]) Mul(v V) ScalarExpr[V]           { return e.MulExpr(Val(v)) }
-func (e ScalarExpr[V]) Div(v V) ScalarExpr[V]           { return e.DivExpr(Val(v)) }
+func (e ScalarExpr[V]) Add(v V) ScalarExpr[V]           { return e.arithmetic(" + ", Val(v).node) }
+func (e ScalarExpr[V]) Sub(v V) ScalarExpr[V]           { return e.arithmetic(" - ", Val(v).node) }
+func (e ScalarExpr[V]) Mul(v V) ScalarExpr[V]           { return e.arithmetic(" * ", Val(v).node) }
+func (e ScalarExpr[V]) Div(v V) ScalarExpr[V]           { return e.arithmetic(" / ", Val(v).node) }
 func (e ScalarExpr[V]) AddExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" + ", v) }
 func (e ScalarExpr[V]) SubExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" - ", v) }
 func (e ScalarExpr[V]) MulExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" * ", v) }
 func (e ScalarExpr[V]) DivExpr(v Expr[V]) ScalarExpr[V] { return e.arithmetic(" / ", v) }
-func (e ScalarExpr[V]) arithmetic(op string, rhs Expr[V]) ScalarExpr[V] {
+func (e ScalarExpr[V]) arithmetic(op string, rhs ast.Node) ScalarExpr[V] {
 	return ScalarExpr[V]{node: ast.NodeFunc(func(w *ast.Writer) error {
 		w.WriteByte('(')
-		w.Append(compare(e, op, rhs))
+		writeCompare(w, e.node, op, rhs)
 		w.WriteByte(')')
 		return nil
 	})}
@@ -295,13 +300,13 @@ type OrderExpr struct {
 	direction, nulls string
 }
 
-func (e ScalarExpr[V]) Asc() OrderExpr  { return OrderExpr{expr: e, direction: " ASC"} }
-func (e ScalarExpr[V]) Desc() OrderExpr { return OrderExpr{expr: e, direction: " DESC"} }
+func (e ScalarExpr[V]) Asc() OrderExpr  { return OrderExpr{expr: e.node, direction: " ASC"} }
+func (e ScalarExpr[V]) Desc() OrderExpr { return OrderExpr{expr: e.node, direction: " DESC"} }
 func (e ScalarExpr[V]) AscNullsFirst() OrderExpr {
-	return OrderExpr{expr: e, direction: " ASC", nulls: " NULLS FIRST"}
+	return OrderExpr{expr: e.node, direction: " ASC", nulls: " NULLS FIRST"}
 }
 func (e ScalarExpr[V]) DescNullsLast() OrderExpr {
-	return OrderExpr{expr: e, direction: " DESC", nulls: " NULLS LAST"}
+	return OrderExpr{expr: e.node, direction: " DESC", nulls: " NULLS LAST"}
 }
 func (o OrderExpr) AppendSQL(w *ast.Writer) error {
 	w.Append(o.expr)
