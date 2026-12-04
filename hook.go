@@ -31,7 +31,19 @@ type Hook interface {
 	Before(ctx context.Context, info *HookInfo) (context.Context, func(HookResult))
 }
 
+func noopHookAfter(HookResult) {}
+
 func runHooks(ctx context.Context, hooks []Hook, info *HookInfo) (context.Context, func(HookResult)) {
+	if len(hooks) == 0 {
+		return ctx, noopHookAfter
+	}
+	if len(hooks) == 1 {
+		ctx, done := hooks[0].Before(ctx, info)
+		if done == nil {
+			return ctx, noopHookAfter
+		}
+		return ctx, done
+	}
 	after := make([]func(HookResult), 0, len(hooks))
 	for _, hook := range hooks {
 		var done func(HookResult)
@@ -40,11 +52,21 @@ func runHooks(ctx context.Context, hooks []Hook, info *HookInfo) (context.Contex
 			after = append(after, done)
 		}
 	}
+	if len(after) == 0 {
+		return ctx, noopHookAfter
+	}
 	return ctx, func(result HookResult) {
 		for i := len(after) - 1; i >= 0; i-- {
 			after[i](result)
 		}
 	}
+}
+
+func runTxHooks(ctx context.Context, c *Client, op OperationKind, sql string) (context.Context, func(HookResult)) {
+	if len(c.hooks) == 0 {
+		return ctx, noopHookAfter
+	}
+	return runHooks(ctx, c.hooks, c.txHookInfo(op, sql))
 }
 
 func newHookInfo(c *Client, op OperationKind, target TableSource, sql string, args []any, inTx bool) *HookInfo {

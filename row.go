@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"iter"
+	"sync"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -16,6 +17,8 @@ const (
 	modeScan
 )
 
+const inlineScanCols = 8
+
 type scanSlot interface {
 	reset()
 	scanTarget() any
@@ -23,15 +26,64 @@ type scanSlot interface {
 
 type valueSlot[V any] struct{ value V }
 
-// slotFactory values are zero-size slotOf[V]{} stamps; storing one in an
-// interface does not allocate, unlike a closure capturing the generic dictionary.
-type slotFactory interface{ newSlot() scanSlot }
-type slotOf[V any] struct{}
-
-func (slotOf[V]) newSlot() scanSlot { return new(valueSlot[V]) }
-
 func (s *valueSlot[V]) reset()          { var zero V; s.value = zero }
 func (s *valueSlot[V]) scanTarget() any { return &s.value }
+
+// slotFactory values are zero-size slotOf[V]{} stamps; storing one in an
+// interface does not allocate, unlike a closure capturing the generic dictionary.
+type slotFactory interface {
+	bind(s *scanState) (slot scanSlot, target any, needsReset bool)
+}
+type slotOf[V any] struct{}
+
+func (slotOf[V]) bind(s *scanState) (scanSlot, any, bool) {
+	// Exact built-in primitives cannot implement sql.Scanner and are always
+	// overwritten (or errored on NULL) by Rows.Scan, so they skip per-row reset.
+	switch any((*V)(nil)).(type) {
+	case *int64:
+		if s.nInt64 < len(s.int64Buf) {
+			slot := &s.int64Buf[s.nInt64]
+			s.nInt64++
+			return slot, &slot.value, false
+		}
+		slot := new(valueSlot[int64])
+		return slot, &slot.value, false
+	case *string:
+		if s.nString < len(s.stringBuf) {
+			slot := &s.stringBuf[s.nString]
+			s.nString++
+			return slot, &slot.value, false
+		}
+		slot := new(valueSlot[string])
+		return slot, &slot.value, false
+	case *float64:
+		if s.nFloat64 < len(s.float64Buf) {
+			slot := &s.float64Buf[s.nFloat64]
+			s.nFloat64++
+			return slot, &slot.value, false
+		}
+		slot := new(valueSlot[float64])
+		return slot, &slot.value, false
+	case *bool:
+		if s.nBool < len(s.boolBuf) {
+			slot := &s.boolBuf[s.nBool]
+			s.nBool++
+			return slot, &slot.value, false
+		}
+		slot := new(valueSlot[bool])
+		return slot, &slot.value, false
+	case *int:
+		if s.nInt < len(s.intBuf) {
+			slot := &s.intBuf[s.nInt]
+			s.nInt++
+			return slot, &slot.value, false
+		}
+		slot := new(valueSlot[int])
+		return slot, &slot.value, false
+	}
+	slot := new(valueSlot[V])
+	return slot, &slot.value, true
+}
 
 // Row records reads during planning, then replays the same typed reads per row.
 // The constructor must read the same slots in the same order on every call.
@@ -48,8 +100,8 @@ type Row struct {
 // projection of up to eight columns costs a single allocation.
 type planRow struct {
 	Row
-	exprBuf    [8]ast.Node
-	factoryBuf [8]slotFactory
+	exprBuf    [inlineScanCols]ast.Node
+	factoryBuf [inlineScanCols]slotFactory
 }
 
 func newPlan[R any](fn func(*Row) R) *Row {
@@ -60,26 +112,38 @@ func newPlan[R any](fn func(*Row) R) *Row {
 }
 
 func (r *Row) read[V any](expr ast.Node) V {
-	var zero V
+	if idx := r.slotIdx; idx < len(r.slots) {
+		if slot, ok := r.slots[idx].(*valueSlot[V]); ok {
+			r.slotIdx = idx + 1
+			return slot.value
+		}
+	}
 	if r.mode == modePlan {
 		r.exprs = append(r.exprs, expr)
 		r.factories = append(r.factories, slotOf[V]{})
-		return zero
-	}
-	if r.slotIdx >= len(r.slots) {
+	} else {
 		r.err = ErrInconsistentRowRead
-		return zero
 	}
-	slot, ok := r.slots[r.slotIdx].(*valueSlot[V])
-	r.slotIdx++
-	if !ok {
-		r.err = ErrInconsistentRowRead
-		return zero
-	}
-	return slot.value
+	var zero V
+	return zero
 }
 
-func (r *Row) Get[V any](expr Expr[V]) V { return r.read[V](expr) }
+func (r *Row) Get[V any](expr Expr[V]) V {
+	if idx := r.slotIdx; idx < len(r.slots) {
+		if slot, ok := r.slots[idx].(*valueSlot[V]); ok {
+			r.slotIdx = idx + 1
+			return slot.value
+		}
+	}
+	if r.mode == modePlan {
+		r.exprs = append(r.exprs, expr)
+		r.factories = append(r.factories, slotOf[V]{})
+	} else {
+		r.err = ErrInconsistentRowRead
+	}
+	var zero V
+	return zero
+}
 
 func (r *Row) GetPtr[V any](expr Expr[V]) *V {
 	v := r.read[sql.Null[V]](expr)
@@ -99,6 +163,195 @@ func (r *Row) GetJSONPtr[T any](col JSONCol[T]) *T {
 		return nil
 	}
 	return new(j.V)
+}
+
+type scanState struct {
+	row        Row
+	slotBuf    [inlineScanCols]scanSlot
+	destBuf    [inlineScanCols]any
+	resetBuf   [inlineScanCols]scanSlot
+	int64Buf   [inlineScanCols]valueSlot[int64]
+	stringBuf  [inlineScanCols]valueSlot[string]
+	float64Buf [inlineScanCols]valueSlot[float64]
+	boolBuf    [inlineScanCols]valueSlot[bool]
+	intBuf     [inlineScanCols]valueSlot[int]
+	nInt64     int
+	nString    int
+	nFloat64   int
+	nBool      int
+	nInt       int
+	nReset     int
+}
+
+var scanStatePool = sync.Pool{New: func() any {
+	return &scanState{row: Row{mode: modeScan}}
+}}
+
+func acquireScanState(factories []slotFactory) (*scanState, []any, []scanSlot) {
+	s := scanStatePool.Get().(*scanState)
+	n := len(factories)
+	var slots []scanSlot
+	var dest []any
+	if n <= len(s.slotBuf) {
+		slots = s.slotBuf[:n]
+		dest = s.destBuf[:n]
+	} else {
+		slots = make([]scanSlot, n)
+		dest = make([]any, n)
+	}
+	resetSlots := s.resetBuf[:0]
+	for i, factory := range factories {
+		slot, target, needsReset := factory.bind(s)
+		slots[i] = slot
+		dest[i] = target
+		if needsReset {
+			resetSlots = append(resetSlots, slot)
+		}
+	}
+	s.nReset = len(resetSlots)
+	s.row = Row{mode: modeScan, slots: slots}
+	return s, dest, resetSlots
+}
+
+func (s *scanState) release() {
+	n := min(len(s.row.slots), len(s.slotBuf))
+	clear(s.slotBuf[:n])
+	clear(s.destBuf[:n])
+	clear(s.resetBuf[:min(s.nReset, len(s.resetBuf))])
+	clear(s.stringBuf[:s.nString])
+	clear(s.int64Buf[:s.nInt64])
+	clear(s.float64Buf[:s.nFloat64])
+	clear(s.boolBuf[:s.nBool])
+	clear(s.intBuf[:s.nInt])
+	s.nInt64, s.nString, s.nFloat64, s.nBool, s.nInt, s.nReset = 0, 0, 0, 0, 0, 0
+	s.row = Row{mode: modeScan}
+	scanStatePool.Put(s)
+}
+
+type rowCursor struct {
+	rows       Rows
+	state      *scanState
+	dest       []any
+	resetSlots []scanSlot
+	after      func(HookResult)
+	count      int64
+}
+
+func (cur *rowCursor) open(ctx context.Context, c *Client, exec Executor, op OperationKind, target TableSource, query string, args []any, inTx bool, factories []slotFactory) error {
+	if len(c.hooks) > 0 {
+		ctx, cur.after = runHooks(ctx, c.hooks, newHookInfo(c, op, target, query, args, inTx))
+	}
+	rows, err := exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		if cur.after != nil {
+			cur.after(HookResult{Err: err})
+			cur.after = nil
+		}
+		return err
+	}
+	cur.rows = rows
+	cur.state, cur.dest, cur.resetSlots = acquireScanState(factories)
+	return nil
+}
+
+func (cur *rowCursor) close(errp *error, requireRow bool) {
+	if cur.state != nil {
+		cur.state.release()
+		cur.state = nil
+	}
+	if cur.rows != nil {
+		if cerr := cur.rows.Close(); cerr != nil {
+			*errp = errors.Join(*errp, cerr)
+		}
+		cur.rows = nil
+	}
+	if requireRow && cur.count == 0 && *errp == nil {
+		*errp = ErrNoRows
+	}
+	if cur.after != nil {
+		cur.after(HookResult{Rows: cur.count, Err: *errp})
+		cur.after = nil
+	}
+}
+
+func scanAll[R any](cur *rowCursor, fn func(*Row) R, capHint int) ([]R, error) {
+	var values []R
+	if capHint > 0 {
+		values = make([]R, 0, capHint)
+	}
+	r := &cur.state.row
+	rows, dest, resetSlots := cur.rows, cur.dest, cur.resetSlots
+	nSlots := len(r.slots)
+	for rows.Next() {
+		if len(resetSlots) > 0 {
+			for _, slot := range resetSlots {
+				slot.reset()
+			}
+		}
+		r.slotIdx = 0
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		value := fn(r)
+		if r.err != nil || r.slotIdx != nSlots {
+			return nil, ErrInconsistentRowRead
+		}
+		cur.count++
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func scanOne[R any](cur *rowCursor, fn func(*Row) R) (R, error) {
+	var zero R
+	r := &cur.state.row
+	if !cur.rows.Next() {
+		return zero, cur.rows.Err()
+	}
+	if len(cur.resetSlots) > 0 {
+		for _, slot := range cur.resetSlots {
+			slot.reset()
+		}
+	}
+	r.slotIdx = 0
+	if err := cur.rows.Scan(cur.dest...); err != nil {
+		return zero, err
+	}
+	value := fn(r)
+	if r.err != nil || r.slotIdx != len(r.slots) {
+		return zero, ErrInconsistentRowRead
+	}
+	cur.count++
+	return value, cur.rows.Err()
+}
+
+func scanIter[R any](cur *rowCursor, fn func(*Row) R, yield func(R, error) bool) (bool, error) {
+	r := &cur.state.row
+	rows, dest, resetSlots := cur.rows, cur.dest, cur.resetSlots
+	nSlots := len(r.slots)
+	for rows.Next() {
+		if len(resetSlots) > 0 {
+			for _, slot := range resetSlots {
+				slot.reset()
+			}
+		}
+		r.slotIdx = 0
+		if err := rows.Scan(dest...); err != nil {
+			return false, err
+		}
+		value := fn(r)
+		if r.err != nil || r.slotIdx != nSlots {
+			return false, ErrInconsistentRowRead
+		}
+		cur.count++
+		if !yield(value, nil) {
+			return true, rows.Err()
+		}
+	}
+	return false, rows.Err()
 }
 
 // rowReader streams mapped rows to yield; requireRow turns an empty result into ErrNoRows.
@@ -133,42 +386,30 @@ func readIter[R any](ctx context.Context, read rowReader[R]) iter.Seq2[R, error]
 }
 
 // scanRows executes a planned projection and replays fn over typed scan slots.
-func scanRows[R any](ctx context.Context, c *Client, exec Executor, info *HookInfo, factories []slotFactory, fn func(*Row) R, yield func(R) bool, requireRow bool) (err error) {
-	ctx, after := runHooks(ctx, c.hooks, info)
-	var rows Rows
-	var count int64
-	defer func() {
-		if rows != nil {
-			err = errors.Join(err, rows.Close())
-		}
-		if requireRow && count == 0 && err == nil {
-			err = ErrNoRows
-		}
-		after(HookResult{Rows: count, Err: err})
-	}()
-	rows, err = exec.QueryContext(ctx, info.SQL, info.Args...)
-	if err != nil {
+func scanRows[R any](ctx context.Context, c *Client, exec Executor, op OperationKind, target TableSource, query string, args []any, inTx bool, factories []slotFactory, fn func(*Row) R, yield func(R) bool, requireRow bool) (err error) {
+	var cur rowCursor
+	if err = cur.open(ctx, c, exec, op, target, query, args, inTx, factories); err != nil {
 		return err
 	}
-	r := &Row{mode: modeScan, slots: make([]scanSlot, len(factories))}
-	dest := make([]any, len(r.slots))
-	for i, factory := range factories {
-		r.slots[i] = factory.newSlot()
-		dest[i] = r.slots[i].scanTarget()
-	}
+	defer cur.close(&err, requireRow)
+	r := &cur.state.row
+	rows, dest, resetSlots := cur.rows, cur.dest, cur.resetSlots
+	nSlots := len(r.slots)
 	for rows.Next() {
-		for _, slot := range r.slots {
-			slot.reset()
+		if len(resetSlots) > 0 {
+			for _, slot := range resetSlots {
+				slot.reset()
+			}
 		}
-		r.slotIdx, r.err = 0, nil
-		if err := rows.Scan(dest...); err != nil {
+		r.slotIdx = 0
+		if err = rows.Scan(dest...); err != nil {
 			return err
 		}
 		value := fn(r)
-		if r.err != nil || r.slotIdx != len(r.slots) {
+		if r.err != nil || r.slotIdx != nSlots {
 			return ErrInconsistentRowRead
 		}
-		count++
+		cur.count++
 		if !yield(value) {
 			break
 		}

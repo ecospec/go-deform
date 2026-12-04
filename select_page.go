@@ -38,9 +38,7 @@ func (s countSource) AppendTableSQL(w *ast.Writer) error {
 // ToCountSQL counts the unpaged result without modifying this query.
 func (q *SelectQuery[R]) ToCountSQL() (string, []any, error) { return q.countQuery().ToSQL() }
 func (q *SelectQuery[R]) Count(ctx context.Context) (int64, error) {
-	var total int64
-	err := q.countQuery().read(ctx, func(n int64) bool { total = n; return false }, true)
-	return total, err
+	return q.countQuery().readOneRow(ctx)
 }
 
 type Page[R any] struct {

@@ -88,7 +88,11 @@ func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 		if exec == nil {
 			return affectedResult(total), ErrNoExecutor
 		}
-		callCtx, after := runHooks(ctx, b.client.hooks, newHookInfo(b.client, b.operation, b.table, sql, args, inTx))
+		callCtx := ctx
+		var after func(HookResult)
+		if len(b.client.hooks) > 0 {
+			callCtx, after = runHooks(ctx, b.client.hooks, newHookInfo(b.client, b.operation, b.table, sql, args, inTx))
+		}
 		result, err := exec.ExecContext(callCtx, sql, args...)
 		var n int64
 		if err == nil {
@@ -99,7 +103,9 @@ func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 			}
 		}
 		total += n
-		after(HookResult{Rows: n, Err: err})
+		if after != nil {
+			after(HookResult{Rows: n, Err: err})
+		}
 		if err != nil {
 			return affectedResult(total), err
 		}

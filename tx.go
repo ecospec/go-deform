@@ -106,7 +106,7 @@ func (c *Client) WithinTx(ctx context.Context, fn func(txCtx context.Context) er
 	if !ok {
 		return errors.New("deform: executor does not implement TxBeginner")
 	}
-	txCtx, after := runHooks(ctx, c.hooks, c.txHookInfo(OpTxBegin, ""))
+	txCtx, after := runTxHooks(ctx, c, OpTxBegin, "")
 	session, err := beginner.BeginTx(txCtx, &cfg.TxOptions)
 	if err != nil {
 		after(HookResult{Err: err})
@@ -140,7 +140,7 @@ func (c *Client) withinSavepoint(ctx context.Context, state *txState, fn func(co
 		return err
 	}
 	query := "SAVEPOINT " + quoted
-	spCtx, after := runHooks(ctx, c.hooks, c.txHookInfo(OpSavepoint, query))
+	spCtx, after := runTxHooks(ctx, c, OpSavepoint, query)
 	spCtx = withCtxTx(spCtx, c.rootID, state)
 	if _, err = state.session.ExecContext(spCtx, query); err != nil {
 		after(HookResult{Err: err})
@@ -174,7 +174,7 @@ func (c *Client) BeginTx(ctx context.Context, opts ...TxOption) (TxSession, cont
 		return nil, ctx, errors.New("deform: executor does not implement TxBeginner")
 	}
 	cfg := configureTx(opts)
-	txCtx, afterBegin := runHooks(ctx, c.hooks, c.txHookInfo(OpTxBegin, ""))
+	txCtx, afterBegin := runTxHooks(ctx, c, OpTxBegin, "")
 	session, err := beginner.BeginTx(txCtx, &cfg.TxOptions)
 	afterBegin(HookResult{Err: err})
 	if err != nil {
@@ -196,13 +196,13 @@ func (s *hookedTxSession) QueryContext(ctx context.Context, query string, args .
 	return s.session.QueryContext(ctx, query, args...)
 }
 func (s *hookedTxSession) Commit(ctx context.Context) error {
-	hCtx, after := runHooks(ctx, s.client.hooks, s.client.txHookInfo(OpTxCommit, ""))
+	hCtx, after := runTxHooks(ctx, s.client, OpTxCommit, "")
 	err := s.session.Commit(hCtx)
 	after(HookResult{Err: err})
 	return err
 }
 func (s *hookedTxSession) Rollback(ctx context.Context) error {
-	hCtx, after := runHooks(ctx, s.client.hooks, s.client.txHookInfo(OpTxRollback, ""))
+	hCtx, after := runTxHooks(ctx, s.client, OpTxRollback, "")
 	err := s.session.Rollback(hCtx)
 	after(HookResult{Err: err})
 	return err

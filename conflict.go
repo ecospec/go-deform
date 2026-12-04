@@ -293,8 +293,7 @@ func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield
 	if exec == nil {
 		return ErrNoExecutor
 	}
-	info := newHookInfo(b.client, b.operation, b.table, sql, args, inTx)
-	return scanRows(ctx, b.client, exec, info, q.factories, q.fn, yield, requireRow)
+	return scanRows(ctx, b.client, exec, b.operation, b.table, sql, args, inTx, q.factories, q.fn, yield, requireRow)
 }
 
 func (s *insertState) setConflict(c conflictClause) {

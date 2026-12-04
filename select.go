@@ -230,16 +230,7 @@ func appendSQLList[N ast.Node](w *ast.Writer, nodes []N) error {
 	return nil
 }
 
-func (q *SelectQuery[R]) All(ctx context.Context) ([]R, error) { return readAll(ctx, q.read) }
-func (q *SelectQuery[R]) One(ctx context.Context) (R, error) {
-	if !q.hasLimit {
-		q = q.Limit(1)
-	}
-	return readOne(ctx, q.read)
-}
-func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] { return readIter(ctx, q.read) }
-
-func (q *SelectQuery[R]) read(ctx context.Context, yield func(R) bool, requireRow bool) error {
+func (q *SelectQuery[R]) open(ctx context.Context, cur *rowCursor) error {
 	if q.client == nil {
 		return ErrNoExecutor
 	}
@@ -251,8 +242,67 @@ func (q *SelectQuery[R]) read(ctx context.Context, yield func(R) bool, requireRo
 	if err != nil {
 		return err
 	}
-	info := newHookInfo(q.client, OpSelect, q.from, query, args, inTx)
-	return scanRows(ctx, q.client, exec, info, q.factories, q.fn, yield, requireRow)
+	return cur.open(ctx, q.client, exec, OpSelect, q.from, query, args, inTx, q.factories)
+}
+
+func (q *SelectQuery[R]) All(ctx context.Context) (values []R, err error) {
+	var cur rowCursor
+	if err = q.open(ctx, &cur); err != nil {
+		return nil, err
+	}
+	defer func() {
+		cur.close(&err, false)
+		if err != nil {
+			values = nil
+		}
+	}()
+	capHint := 0
+	if q.hasLimit && q.limit > 0 {
+		capHint = min(q.limit, 1024)
+	}
+	return scanAll(&cur, q.fn, capHint)
+}
+
+func (q *SelectQuery[R]) One(ctx context.Context) (R, error) {
+	if !q.hasLimit {
+		q = q.Limit(1)
+	}
+	return q.readOneRow(ctx)
+}
+
+func (q *SelectQuery[R]) readOneRow(ctx context.Context) (value R, err error) {
+	var cur rowCursor
+	if err = q.open(ctx, &cur); err != nil {
+		var zero R
+		return zero, err
+	}
+	defer func() {
+		cur.close(&err, true)
+		if err != nil {
+			var zero R
+			value = zero
+		}
+	}()
+	return scanOne(&cur, q.fn)
+}
+
+func (q *SelectQuery[R]) Iter(ctx context.Context) iter.Seq2[R, error] {
+	return func(yield func(R, error) bool) {
+		stopped, err := q.iterRun(ctx, yield)
+		if err != nil && !stopped {
+			var zero R
+			yield(zero, err)
+		}
+	}
+}
+
+func (q *SelectQuery[R]) iterRun(ctx context.Context, yield func(R, error) bool) (stopped bool, err error) {
+	var cur rowCursor
+	if err = q.open(ctx, &cur); err != nil {
+		return false, err
+	}
+	defer cur.close(&err, false)
+	return scanIter(&cur, q.fn, yield)
 }
 
 // ColQuery also serves as a typed, single-column subquery.
