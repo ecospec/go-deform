@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
+	"unique"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -22,22 +24,142 @@ func nilSelectQuery[R any]() *SelectQuery[R] {
 }
 
 type selectJoin struct {
-	kind   string
-	source TableSource
-	on     BoolExpr
+	kind      string
+	source    TableSource
+	on        BoolExpr
+	usingCols []string
+	omitOn    bool
+	err       error
+}
+
+type selectWindow struct {
+	name string
+	spec WindowSpec
 }
 
 type selectExtra struct {
-	ctes        []WithSource
-	leftWrapped ast.Node
-	setOps      []selectSetOp
-	distinctOn  []ast.Node
-	limitExpr   ast.Node
-	offsetExpr  ast.Node
-	lock        string
-	distinct    bool
-	dedupeCols  bool
-	err         error
+	ctes          []WithSource
+	leftWrapped   ast.Node
+	setOps        []selectSetOp
+	distinctOn    []ast.Node
+	windows       []selectWindow
+	limitExpr     ast.Node
+	offsetExpr    ast.Node
+	lock          string
+	lockTables    []string
+	lockWait      string
+	distinct      bool
+	dedupeCols    bool
+	hasFetch      bool
+	fetchCount    int
+	fetchWithTies bool
+	err           error
+}
+
+type lateralSource struct {
+	inner TableSource
+}
+
+func (s lateralSource) TableAST() ast.TableIdent {
+	if s.inner == nil {
+		return ast.TableIdent{}
+	}
+	return s.inner.TableAST()
+}
+
+func (s lateralSource) TableHandle() unique.Handle[ast.TableIdent] {
+	if s.inner == nil {
+		return unique.Handle[ast.TableIdent]{}
+	}
+	return s.inner.TableHandle()
+}
+
+func (s lateralSource) AppendTableSQL(w *ast.Writer) error {
+	if s.inner == nil {
+		return errMissingFrom
+	}
+	if w.Dialect().Name() == "sqlite" {
+		return ErrUnsupportedByDialect
+	}
+	w.WriteString("LATERAL ")
+	return s.inner.AppendTableSQL(w)
+}
+
+func (s lateralSource) tableSource() TableSource {
+	if s.inner == nil {
+		return nil
+	}
+	return s
+}
+
+// LockMode selects a SQL row-locking strength for FOR ... clauses.
+type LockMode string
+
+const (
+	LockUpdate      LockMode = "FOR UPDATE"
+	LockNoKeyUpdate LockMode = "FOR NO KEY UPDATE"
+	LockShare       LockMode = "FOR SHARE"
+	LockKeyShare    LockMode = "FOR KEY SHARE"
+)
+
+type lockConfig struct {
+	tables []string
+	wait   string
+	err    error
+}
+
+// LockOption configures table targets or wait behavior for SelectQuery.ForLock.
+type LockOption func(*lockConfig)
+
+// Of restricts row locking to the specified tables/aliases (unqualified names).
+func Of(tables ...TableSource) LockOption {
+	return func(c *lockConfig) {
+		if len(tables) == 0 {
+			c.err = fmt.Errorf("deform: lock OF requires at least one table")
+			return
+		}
+		out := make([]string, len(tables))
+		for i, t := range tables {
+			norm := normalizeSource(t)
+			if norm == nil {
+				c.err = fmt.Errorf("deform: lock OF table cannot be nil")
+				return
+			}
+			ident := norm.TableAST()
+			name := ident.Alias
+			if name == "" {
+				name = ident.Name
+			}
+			if err := validateSubIdent(name, "lock OF table name"); err != nil {
+				c.err = err
+				return
+			}
+			out[i] = name
+		}
+		c.tables = append(c.tables, out...)
+	}
+}
+
+// NoWait fails immediately instead of waiting for locked rows (NOWAIT).
+func NoWait() LockOption {
+	return func(c *lockConfig) {
+		if c.wait != "" && c.wait != "NOWAIT" {
+			c.err = fmt.Errorf("deform: cannot combine NOWAIT and SKIP LOCKED")
+			return
+		}
+		c.wait = "NOWAIT"
+	}
+}
+
+// SkipLocked skips rows already locked by another transaction (SKIP LOCKED).
+func SkipLocked() LockOption {
+	return func(c *lockConfig) {
+		if c.wait != "" && c.wait != "SKIP LOCKED" {
+			c.err = fmt.Errorf("deform: cannot combine NOWAIT and SKIP LOCKED")
+			return
+		}
+		c.wait = "SKIP LOCKED"
+	}
 }
 
 // SelectQuery is immutable; each builder call returns an independent query.
@@ -111,6 +233,21 @@ func (q *SelectQuery[R]) From(source TableSource) *SelectQuery[R] {
 	})
 }
 
+func (q *SelectQuery[R]) FromLateral(source TableSource) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	norm := normalizeSource(source)
+	return with(q, func(clone *SelectQuery[R]) {
+		if norm == nil {
+			clone.from = nil
+		} else {
+			clone.from = lateralSource{inner: norm}
+		}
+		clone.hasFrom = true
+	})
+}
+
 //go:noinline
 func appendSanitizedNodes(base, extra []ast.Node) []ast.Node {
 	if len(extra) == 0 {
@@ -145,7 +282,67 @@ func (q *SelectQuery[R]) FullJoin(source TableSource, on BoolExpr) *SelectQuery[
 	return q.join("FULL JOIN", source, on)
 }
 func (q *SelectQuery[R]) CrossJoin(source TableSource) *SelectQuery[R] {
-	return q.join("CROSS JOIN", source, nil)
+	return q.joinOmitOn("CROSS JOIN", source)
+}
+func (q *SelectQuery[R]) joinOmitOn(kind string, source TableSource) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.joins = append(ast.CloneSlice(clone.joins), selectJoin{kind: kind, source: normalizeSource(source), omitOn: true})
+	})
+}
+func (q *SelectQuery[R]) CrossJoinLateral(source TableSource) *SelectQuery[R] {
+	return q.joinOmitOn("CROSS JOIN LATERAL", source)
+}
+func (q *SelectQuery[R]) NaturalJoin(source TableSource) *SelectQuery[R] {
+	return q.joinOmitOn("NATURAL JOIN", source)
+}
+func (q *SelectQuery[R]) NaturalLeftJoin(source TableSource) *SelectQuery[R] {
+	return q.joinOmitOn("NATURAL LEFT JOIN", source)
+}
+func (q *SelectQuery[R]) NaturalRightJoin(source TableSource) *SelectQuery[R] {
+	return q.joinOmitOn("NATURAL RIGHT JOIN", source)
+}
+func (q *SelectQuery[R]) NaturalFullJoin(source TableSource) *SelectQuery[R] {
+	return q.joinOmitOn("NATURAL FULL JOIN", source)
+}
+func (q *SelectQuery[R]) joinUsing(kind string, source TableSource, cols []string) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	var err error
+	if len(cols) == 0 {
+		err = fmt.Errorf("deform: %s USING requires at least one column", kind)
+	} else {
+		for _, col := range cols {
+			if cerr := validateSubIdent(col, "JOIN USING column"); cerr != nil {
+				err = cerr
+				break
+			}
+		}
+	}
+	clonedCols := slices.Clone(cols)
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.joins = append(ast.CloneSlice(clone.joins), selectJoin{
+			kind:      kind,
+			source:    normalizeSource(source),
+			usingCols: clonedCols,
+			err:       err,
+		})
+	})
+}
+func (q *SelectQuery[R]) JoinUsing(source TableSource, cols ...string) *SelectQuery[R] {
+	return q.joinUsing("JOIN", source, cols)
+}
+func (q *SelectQuery[R]) LeftJoinUsing(source TableSource, cols ...string) *SelectQuery[R] {
+	return q.joinUsing("LEFT JOIN", source, cols)
+}
+func (q *SelectQuery[R]) RightJoinUsing(source TableSource, cols ...string) *SelectQuery[R] {
+	return q.joinUsing("RIGHT JOIN", source, cols)
+}
+func (q *SelectQuery[R]) FullJoinUsing(source TableSource, cols ...string) *SelectQuery[R] {
+	return q.joinUsing("FULL JOIN", source, cols)
 }
 func (q *SelectQuery[R]) Where(conds ...BoolExpr) *SelectQuery[R] {
 	if q == nil {
@@ -189,6 +386,30 @@ func (q *SelectQuery[R]) Having(conds ...BoolExpr) *SelectQuery[R] {
 		clone.having = combineCond(" AND ", clone.having, joinConditions(" AND ", conds))
 	})
 }
+func (q *SelectQuery[R]) Window(name string, spec WindowSpec) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		e := clone.cloneExtra()
+		if e.err == nil {
+			if err := validateSubIdent(name, "window name"); err != nil {
+				e.err = err
+			} else {
+				for _, existing := range e.windows {
+					if existing.name == name {
+						e.err = fmt.Errorf("deform: duplicate window name %q", name)
+						break
+					}
+				}
+			}
+		}
+		if e.err == nil {
+			e.windows = append(ast.CloneSlice(e.windows), selectWindow{name: name, spec: spec})
+		}
+		clone.extra = e
+	})
+}
 func (q *SelectQuery[R]) OrderBy(orders ...OrderExpr) *SelectQuery[R] {
 	if q == nil {
 		return nilSelectQuery[R]()
@@ -201,9 +422,10 @@ func (q *SelectQuery[R]) Limit(n int) *SelectQuery[R] {
 	}
 	return with(q, func(clone *SelectQuery[R]) {
 		clone.limit, clone.hasLimit = n, true
-		if clone.extra != nil && clone.extra.limitExpr != nil {
+		if clone.extra != nil && (clone.extra.limitExpr != nil || clone.extra.hasFetch) {
 			e := q.cloneExtra()
 			e.limitExpr = nil
+			e.hasFetch, e.fetchCount, e.fetchWithTies = false, 0, false
 			clone.extra = e
 		}
 	})
@@ -229,6 +451,7 @@ func (q *SelectQuery[R]) LimitExpr(n Expr[int]) *SelectQuery[R] {
 		clone.limit, clone.hasLimit = 0, false
 		e := q.cloneExtra()
 		e.limitExpr = unwrapExprNode(n)
+		e.hasFetch, e.fetchCount, e.fetchWithTies = false, 0, false
 		clone.extra = e
 	})
 }
@@ -240,6 +463,26 @@ func (q *SelectQuery[R]) OffsetExpr(n Expr[int]) *SelectQuery[R] {
 		clone.offset, clone.hasOffset = 0, false
 		e := q.cloneExtra()
 		e.offsetExpr = unwrapExprNode(n)
+		clone.extra = e
+	})
+}
+func (q *SelectQuery[R]) FetchFirst(n int) *SelectQuery[R] {
+	return q.setFetch(n, false)
+}
+func (q *SelectQuery[R]) FetchFirstWithTies(n int) *SelectQuery[R] {
+	return q.setFetch(n, true)
+}
+func (q *SelectQuery[R]) setFetch(n int, withTies bool) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		clone.limit, clone.hasLimit = 0, false
+		e := q.cloneExtra()
+		e.limitExpr = nil
+		e.hasFetch = true
+		e.fetchCount = n
+		e.fetchWithTies = withTies
 		clone.extra = e
 	})
 }
@@ -264,24 +507,85 @@ func (q *SelectQuery[R]) DistinctOn(exprs ...ast.Node) *SelectQuery[R] {
 	})
 }
 func (q *SelectQuery[R]) ForUpdate() *SelectQuery[R] {
-	return q.setLock("FOR UPDATE")
+	return q.setLock("FOR UPDATE", "")
 }
 func (q *SelectQuery[R]) ForUpdateSkipLocked() *SelectQuery[R] {
-	return q.setLock("FOR UPDATE SKIP LOCKED")
+	return q.setLock("FOR UPDATE", "SKIP LOCKED")
 }
 func (q *SelectQuery[R]) ForUpdateNoWait() *SelectQuery[R] {
-	return q.setLock("FOR UPDATE NOWAIT")
+	return q.setLock("FOR UPDATE", "NOWAIT")
+}
+func (q *SelectQuery[R]) ForNoKeyUpdate() *SelectQuery[R] {
+	return q.setLock("FOR NO KEY UPDATE", "")
+}
+func (q *SelectQuery[R]) ForNoKeyUpdateSkipLocked() *SelectQuery[R] {
+	return q.setLock("FOR NO KEY UPDATE", "SKIP LOCKED")
+}
+func (q *SelectQuery[R]) ForNoKeyUpdateNoWait() *SelectQuery[R] {
+	return q.setLock("FOR NO KEY UPDATE", "NOWAIT")
 }
 func (q *SelectQuery[R]) ForShare() *SelectQuery[R] {
-	return q.setLock("FOR SHARE")
+	return q.setLock("FOR SHARE", "")
 }
-func (q *SelectQuery[R]) setLock(lock string) *SelectQuery[R] {
+func (q *SelectQuery[R]) ForShareSkipLocked() *SelectQuery[R] {
+	return q.setLock("FOR SHARE", "SKIP LOCKED")
+}
+func (q *SelectQuery[R]) ForShareNoWait() *SelectQuery[R] {
+	return q.setLock("FOR SHARE", "NOWAIT")
+}
+func (q *SelectQuery[R]) ForKeyShare() *SelectQuery[R] {
+	return q.setLock("FOR KEY SHARE", "")
+}
+func (q *SelectQuery[R]) ForKeyShareSkipLocked() *SelectQuery[R] {
+	return q.setLock("FOR KEY SHARE", "SKIP LOCKED")
+}
+func (q *SelectQuery[R]) ForKeyShareNoWait() *SelectQuery[R] {
+	return q.setLock("FOR KEY SHARE", "NOWAIT")
+}
+func (q *SelectQuery[R]) ForLock(mode LockMode, opts ...LockOption) *SelectQuery[R] {
+	if q == nil {
+		return nilSelectQuery[R]()
+	}
+	var cfg lockConfig
+	switch mode {
+	case LockUpdate, LockNoKeyUpdate, LockShare, LockKeyShare:
+	default:
+		cfg.err = fmt.Errorf("deform: invalid lock mode %q", mode)
+	}
+	if cfg.err == nil {
+		for _, opt := range opts {
+			if opt != nil {
+				opt(&cfg)
+				if cfg.err != nil {
+					break
+				}
+			}
+		}
+	}
+	return with(q, func(clone *SelectQuery[R]) {
+		e := q.cloneExtra()
+		if cfg.err != nil {
+			if e.err == nil {
+				e.err = cfg.err
+			}
+			clone.extra = e
+			return
+		}
+		e.lock = string(mode)
+		e.lockTables = ast.CloneSlice(cfg.tables)
+		e.lockWait = cfg.wait
+		clone.extra = e
+	})
+}
+func (q *SelectQuery[R]) setLock(lock, wait string) *SelectQuery[R] {
 	if q == nil {
 		return nilSelectQuery[R]()
 	}
 	return with(q, func(clone *SelectQuery[R]) {
 		e := q.cloneExtra()
 		e.lock = lock
+		e.lockTables = nil
+		e.lockWait = wait
 		clone.extra = e
 	})
 }
@@ -350,8 +654,22 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 		if len(e.distinctOn) > 0 && w.Dialect().Name() != "postgresql" {
 			return ErrUnsupportedByDialect
 		}
-		if e.lock != "" && w.Dialect().Name() == "sqlite" {
-			return ErrUnsupportedByDialect
+		if e.lock != "" {
+			d := w.Dialect().Name()
+			if d == "sqlite" || (d == "mysql" && (e.lock == string(LockNoKeyUpdate) || e.lock == string(LockKeyShare))) {
+				return ErrUnsupportedByDialect
+			}
+		}
+		if e.hasFetch {
+			if e.fetchCount < 0 {
+				return fmt.Errorf("deform: FETCH FIRST count must be nonnegative")
+			}
+			if w.Dialect().Name() != "postgresql" {
+				return ErrUnsupportedByDialect
+			}
+			if e.fetchWithTies && len(q.orders) == 0 {
+				return fmt.Errorf("deform: FETCH FIRST ... WITH TIES requires ORDER BY")
+			}
 		}
 	}
 	if q.hasFrom && q.from == nil {
@@ -361,11 +679,21 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 		w.RegisterTable(q.from.TableAST())
 	}
 	for _, join := range q.joins {
+		if join.err != nil {
+			return join.err
+		}
 		if join.source == nil {
 			return fmt.Errorf("deform: JOIN requires a table source")
 		}
-		if (join.kind == "FULL JOIN" && w.Dialect().Name() == "mysql") || ((join.kind == "JOIN LATERAL" || join.kind == "LEFT JOIN LATERAL") && w.Dialect().Name() == "sqlite") {
-			return ErrUnsupportedByDialect
+		switch join.kind {
+		case "FULL JOIN", "NATURAL FULL JOIN":
+			if w.Dialect().Name() == "mysql" {
+				return ErrUnsupportedByDialect
+			}
+		case "JOIN LATERAL", "LEFT JOIN LATERAL", "CROSS JOIN LATERAL":
+			if w.Dialect().Name() == "sqlite" {
+				return ErrUnsupportedByDialect
+			}
 		}
 		w.RegisterTable(join.source.TableAST())
 	}
@@ -389,7 +717,16 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 		w.WriteString(join.kind)
 		w.WriteByte(' ')
 		w.Check(join.source.AppendTableSQL(w))
-		if join.kind != "CROSS JOIN" {
+		if len(join.usingCols) > 0 {
+			w.WriteString(" USING (")
+			for i, col := range join.usingCols {
+				if i > 0 {
+					w.WriteString(", ")
+				}
+				w.WriteValidatedIdent(col)
+			}
+			w.WriteByte(')')
+		} else if !join.omitOn {
 			w.WriteString(" ON ")
 			on := join.on
 			if isNoOp(on) {
@@ -410,6 +747,18 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 		w.WriteString(" HAVING ")
 		w.Check(appendNode(w, q.having))
 	}
+	if e != nil && len(e.windows) > 0 {
+		w.WriteString(" WINDOW ")
+		for i, win := range e.windows {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			w.WriteValidatedIdent(win.name)
+			w.WriteString(" AS (")
+			w.Check(win.spec.AppendSQL(w))
+			w.WriteByte(')')
+		}
+	}
 	return nil
 }
 
@@ -417,15 +766,34 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 	if (q.hasLimit && q.limit < 0) || (q.hasOffset && q.offset < 0) {
 		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")
 	}
-	var lock string
+	var lock, lockWait string
+	var lockTables []string
 	var limitExpr, offsetExpr ast.Node
+	var hasFetch, fetchWithTies bool
+	var fetchCount int
 	hasSetOps := false
 	if e := q.extra; e != nil {
-		lock, limitExpr, offsetExpr = e.lock, e.limitExpr, e.offsetExpr
+		lock, lockTables, lockWait = e.lock, e.lockTables, e.lockWait
+		limitExpr, offsetExpr = e.limitExpr, e.offsetExpr
+		hasFetch, fetchCount, fetchWithTies = e.hasFetch, e.fetchCount, e.fetchWithTies
 		hasSetOps = len(e.setOps) > 0
 	}
-	if lock != "" && (w.Dialect().Name() == "sqlite" || hasSetOps) {
-		return ErrUnsupportedByDialect
+	if hasFetch {
+		if fetchCount < 0 {
+			return fmt.Errorf("deform: FETCH FIRST count must be nonnegative")
+		}
+		if w.Dialect().Name() != "postgresql" {
+			return ErrUnsupportedByDialect
+		}
+		if fetchWithTies && len(q.orders) == 0 {
+			return fmt.Errorf("deform: FETCH FIRST ... WITH TIES requires ORDER BY")
+		}
+	}
+	if lock != "" {
+		d := w.Dialect().Name()
+		if d == "sqlite" || hasSetOps || (d == "mysql" && (lock == string(LockNoKeyUpdate) || lock == string(LockKeyShare))) {
+			return ErrUnsupportedByDialect
+		}
 	}
 	if len(q.orders) > 0 {
 		w.WriteString(" ORDER BY ")
@@ -452,9 +820,31 @@ func (q *SelectQuery[R]) appendSelectTail(w *ast.Writer) error {
 		w.WriteString(" OFFSET ")
 		w.WriteInt(q.offset)
 	}
+	if hasFetch {
+		w.WriteString(" FETCH FIRST ")
+		w.WriteInt(fetchCount)
+		if fetchWithTies {
+			w.WriteString(" ROWS WITH TIES")
+		} else {
+			w.WriteString(" ROWS ONLY")
+		}
+	}
 	if lock != "" {
 		w.WriteByte(' ')
 		w.WriteString(lock)
+		if len(lockTables) > 0 {
+			w.WriteString(" OF ")
+			for i, t := range lockTables {
+				if i > 0 {
+					w.WriteString(", ")
+				}
+				w.WriteValidatedIdent(t)
+			}
+		}
+		if lockWait != "" {
+			w.WriteByte(' ')
+			w.WriteString(lockWait)
+		}
 	}
 	return nil
 }
@@ -532,7 +922,7 @@ func (q *SelectQuery[R]) One(ctx context.Context) (R, error) {
 		var zero R
 		return zero, errNilQuery
 	}
-	if !q.hasLimit && (q.extra == nil || q.extra.limitExpr == nil) {
+	if !q.hasLimit && (q.extra == nil || (q.extra.limitExpr == nil && !q.extra.hasFetch)) {
 		q = q.Limit(1)
 	}
 	return q.readOneRow(ctx)
@@ -600,6 +990,9 @@ func (q *ColQuery[V]) One(ctx context.Context) (V, error)            { return q.
 func (q *ColQuery[V]) OneOrNil(ctx context.Context) (V, bool, error) { return q.base().OneOrNil(ctx) }
 func (q *ColQuery[V]) Iter(ctx context.Context) iter.Seq2[V, error]  { return q.base().Iter(ctx) }
 func (q *ColQuery[V]) From(s TableSource) *ColQuery[V]               { return (ColQuery[V]{}).wrap(q.base().From(s)) }
+func (q *ColQuery[V]) FromLateral(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().FromLateral(s))
+}
 func (q *ColQuery[V]) Join(s TableSource, on BoolExpr) *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().Join(s, on))
 }
@@ -621,6 +1014,33 @@ func (q *ColQuery[V]) JoinLateral(s TableSource, on BoolExpr) *ColQuery[V] {
 func (q *ColQuery[V]) LeftJoinLateral(s TableSource, on BoolExpr) *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().LeftJoinLateral(s, on))
 }
+func (q *ColQuery[V]) CrossJoinLateral(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().CrossJoinLateral(s))
+}
+func (q *ColQuery[V]) NaturalJoin(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().NaturalJoin(s))
+}
+func (q *ColQuery[V]) NaturalLeftJoin(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().NaturalLeftJoin(s))
+}
+func (q *ColQuery[V]) NaturalRightJoin(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().NaturalRightJoin(s))
+}
+func (q *ColQuery[V]) NaturalFullJoin(s TableSource) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().NaturalFullJoin(s))
+}
+func (q *ColQuery[V]) JoinUsing(s TableSource, cols ...string) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().JoinUsing(s, cols...))
+}
+func (q *ColQuery[V]) LeftJoinUsing(s TableSource, cols ...string) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().LeftJoinUsing(s, cols...))
+}
+func (q *ColQuery[V]) RightJoinUsing(s TableSource, cols ...string) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().RightJoinUsing(s, cols...))
+}
+func (q *ColQuery[V]) FullJoinUsing(s TableSource, cols ...string) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().FullJoinUsing(s, cols...))
+}
 func (q *ColQuery[V]) Where(conds ...BoolExpr) *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().Where(conds...))
 }
@@ -636,6 +1056,9 @@ func (q *ColQuery[V]) GroupBy(exprs ...ast.Node) *ColQuery[V] {
 func (q *ColQuery[V]) Having(conds ...BoolExpr) *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().Having(conds...))
 }
+func (q *ColQuery[V]) Window(name string, spec WindowSpec) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().Window(name, spec))
+}
 func (q *ColQuery[V]) OrderBy(orders ...OrderExpr) *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().OrderBy(orders...))
 }
@@ -646,6 +1069,12 @@ func (q *ColQuery[V]) LimitExpr(n Expr[int]) *ColQuery[V] {
 }
 func (q *ColQuery[V]) OffsetExpr(n Expr[int]) *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().OffsetExpr(n))
+}
+func (q *ColQuery[V]) FetchFirst(n int) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().FetchFirst(n))
+}
+func (q *ColQuery[V]) FetchFirstWithTies(n int) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().FetchFirstWithTies(n))
 }
 func (q *ColQuery[V]) Distinct() *ColQuery[V] { return (ColQuery[V]{}).wrap(q.base().Distinct()) }
 func (q *ColQuery[V]) DistinctOn(exprs ...ast.Node) *ColQuery[V] {
@@ -658,7 +1087,34 @@ func (q *ColQuery[V]) ForUpdateSkipLocked() *ColQuery[V] {
 func (q *ColQuery[V]) ForUpdateNoWait() *ColQuery[V] {
 	return (ColQuery[V]{}).wrap(q.base().ForUpdateNoWait())
 }
+func (q *ColQuery[V]) ForNoKeyUpdate() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForNoKeyUpdate())
+}
+func (q *ColQuery[V]) ForNoKeyUpdateSkipLocked() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForNoKeyUpdateSkipLocked())
+}
+func (q *ColQuery[V]) ForNoKeyUpdateNoWait() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForNoKeyUpdateNoWait())
+}
 func (q *ColQuery[V]) ForShare() *ColQuery[V] { return (ColQuery[V]{}).wrap(q.base().ForShare()) }
+func (q *ColQuery[V]) ForShareSkipLocked() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForShareSkipLocked())
+}
+func (q *ColQuery[V]) ForShareNoWait() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForShareNoWait())
+}
+func (q *ColQuery[V]) ForKeyShare() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForKeyShare())
+}
+func (q *ColQuery[V]) ForKeyShareSkipLocked() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForKeyShareSkipLocked())
+}
+func (q *ColQuery[V]) ForKeyShareNoWait() *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForKeyShareNoWait())
+}
+func (q *ColQuery[V]) ForLock(mode LockMode, opts ...LockOption) *ColQuery[V] {
+	return (ColQuery[V]{}).wrap(q.base().ForLock(mode, opts...))
+}
 func (q *SelectQuery[R]) JoinLateral(source TableSource, on BoolExpr) *SelectQuery[R] {
 	return q.join("JOIN LATERAL", source, on)
 }

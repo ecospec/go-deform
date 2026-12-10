@@ -194,7 +194,7 @@ func sanitizeNode(n ast.Node) ast.Node {
 		}
 		return v
 	case errorNode, staticSQL, staticBoolSQL, NoOpCond, rawNode, rawCondition,
-		coalesceNode, callNode, castNode, castBoolNode, paramNode, defaultExpr, overNode:
+		coalesceNode, callNode, castNode, castBoolNode, paramNode, defaultExpr, overNode, overNamedNode:
 		return v
 	}
 	if isNilUnknown(n) {
@@ -250,6 +250,9 @@ func appendOperand(w *ast.Writer, node ast.Node) error {
 	}
 	if op, ok := node.(operandNode); ok {
 		return op.appendOperandSQL(w)
+	}
+	if op, ok := node.(ast.OperandNode); ok {
+		return op.AppendOperandSQL(w)
 	}
 	return node.AppendSQL(w)
 }

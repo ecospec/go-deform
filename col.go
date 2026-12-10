@@ -76,10 +76,7 @@ func (m *columnMeta) appendOperandSQL(w *ast.Writer) error {
 }
 
 func (m *columnMeta) appendOverrideOperandSQL(w *ast.Writer) error {
-	if op, ok := m.override.(operandNode); ok {
-		return op.appendOperandSQL(w)
-	}
-	return appendNode(w, m.override)
+	return appendOperand(w, m.override)
 }
 
 // column holds a single pointer so Col, NullCol, and JSONCol satisfy Expr[V]
@@ -772,6 +769,7 @@ func (e ScalarExpr[V]) As(alias string) ScalarExpr[V] {
 type OrderExpr struct {
 	expr             ast.Node
 	direction, nulls string
+	usingOp          string
 }
 
 func (e ScalarExpr[V]) Asc() OrderExpr  { return OrderExpr{expr: e.node, direction: " ASC"} }
@@ -782,12 +780,52 @@ func (e ScalarExpr[V]) AscNullsFirst() OrderExpr {
 func (e ScalarExpr[V]) DescNullsLast() OrderExpr {
 	return OrderExpr{expr: e.node, direction: " DESC", nulls: " NULLS LAST"}
 }
+func (o OrderExpr) NullsFirst() OrderExpr {
+	o.nulls = " NULLS FIRST"
+	return o
+}
+func (o OrderExpr) NullsLast() OrderExpr {
+	o.nulls = " NULLS LAST"
+	return o
+}
+func (o OrderExpr) Using(op string) OrderExpr {
+	if !isValidPGOperator(op) {
+		o.expr = errorNode{err: fmt.Errorf("deform: invalid ORDER BY USING operator %q", op)}
+		o.usingOp = ""
+		o.direction = ""
+		return o
+	}
+	o.usingOp = op
+	o.direction = ""
+	return o
+}
+func isValidPGOperator(op string) bool {
+	if op == "" || strings.Contains(op, "--") || strings.Contains(op, "/*") || strings.Contains(op, "*/") {
+		return false
+	}
+	for i := 0; i < len(op); i++ {
+		switch op[i] {
+		case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '#', '%', '^', '&', '|', '`', '?':
+		default:
+			return false
+		}
+	}
+	return true
+}
 func (o OrderExpr) AppendSQL(w *ast.Writer) error {
 	if o.expr == nil {
 		return errNilExpr
 	}
 	w.Check(appendNode(w, o.expr))
-	w.WriteString(o.direction)
+	if o.usingOp != "" {
+		if w.Dialect().Name() != "postgresql" {
+			return ErrUnsupportedByDialect
+		}
+		w.WriteString(" USING ")
+		w.WriteString(o.usingOp)
+	} else {
+		w.WriteString(o.direction)
+	}
 	// MySQL's defaults already give ASC NULLS FIRST and DESC NULLS LAST.
 	if o.nulls != "" && w.Dialect().Name() != "mysql" {
 		w.WriteString(o.nulls)

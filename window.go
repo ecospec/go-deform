@@ -35,9 +35,52 @@ func (a AggExpr[V]) Filter(cond BoolExpr) AggExpr[V] {
 	if !ok || agg == nil {
 		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: errorNode{errNilExpr}}}
 	}
-	n := *agg
+	n := agg.clone()
 	n.filter = cond
-	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &n}}
+	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: n}}
+}
+func (a AggExpr[V]) Distinct() AggExpr[V] {
+	agg, ok := a.node.(*aggregateNode)
+	if !ok || agg == nil {
+		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: errorNode{errNilExpr}}}
+	}
+	n := agg.clone()
+	if n.err == nil && n.allowStar {
+		n.err = fmt.Errorf("deform: COUNT(*) cannot be combined with DISTINCT")
+	}
+	n.distinct = true
+	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: n}}
+}
+func (a AggExpr[V]) OrderBy(orders ...OrderExpr) AggExpr[V] {
+	agg, ok := a.node.(*aggregateNode)
+	if !ok || agg == nil {
+		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: errorNode{errNilExpr}}}
+	}
+	n := agg.clone()
+	n.orders = append(n.orders, orders...)
+	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: n}}
+}
+func (a AggExpr[V]) WithinGroup(orders ...OrderExpr) ScalarExpr[V] {
+	agg, ok := a.node.(*aggregateNode)
+	if !ok || agg == nil {
+		return ScalarExpr[V]{node: errorNode{errNilExpr}}
+	}
+	n := agg.clone()
+	if n.err == nil {
+		switch {
+		case len(orders) == 0:
+			n.err = fmt.Errorf("deform: WITHIN GROUP requires at least one order expression")
+		case n.distinct:
+			n.err = fmt.Errorf("deform: WITHIN GROUP cannot be combined with DISTINCT")
+		case len(n.orders) > 0:
+			n.err = fmt.Errorf("deform: WITHIN GROUP cannot be combined with aggregate ORDER BY")
+		case n.allowStar:
+			n.err = fmt.Errorf("deform: WITHIN GROUP cannot be used with COUNT(*)")
+		default:
+			n.withinGroup = append(n.withinGroup, orders...)
+		}
+	}
+	return ScalarExpr[V]{node: n}
 }
 func (a AggExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
 	agg, ok := a.node.(*aggregateNode)
@@ -46,19 +89,47 @@ func (a AggExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
 	}
 	return ScalarExpr[V]{node: overNode{expr: agg, spec: spec}}
 }
+func (a AggExpr[V]) OverNamed(windowName string) ScalarExpr[V] {
+	agg, ok := a.node.(*aggregateNode)
+	if !ok || agg == nil {
+		return ScalarExpr[V]{node: errorNode{errNilExpr}}
+	}
+	if err := validateSubIdent(windowName, "window name"); err != nil {
+		return ScalarExpr[V]{node: errorNode{err: err}}
+	}
+	return ScalarExpr[V]{node: overNamedNode{expr: agg, name: windowName}}
+}
 
 type aggregateNode struct {
-	name      string
-	expr      ast.Node
-	allowStar bool
-	distinct  bool
-	filter    BoolExpr
+	name        string
+	expr        ast.Node
+	args        []ast.Node
+	allowStar   bool
+	distinct    bool
+	orders      []OrderExpr
+	withinGroup []OrderExpr
+	filter      BoolExpr
+	err         error
+}
+
+func (a *aggregateNode) clone() *aggregateNode {
+	n := *a
+	n.args = ast.CloneSlice(a.args)
+	n.orders = ast.CloneSlice(a.orders)
+	n.withinGroup = ast.CloneSlice(a.withinGroup)
+	return &n
 }
 
 func (a *aggregateNode) containsAggregate(string) bool { return a != nil }
 
 func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
-	if a == nil || a.name == "" || (!a.allowStar && a.expr == nil) {
+	if a == nil {
+		return errNilExpr
+	}
+	if a.err != nil {
+		return a.err
+	}
+	if a.name == "" || (!a.allowStar && a.expr == nil && len(a.args) == 0) {
 		return errNilExpr
 	}
 	w.WriteString(a.name)
@@ -67,17 +138,24 @@ func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
 		w.WriteString("DISTINCT ")
 	}
 	filtered := !isNoOp(a.filter)
-	rewrite := filtered && !w.Dialect().SupportsFilterClause()
+	rewrite := filtered && !w.Dialect().SupportsFilterClause() && len(a.withinGroup) == 0 && len(a.orders) == 0 && len(a.args) <= 1
 	if rewrite {
 		w.WriteString("CASE WHEN ")
 		w.Check(appendNode(w, a.filter))
 		w.WriteString(" THEN ")
 	}
-	if a.allowStar && a.expr == nil {
+	if a.allowStar && a.expr == nil && len(a.args) == 0 {
 		if rewrite {
 			w.WriteString("1")
 		} else {
 			w.WriteByte('*')
+		}
+	} else if len(a.args) > 0 {
+		for i, arg := range a.args {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			w.Check(appendNode(w, arg))
 		}
 	} else {
 		w.Check(appendNode(w, a.expr))
@@ -85,8 +163,20 @@ func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
 	if rewrite {
 		w.WriteString(" END")
 	}
+	if len(a.orders) > 0 {
+		w.WriteString(" ORDER BY ")
+		w.Check(appendSQLList(w, a.orders))
+	}
 	w.WriteByte(')')
+	if len(a.withinGroup) > 0 {
+		w.WriteString(" WITHIN GROUP (ORDER BY ")
+		w.Check(appendSQLList(w, a.withinGroup))
+		w.WriteByte(')')
+	}
 	if filtered && !rewrite {
+		if !w.Dialect().SupportsFilterClause() {
+			return ErrUnsupportedByDialect
+		}
 		w.WriteString(" FILTER (WHERE ")
 		w.Check(appendNode(w, a.filter))
 		w.WriteByte(')')
@@ -94,7 +184,7 @@ func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
 	return nil
 }
 
-// WindowFuncExpr requires Over to supply its window specification.
+// WindowFuncExpr requires Over or OverNamed to supply its window specification.
 type WindowFuncExpr[V any] struct{ node ast.Node }
 
 func (f WindowFuncExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
@@ -102,6 +192,15 @@ func (f WindowFuncExpr[V]) Over(spec WindowSpec) ScalarExpr[V] {
 		return ScalarExpr[V]{node: errorNode{errNilExpr}}
 	}
 	return ScalarExpr[V]{node: overNode{expr: f.node, spec: spec}}
+}
+func (f WindowFuncExpr[V]) OverNamed(windowName string) ScalarExpr[V] {
+	if f.node == nil || isNilUnknown(f.node) {
+		return ScalarExpr[V]{node: errorNode{errNilExpr}}
+	}
+	if err := validateSubIdent(windowName, "window name"); err != nil {
+		return ScalarExpr[V]{node: errorNode{err: err}}
+	}
+	return ScalarExpr[V]{node: overNamedNode{expr: f.node, name: windowName}}
 }
 func RowNumber() WindowFuncExpr[int64] {
 	return WindowFuncExpr[int64]{node: callNode{name: "ROW_NUMBER"}}
@@ -138,6 +237,24 @@ func (o overNode) AppendSQL(w *ast.Writer) error {
 	w.WriteString(" OVER (")
 	w.Check(o.spec.AppendSQL(w))
 	w.WriteByte(')')
+	return nil
+}
+
+type overNamedNode struct {
+	expr ast.Node
+	name string
+}
+
+func (o overNamedNode) AppendSQL(w *ast.Writer) error {
+	if o.expr == nil {
+		return errNilExpr
+	}
+	if err := validateSubIdent(o.name, "window name"); err != nil {
+		return err
+	}
+	w.Check(appendNode(w, o.expr))
+	w.WriteString(" OVER ")
+	w.WriteValidatedIdent(o.name)
 	return nil
 }
 
@@ -188,6 +305,9 @@ type WindowSpec struct {
 	orders     []OrderExpr
 	frame      string
 	start, end FrameBound
+	exclude    string
+	inherit    string
+	hasInherit bool
 }
 
 func Window() WindowSpec                       { return WindowSpec{} }
@@ -214,11 +334,53 @@ func (s WindowSpec) RangeBetween(start, end FrameBound) WindowSpec {
 	s.start, s.end = start, end
 	return s
 }
+func (s WindowSpec) GroupsBetween(start, end FrameBound) WindowSpec {
+	s.frame = "GROUPS"
+	s.start, s.end = start, end
+	return s
+}
+func (s WindowSpec) ExcludeCurrentRow() WindowSpec {
+	s.exclude = "EXCLUDE CURRENT ROW"
+	return s
+}
+func (s WindowSpec) ExcludeGroup() WindowSpec {
+	s.exclude = "EXCLUDE GROUP"
+	return s
+}
+func (s WindowSpec) ExcludeTies() WindowSpec {
+	s.exclude = "EXCLUDE TIES"
+	return s
+}
+func (s WindowSpec) ExcludeNoOthers() WindowSpec {
+	s.exclude = "EXCLUDE NO OTHERS"
+	return s
+}
+func (s WindowSpec) Inherit(baseName string) WindowSpec {
+	s.inherit = baseName
+	s.hasInherit = true
+	return s
+}
 func (s WindowSpec) AppendSQL(w *ast.Writer) error {
+	if s.hasInherit {
+		if err := validateSubIdent(s.inherit, "window name"); err != nil {
+			return err
+		}
+	}
+	if s.exclude != "" && s.frame == "" {
+		return fmt.Errorf("deform: window %s requires a frame clause", s.exclude)
+	}
 	if s.frame != "" && (s.start > s.end || s.start == UnboundedFollowing || s.end == UnboundedPreceding) {
 		return fmt.Errorf("deform: invalid window frame")
 	}
+	wrote := false
+	if s.hasInherit {
+		w.WriteValidatedIdent(s.inherit)
+		wrote = true
+	}
 	if len(s.partitions) > 0 {
+		if wrote {
+			w.WriteByte(' ')
+		}
 		w.WriteString("PARTITION BY ")
 		for i, e := range s.partitions {
 			if i > 0 {
@@ -226,9 +388,10 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 			}
 			w.Check(appendNode(w, e))
 		}
+		wrote = true
 	}
 	if len(s.orders) > 0 {
-		if len(s.partitions) > 0 {
+		if wrote {
 			w.WriteByte(' ')
 		}
 		w.WriteString("ORDER BY ")
@@ -238,9 +401,10 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 			}
 			w.Check(o.AppendSQL(w))
 		}
+		wrote = true
 	}
 	if s.frame != "" {
-		if len(s.partitions) > 0 || len(s.orders) > 0 {
+		if wrote {
 			w.WriteByte(' ')
 		}
 		w.WriteString(s.frame)
@@ -248,6 +412,10 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 		s.start.AppendSQL(w)
 		w.WriteString(" AND ")
 		s.end.AppendSQL(w)
+		if s.exclude != "" {
+			w.WriteByte(' ')
+			w.WriteString(s.exclude)
+		}
 	}
 	return nil
 }

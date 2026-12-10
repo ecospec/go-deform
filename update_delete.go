@@ -64,7 +64,7 @@ func nilUpdateQuery() *UpdateQuery {
 }
 
 func (c *Client) Update(table TableSource) *UpdateQuery {
-	return &UpdateQuery{writeBase: writeBase{client: c, table: normalizeSource(table)}}
+	return &UpdateQuery{writeBase: c.newWrite(table)}
 }
 func (*UpdateQuery) writeOp() OperationKind { return OpUpdate }
 func (q *UpdateQuery) setVal(col *columnMeta, val any) *UpdateQuery {
@@ -289,7 +289,7 @@ func nilDeleteQuery() *DeleteQuery {
 }
 
 func (c *Client) Delete(table TableSource) *DeleteQuery {
-	return &DeleteQuery{writeBase: writeBase{client: c, table: normalizeSource(table)}}
+	return &DeleteQuery{writeBase: c.newWrite(table)}
 }
 func (*DeleteQuery) writeOp() OperationKind { return OpDelete }
 func (q *DeleteQuery) Using(source TableSource) *DeleteQuery {

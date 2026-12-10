@@ -2,6 +2,7 @@ package deform
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -278,4 +279,145 @@ func rebindTable[S any](schema S, update func(*ast.TableIdent)) S {
 		col.setColumn(info)
 	}
 	return schema
+}
+
+type onlyTableSource struct {
+	tm  *tableMeta
+	err error
+}
+
+func (s *onlyTableSource) TableAST() ast.TableIdent {
+	if s == nil || s.tm == nil {
+		return ast.TableIdent{}
+	}
+	return s.tm.TableAST()
+}
+func (s *onlyTableSource) TableHandle() unique.Handle[ast.TableIdent] {
+	if s == nil || s.tm == nil {
+		return unique.Handle[ast.TableIdent]{}
+	}
+	return s.tm.TableHandle()
+}
+func (s *onlyTableSource) AppendTableSQL(w *ast.Writer) error {
+	if s == nil {
+		return fmt.Errorf("deform: nil table")
+	}
+	if s.err != nil {
+		return s.err
+	}
+	if w.Dialect().Name() != "postgresql" {
+		return ErrUnsupportedByDialect
+	}
+	w.WriteString("ONLY ")
+	return s.tm.AppendTableSQL(w)
+}
+func (s *onlyTableSource) tableSource() TableSource {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// Only wraps a base table to emit PostgreSQL ONLY table_name (excluding inheritance descendants).
+func Only(src TableSource) TableSource {
+	norm := normalizeSource(src)
+	tm, ok := norm.(*tableMeta)
+	if !ok || tm == nil || tm.handle == (unique.Handle[ast.TableIdent]{}) {
+		return &onlyTableSource{err: fmt.Errorf("deform: ONLY requires a base table")}
+	}
+	if tm.err != nil {
+		return &onlyTableSource{err: tm.err}
+	}
+	return &onlyTableSource{tm: tm}
+}
+
+// SampleMethod selects a PostgreSQL TABLESAMPLE sampling method.
+type SampleMethod string
+
+const (
+	SampleSystem    SampleMethod = "SYSTEM"
+	SampleBernoulli SampleMethod = "BERNOULLI"
+)
+
+type tableSampleSource struct {
+	tm            *tableMeta
+	method        SampleMethod
+	percent       float64
+	hasRepeatable bool
+	repeatable    float64
+	err           error
+}
+
+func (s *tableSampleSource) TableAST() ast.TableIdent {
+	if s == nil || s.tm == nil {
+		return ast.TableIdent{}
+	}
+	return s.tm.TableAST()
+}
+func (s *tableSampleSource) TableHandle() unique.Handle[ast.TableIdent] {
+	if s == nil || s.tm == nil {
+		return unique.Handle[ast.TableIdent]{}
+	}
+	return s.tm.TableHandle()
+}
+func (s *tableSampleSource) AppendTableSQL(w *ast.Writer) error {
+	if s == nil {
+		return fmt.Errorf("deform: nil table")
+	}
+	if s.err != nil {
+		return s.err
+	}
+	if w.Dialect().Name() != "postgresql" {
+		return ErrUnsupportedByDialect
+	}
+	if err := s.tm.AppendTableSQL(w); err != nil {
+		return err
+	}
+	w.WriteString(" TABLESAMPLE ")
+	w.WriteString(string(s.method))
+	w.WriteString(" (")
+	w.AddArg(s.percent)
+	w.WriteByte(')')
+	if s.hasRepeatable {
+		w.WriteString(" REPEATABLE (")
+		w.AddArg(s.repeatable)
+		w.WriteByte(')')
+	}
+	return nil
+}
+func (s *tableSampleSource) tableSource() TableSource {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// TableSample wraps a base table to emit PostgreSQL TABLESAMPLE method (percent) [REPEATABLE (seed)].
+func TableSample(src TableSource, method SampleMethod, percent float64, repeatable ...float64) TableSource {
+	norm := normalizeSource(src)
+	tm, ok := norm.(*tableMeta)
+	if !ok || tm == nil || tm.handle == (unique.Handle[ast.TableIdent]{}) {
+		return &tableSampleSource{err: fmt.Errorf("deform: TABLESAMPLE requires a base table")}
+	}
+	if tm.err != nil {
+		return &tableSampleSource{err: tm.err}
+	}
+	if method != SampleSystem && method != SampleBernoulli {
+		return &tableSampleSource{err: fmt.Errorf("deform: invalid TABLESAMPLE method %q", method)}
+	}
+	if !(percent >= 0 && percent <= 100) {
+		return &tableSampleSource{err: fmt.Errorf("deform: TABLESAMPLE percent must be between 0 and 100")}
+	}
+	if len(repeatable) > 1 {
+		return &tableSampleSource{err: fmt.Errorf("deform: TABLESAMPLE accepts at most one REPEATABLE seed")}
+	}
+	out := &tableSampleSource{tm: tm, method: method, percent: percent}
+	if len(repeatable) == 1 {
+		if math.IsNaN(repeatable[0]) || math.IsInf(repeatable[0], 0) {
+			return &tableSampleSource{err: fmt.Errorf("deform: TABLESAMPLE REPEATABLE seed must be finite")}
+		}
+		out.hasRepeatable = true
+		out.repeatable = repeatable[0]
+	}
+	return out
 }

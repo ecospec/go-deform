@@ -37,11 +37,26 @@ func (q *Tuple2Query[A, B]) Union(other *SelectQuery[Tuple2[A, B]]) *SelectQuery
 func (q *Tuple2Query[A, B]) UnionAll(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
 	return q.base().UnionAll(other)
 }
+func (q *Tuple2Query[A, B]) UnionDistinct(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
+	return q.base().UnionDistinct(other)
+}
 func (q *Tuple2Query[A, B]) Intersect(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
 	return q.base().Intersect(other)
 }
+func (q *Tuple2Query[A, B]) IntersectAll(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
+	return q.base().IntersectAll(other)
+}
+func (q *Tuple2Query[A, B]) IntersectDistinct(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
+	return q.base().IntersectDistinct(other)
+}
 func (q *Tuple2Query[A, B]) Except(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
 	return q.base().Except(other)
+}
+func (q *Tuple2Query[A, B]) ExceptAll(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
+	return q.base().ExceptAll(other)
+}
+func (q *Tuple2Query[A, B]) ExceptDistinct(other *SelectQuery[Tuple2[A, B]]) *SelectQuery[Tuple2[A, B]] {
+	return q.base().ExceptDistinct(other)
 }
 func (q *Tuple2Query[A, B]) OneValues(ctx context.Context) (A, B, error) {
 	t, err := q.One(ctx)
@@ -49,6 +64,9 @@ func (q *Tuple2Query[A, B]) OneValues(ctx context.Context) (A, B, error) {
 }
 func (q *Tuple2Query[A, B]) From(s TableSource) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().From(s))
+}
+func (q *Tuple2Query[A, B]) FromLateral(s TableSource) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().FromLateral(s))
 }
 func (q *Tuple2Query[A, B]) Join(s TableSource, on BoolExpr) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().Join(s, on))
@@ -71,6 +89,33 @@ func (q *Tuple2Query[A, B]) JoinLateral(source TableSource, on BoolExpr) *Tuple2
 func (q *Tuple2Query[A, B]) LeftJoinLateral(source TableSource, on BoolExpr) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().LeftJoinLateral(source, on))
 }
+func (q *Tuple2Query[A, B]) CrossJoinLateral(s TableSource) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().CrossJoinLateral(s))
+}
+func (q *Tuple2Query[A, B]) NaturalJoin(s TableSource) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().NaturalJoin(s))
+}
+func (q *Tuple2Query[A, B]) NaturalLeftJoin(s TableSource) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().NaturalLeftJoin(s))
+}
+func (q *Tuple2Query[A, B]) NaturalRightJoin(s TableSource) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().NaturalRightJoin(s))
+}
+func (q *Tuple2Query[A, B]) NaturalFullJoin(s TableSource) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().NaturalFullJoin(s))
+}
+func (q *Tuple2Query[A, B]) JoinUsing(s TableSource, cols ...string) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().JoinUsing(s, cols...))
+}
+func (q *Tuple2Query[A, B]) LeftJoinUsing(s TableSource, cols ...string) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().LeftJoinUsing(s, cols...))
+}
+func (q *Tuple2Query[A, B]) RightJoinUsing(s TableSource, cols ...string) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().RightJoinUsing(s, cols...))
+}
+func (q *Tuple2Query[A, B]) FullJoinUsing(s TableSource, cols ...string) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().FullJoinUsing(s, cols...))
+}
 func (q *Tuple2Query[A, B]) Where(conds ...BoolExpr) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().Where(conds...))
 }
@@ -85,6 +130,9 @@ func (q *Tuple2Query[A, B]) GroupBy(exprs ...ast.Node) *Tuple2Query[A, B] {
 }
 func (q *Tuple2Query[A, B]) Having(conds ...BoolExpr) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().Having(conds...))
+}
+func (q *Tuple2Query[A, B]) Window(name string, spec WindowSpec) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().Window(name, spec))
 }
 func (q *Tuple2Query[A, B]) OrderBy(orders ...OrderExpr) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().OrderBy(orders...))
@@ -101,6 +149,12 @@ func (q *Tuple2Query[A, B]) LimitExpr(n Expr[int]) *Tuple2Query[A, B] {
 func (q *Tuple2Query[A, B]) OffsetExpr(n Expr[int]) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().OffsetExpr(n))
 }
+func (q *Tuple2Query[A, B]) FetchFirst(n int) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().FetchFirst(n))
+}
+func (q *Tuple2Query[A, B]) FetchFirstWithTies(n int) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().FetchFirstWithTies(n))
+}
 func (q *Tuple2Query[A, B]) Distinct() *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().Distinct())
 }
@@ -116,8 +170,35 @@ func (q *Tuple2Query[A, B]) ForUpdateSkipLocked() *Tuple2Query[A, B] {
 func (q *Tuple2Query[A, B]) ForUpdateNoWait() *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().ForUpdateNoWait())
 }
+func (q *Tuple2Query[A, B]) ForNoKeyUpdate() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForNoKeyUpdate())
+}
+func (q *Tuple2Query[A, B]) ForNoKeyUpdateSkipLocked() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForNoKeyUpdateSkipLocked())
+}
+func (q *Tuple2Query[A, B]) ForNoKeyUpdateNoWait() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForNoKeyUpdateNoWait())
+}
 func (q *Tuple2Query[A, B]) ForShare() *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().ForShare())
+}
+func (q *Tuple2Query[A, B]) ForShareSkipLocked() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForShareSkipLocked())
+}
+func (q *Tuple2Query[A, B]) ForShareNoWait() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForShareNoWait())
+}
+func (q *Tuple2Query[A, B]) ForKeyShare() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForKeyShare())
+}
+func (q *Tuple2Query[A, B]) ForKeyShareSkipLocked() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForKeyShareSkipLocked())
+}
+func (q *Tuple2Query[A, B]) ForKeyShareNoWait() *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForKeyShareNoWait())
+}
+func (q *Tuple2Query[A, B]) ForLock(mode LockMode, opts ...LockOption) *Tuple2Query[A, B] {
+	return Tuple2Query[A, B]{}.wrap(q.base().ForLock(mode, opts...))
 }
 
 func (q *Tuple3Query[A, B, C]) AppendSQL(w *ast.Writer) error            { return q.base().AppendSQL(w) }
@@ -148,11 +229,26 @@ func (q *Tuple3Query[A, B, C]) Union(other *SelectQuery[Tuple3[A, B, C]]) *Selec
 func (q *Tuple3Query[A, B, C]) UnionAll(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
 	return q.base().UnionAll(other)
 }
+func (q *Tuple3Query[A, B, C]) UnionDistinct(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
+	return q.base().UnionDistinct(other)
+}
 func (q *Tuple3Query[A, B, C]) Intersect(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
 	return q.base().Intersect(other)
 }
+func (q *Tuple3Query[A, B, C]) IntersectAll(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
+	return q.base().IntersectAll(other)
+}
+func (q *Tuple3Query[A, B, C]) IntersectDistinct(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
+	return q.base().IntersectDistinct(other)
+}
 func (q *Tuple3Query[A, B, C]) Except(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
 	return q.base().Except(other)
+}
+func (q *Tuple3Query[A, B, C]) ExceptAll(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
+	return q.base().ExceptAll(other)
+}
+func (q *Tuple3Query[A, B, C]) ExceptDistinct(other *SelectQuery[Tuple3[A, B, C]]) *SelectQuery[Tuple3[A, B, C]] {
+	return q.base().ExceptDistinct(other)
 }
 func (q *Tuple3Query[A, B, C]) OneValues(ctx context.Context) (A, B, C, error) {
 	t, err := q.One(ctx)
@@ -160,6 +256,9 @@ func (q *Tuple3Query[A, B, C]) OneValues(ctx context.Context) (A, B, C, error) {
 }
 func (q *Tuple3Query[A, B, C]) From(s TableSource) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().From(s))
+}
+func (q *Tuple3Query[A, B, C]) FromLateral(s TableSource) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().FromLateral(s))
 }
 func (q *Tuple3Query[A, B, C]) Join(s TableSource, on BoolExpr) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().Join(s, on))
@@ -182,6 +281,33 @@ func (q *Tuple3Query[A, B, C]) JoinLateral(source TableSource, on BoolExpr) *Tup
 func (q *Tuple3Query[A, B, C]) LeftJoinLateral(source TableSource, on BoolExpr) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().LeftJoinLateral(source, on))
 }
+func (q *Tuple3Query[A, B, C]) CrossJoinLateral(s TableSource) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().CrossJoinLateral(s))
+}
+func (q *Tuple3Query[A, B, C]) NaturalJoin(s TableSource) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().NaturalJoin(s))
+}
+func (q *Tuple3Query[A, B, C]) NaturalLeftJoin(s TableSource) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().NaturalLeftJoin(s))
+}
+func (q *Tuple3Query[A, B, C]) NaturalRightJoin(s TableSource) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().NaturalRightJoin(s))
+}
+func (q *Tuple3Query[A, B, C]) NaturalFullJoin(s TableSource) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().NaturalFullJoin(s))
+}
+func (q *Tuple3Query[A, B, C]) JoinUsing(s TableSource, cols ...string) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().JoinUsing(s, cols...))
+}
+func (q *Tuple3Query[A, B, C]) LeftJoinUsing(s TableSource, cols ...string) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().LeftJoinUsing(s, cols...))
+}
+func (q *Tuple3Query[A, B, C]) RightJoinUsing(s TableSource, cols ...string) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().RightJoinUsing(s, cols...))
+}
+func (q *Tuple3Query[A, B, C]) FullJoinUsing(s TableSource, cols ...string) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().FullJoinUsing(s, cols...))
+}
 func (q *Tuple3Query[A, B, C]) Where(conds ...BoolExpr) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().Where(conds...))
 }
@@ -196,6 +322,9 @@ func (q *Tuple3Query[A, B, C]) GroupBy(exprs ...ast.Node) *Tuple3Query[A, B, C] 
 }
 func (q *Tuple3Query[A, B, C]) Having(conds ...BoolExpr) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().Having(conds...))
+}
+func (q *Tuple3Query[A, B, C]) Window(name string, spec WindowSpec) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().Window(name, spec))
 }
 func (q *Tuple3Query[A, B, C]) OrderBy(orders ...OrderExpr) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().OrderBy(orders...))
@@ -212,6 +341,12 @@ func (q *Tuple3Query[A, B, C]) LimitExpr(n Expr[int]) *Tuple3Query[A, B, C] {
 func (q *Tuple3Query[A, B, C]) OffsetExpr(n Expr[int]) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().OffsetExpr(n))
 }
+func (q *Tuple3Query[A, B, C]) FetchFirst(n int) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().FetchFirst(n))
+}
+func (q *Tuple3Query[A, B, C]) FetchFirstWithTies(n int) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().FetchFirstWithTies(n))
+}
 func (q *Tuple3Query[A, B, C]) Distinct() *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().Distinct())
 }
@@ -227,8 +362,35 @@ func (q *Tuple3Query[A, B, C]) ForUpdateSkipLocked() *Tuple3Query[A, B, C] {
 func (q *Tuple3Query[A, B, C]) ForUpdateNoWait() *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().ForUpdateNoWait())
 }
+func (q *Tuple3Query[A, B, C]) ForNoKeyUpdate() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForNoKeyUpdate())
+}
+func (q *Tuple3Query[A, B, C]) ForNoKeyUpdateSkipLocked() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForNoKeyUpdateSkipLocked())
+}
+func (q *Tuple3Query[A, B, C]) ForNoKeyUpdateNoWait() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForNoKeyUpdateNoWait())
+}
 func (q *Tuple3Query[A, B, C]) ForShare() *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().ForShare())
+}
+func (q *Tuple3Query[A, B, C]) ForShareSkipLocked() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForShareSkipLocked())
+}
+func (q *Tuple3Query[A, B, C]) ForShareNoWait() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForShareNoWait())
+}
+func (q *Tuple3Query[A, B, C]) ForKeyShare() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForKeyShare())
+}
+func (q *Tuple3Query[A, B, C]) ForKeyShareSkipLocked() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForKeyShareSkipLocked())
+}
+func (q *Tuple3Query[A, B, C]) ForKeyShareNoWait() *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForKeyShareNoWait())
+}
+func (q *Tuple3Query[A, B, C]) ForLock(mode LockMode, opts ...LockOption) *Tuple3Query[A, B, C] {
+	return Tuple3Query[A, B, C]{}.wrap(q.base().ForLock(mode, opts...))
 }
 
 func (q *Tuple4Query[A, B, C, D]) AppendSQL(w *ast.Writer) error      { return q.base().AppendSQL(w) }
@@ -261,11 +423,26 @@ func (q *Tuple4Query[A, B, C, D]) Union(other *SelectQuery[Tuple4[A, B, C, D]]) 
 func (q *Tuple4Query[A, B, C, D]) UnionAll(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
 	return q.base().UnionAll(other)
 }
+func (q *Tuple4Query[A, B, C, D]) UnionDistinct(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
+	return q.base().UnionDistinct(other)
+}
 func (q *Tuple4Query[A, B, C, D]) Intersect(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
 	return q.base().Intersect(other)
 }
+func (q *Tuple4Query[A, B, C, D]) IntersectAll(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
+	return q.base().IntersectAll(other)
+}
+func (q *Tuple4Query[A, B, C, D]) IntersectDistinct(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
+	return q.base().IntersectDistinct(other)
+}
 func (q *Tuple4Query[A, B, C, D]) Except(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
 	return q.base().Except(other)
+}
+func (q *Tuple4Query[A, B, C, D]) ExceptAll(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
+	return q.base().ExceptAll(other)
+}
+func (q *Tuple4Query[A, B, C, D]) ExceptDistinct(other *SelectQuery[Tuple4[A, B, C, D]]) *SelectQuery[Tuple4[A, B, C, D]] {
+	return q.base().ExceptDistinct(other)
 }
 func (q *Tuple4Query[A, B, C, D]) OneValues(ctx context.Context) (A, B, C, D, error) {
 	t, err := q.One(ctx)
@@ -273,6 +450,9 @@ func (q *Tuple4Query[A, B, C, D]) OneValues(ctx context.Context) (A, B, C, D, er
 }
 func (q *Tuple4Query[A, B, C, D]) From(s TableSource) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().From(s))
+}
+func (q *Tuple4Query[A, B, C, D]) FromLateral(s TableSource) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().FromLateral(s))
 }
 func (q *Tuple4Query[A, B, C, D]) Join(s TableSource, on BoolExpr) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().Join(s, on))
@@ -295,6 +475,33 @@ func (q *Tuple4Query[A, B, C, D]) JoinLateral(source TableSource, on BoolExpr) *
 func (q *Tuple4Query[A, B, C, D]) LeftJoinLateral(source TableSource, on BoolExpr) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().LeftJoinLateral(source, on))
 }
+func (q *Tuple4Query[A, B, C, D]) CrossJoinLateral(s TableSource) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().CrossJoinLateral(s))
+}
+func (q *Tuple4Query[A, B, C, D]) NaturalJoin(s TableSource) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().NaturalJoin(s))
+}
+func (q *Tuple4Query[A, B, C, D]) NaturalLeftJoin(s TableSource) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().NaturalLeftJoin(s))
+}
+func (q *Tuple4Query[A, B, C, D]) NaturalRightJoin(s TableSource) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().NaturalRightJoin(s))
+}
+func (q *Tuple4Query[A, B, C, D]) NaturalFullJoin(s TableSource) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().NaturalFullJoin(s))
+}
+func (q *Tuple4Query[A, B, C, D]) JoinUsing(s TableSource, cols ...string) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().JoinUsing(s, cols...))
+}
+func (q *Tuple4Query[A, B, C, D]) LeftJoinUsing(s TableSource, cols ...string) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().LeftJoinUsing(s, cols...))
+}
+func (q *Tuple4Query[A, B, C, D]) RightJoinUsing(s TableSource, cols ...string) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().RightJoinUsing(s, cols...))
+}
+func (q *Tuple4Query[A, B, C, D]) FullJoinUsing(s TableSource, cols ...string) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().FullJoinUsing(s, cols...))
+}
 func (q *Tuple4Query[A, B, C, D]) Where(conds ...BoolExpr) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().Where(conds...))
 }
@@ -309,6 +516,9 @@ func (q *Tuple4Query[A, B, C, D]) GroupBy(exprs ...ast.Node) *Tuple4Query[A, B, 
 }
 func (q *Tuple4Query[A, B, C, D]) Having(conds ...BoolExpr) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().Having(conds...))
+}
+func (q *Tuple4Query[A, B, C, D]) Window(name string, spec WindowSpec) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().Window(name, spec))
 }
 func (q *Tuple4Query[A, B, C, D]) OrderBy(orders ...OrderExpr) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().OrderBy(orders...))
@@ -325,6 +535,12 @@ func (q *Tuple4Query[A, B, C, D]) LimitExpr(n Expr[int]) *Tuple4Query[A, B, C, D
 func (q *Tuple4Query[A, B, C, D]) OffsetExpr(n Expr[int]) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().OffsetExpr(n))
 }
+func (q *Tuple4Query[A, B, C, D]) FetchFirst(n int) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().FetchFirst(n))
+}
+func (q *Tuple4Query[A, B, C, D]) FetchFirstWithTies(n int) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().FetchFirstWithTies(n))
+}
 func (q *Tuple4Query[A, B, C, D]) Distinct() *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().Distinct())
 }
@@ -340,8 +556,35 @@ func (q *Tuple4Query[A, B, C, D]) ForUpdateSkipLocked() *Tuple4Query[A, B, C, D]
 func (q *Tuple4Query[A, B, C, D]) ForUpdateNoWait() *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForUpdateNoWait())
 }
+func (q *Tuple4Query[A, B, C, D]) ForNoKeyUpdate() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForNoKeyUpdate())
+}
+func (q *Tuple4Query[A, B, C, D]) ForNoKeyUpdateSkipLocked() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForNoKeyUpdateSkipLocked())
+}
+func (q *Tuple4Query[A, B, C, D]) ForNoKeyUpdateNoWait() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForNoKeyUpdateNoWait())
+}
 func (q *Tuple4Query[A, B, C, D]) ForShare() *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForShare())
+}
+func (q *Tuple4Query[A, B, C, D]) ForShareSkipLocked() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForShareSkipLocked())
+}
+func (q *Tuple4Query[A, B, C, D]) ForShareNoWait() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForShareNoWait())
+}
+func (q *Tuple4Query[A, B, C, D]) ForKeyShare() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForKeyShare())
+}
+func (q *Tuple4Query[A, B, C, D]) ForKeyShareSkipLocked() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForKeyShareSkipLocked())
+}
+func (q *Tuple4Query[A, B, C, D]) ForKeyShareNoWait() *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForKeyShareNoWait())
+}
+func (q *Tuple4Query[A, B, C, D]) ForLock(mode LockMode, opts ...LockOption) *Tuple4Query[A, B, C, D] {
+	return Tuple4Query[A, B, C, D]{}.wrap(q.base().ForLock(mode, opts...))
 }
 
 func (q *Tuple5Query[A, B, C, D, E]) AppendSQL(w *ast.Writer) error { return q.base().AppendSQL(w) }
@@ -376,11 +619,26 @@ func (q *Tuple5Query[A, B, C, D, E]) Union(other *SelectQuery[Tuple5[A, B, C, D,
 func (q *Tuple5Query[A, B, C, D, E]) UnionAll(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
 	return q.base().UnionAll(other)
 }
+func (q *Tuple5Query[A, B, C, D, E]) UnionDistinct(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
+	return q.base().UnionDistinct(other)
+}
 func (q *Tuple5Query[A, B, C, D, E]) Intersect(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
 	return q.base().Intersect(other)
 }
+func (q *Tuple5Query[A, B, C, D, E]) IntersectAll(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
+	return q.base().IntersectAll(other)
+}
+func (q *Tuple5Query[A, B, C, D, E]) IntersectDistinct(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
+	return q.base().IntersectDistinct(other)
+}
 func (q *Tuple5Query[A, B, C, D, E]) Except(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
 	return q.base().Except(other)
+}
+func (q *Tuple5Query[A, B, C, D, E]) ExceptAll(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
+	return q.base().ExceptAll(other)
+}
+func (q *Tuple5Query[A, B, C, D, E]) ExceptDistinct(other *SelectQuery[Tuple5[A, B, C, D, E]]) *SelectQuery[Tuple5[A, B, C, D, E]] {
+	return q.base().ExceptDistinct(other)
 }
 func (q *Tuple5Query[A, B, C, D, E]) OneValues(ctx context.Context) (A, B, C, D, E, error) {
 	t, err := q.One(ctx)
@@ -388,6 +646,9 @@ func (q *Tuple5Query[A, B, C, D, E]) OneValues(ctx context.Context) (A, B, C, D,
 }
 func (q *Tuple5Query[A, B, C, D, E]) From(s TableSource) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().From(s))
+}
+func (q *Tuple5Query[A, B, C, D, E]) FromLateral(s TableSource) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().FromLateral(s))
 }
 func (q *Tuple5Query[A, B, C, D, E]) Join(s TableSource, on BoolExpr) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().Join(s, on))
@@ -410,6 +671,33 @@ func (q *Tuple5Query[A, B, C, D, E]) JoinLateral(source TableSource, on BoolExpr
 func (q *Tuple5Query[A, B, C, D, E]) LeftJoinLateral(source TableSource, on BoolExpr) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().LeftJoinLateral(source, on))
 }
+func (q *Tuple5Query[A, B, C, D, E]) CrossJoinLateral(s TableSource) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().CrossJoinLateral(s))
+}
+func (q *Tuple5Query[A, B, C, D, E]) NaturalJoin(s TableSource) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().NaturalJoin(s))
+}
+func (q *Tuple5Query[A, B, C, D, E]) NaturalLeftJoin(s TableSource) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().NaturalLeftJoin(s))
+}
+func (q *Tuple5Query[A, B, C, D, E]) NaturalRightJoin(s TableSource) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().NaturalRightJoin(s))
+}
+func (q *Tuple5Query[A, B, C, D, E]) NaturalFullJoin(s TableSource) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().NaturalFullJoin(s))
+}
+func (q *Tuple5Query[A, B, C, D, E]) JoinUsing(s TableSource, cols ...string) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().JoinUsing(s, cols...))
+}
+func (q *Tuple5Query[A, B, C, D, E]) LeftJoinUsing(s TableSource, cols ...string) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().LeftJoinUsing(s, cols...))
+}
+func (q *Tuple5Query[A, B, C, D, E]) RightJoinUsing(s TableSource, cols ...string) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().RightJoinUsing(s, cols...))
+}
+func (q *Tuple5Query[A, B, C, D, E]) FullJoinUsing(s TableSource, cols ...string) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().FullJoinUsing(s, cols...))
+}
 func (q *Tuple5Query[A, B, C, D, E]) Where(conds ...BoolExpr) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().Where(conds...))
 }
@@ -424,6 +712,9 @@ func (q *Tuple5Query[A, B, C, D, E]) GroupBy(exprs ...ast.Node) *Tuple5Query[A, 
 }
 func (q *Tuple5Query[A, B, C, D, E]) Having(conds ...BoolExpr) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().Having(conds...))
+}
+func (q *Tuple5Query[A, B, C, D, E]) Window(name string, spec WindowSpec) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().Window(name, spec))
 }
 func (q *Tuple5Query[A, B, C, D, E]) OrderBy(orders ...OrderExpr) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().OrderBy(orders...))
@@ -440,6 +731,12 @@ func (q *Tuple5Query[A, B, C, D, E]) LimitExpr(n Expr[int]) *Tuple5Query[A, B, C
 func (q *Tuple5Query[A, B, C, D, E]) OffsetExpr(n Expr[int]) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().OffsetExpr(n))
 }
+func (q *Tuple5Query[A, B, C, D, E]) FetchFirst(n int) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().FetchFirst(n))
+}
+func (q *Tuple5Query[A, B, C, D, E]) FetchFirstWithTies(n int) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().FetchFirstWithTies(n))
+}
 func (q *Tuple5Query[A, B, C, D, E]) Distinct() *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().Distinct())
 }
@@ -455,6 +752,33 @@ func (q *Tuple5Query[A, B, C, D, E]) ForUpdateSkipLocked() *Tuple5Query[A, B, C,
 func (q *Tuple5Query[A, B, C, D, E]) ForUpdateNoWait() *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForUpdateNoWait())
 }
+func (q *Tuple5Query[A, B, C, D, E]) ForNoKeyUpdate() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForNoKeyUpdate())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForNoKeyUpdateSkipLocked() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForNoKeyUpdateSkipLocked())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForNoKeyUpdateNoWait() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForNoKeyUpdateNoWait())
+}
 func (q *Tuple5Query[A, B, C, D, E]) ForShare() *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForShare())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForShareSkipLocked() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForShareSkipLocked())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForShareNoWait() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForShareNoWait())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForKeyShare() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForKeyShare())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForKeyShareSkipLocked() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForKeyShareSkipLocked())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForKeyShareNoWait() *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForKeyShareNoWait())
+}
+func (q *Tuple5Query[A, B, C, D, E]) ForLock(mode LockMode, opts ...LockOption) *Tuple5Query[A, B, C, D, E] {
+	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().ForLock(mode, opts...))
 }

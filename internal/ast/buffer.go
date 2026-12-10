@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	errNilASTNode   = errors.New("deform: nil SQL node")
-	errNULIdentByte = errors.New("deform: identifier cannot contain NUL byte")
+	errNilASTNode     = errors.New("deform: nil SQL node")
+	errNULIdentByte   = errors.New("deform: identifier cannot contain NUL byte")
+	errNULLiteralByte = errors.New("deform: string literal cannot contain NUL byte")
 )
 
 var dollarPlaceholders = [65]string{
@@ -531,4 +532,17 @@ func WriteQualifiedTable(w *Writer, d DialectSpec, schema, table, alias string) 
 		w.buf = append(w.buf, " AS "...)
 		w.writeIdent(alias)
 	}
+}
+
+// WriteSingleQuotedLiteral writes s as a single-quoted SQL string literal,
+// escaping internal single quotes by doubling them and rejecting NUL bytes.
+func WriteSingleQuotedLiteral(w *Writer, s string) error {
+	if w == nil {
+		return errNilASTNode
+	}
+	if strings.IndexByte(s, 0) >= 0 {
+		return errNULLiteralByte
+	}
+	w.WriteValidatedQuoted('\'', s)
+	return nil
 }

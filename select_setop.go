@@ -19,7 +19,7 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 	}
 	clone := *q
 	e := q.cloneExtra()
-	if len(q.orders) > 0 || q.hasLimit || q.hasOffset || e.limitExpr != nil || e.offsetExpr != nil || e.lock != "" {
+	if len(q.orders) > 0 || q.hasLimit || q.hasOffset || e.limitExpr != nil || e.offsetExpr != nil || e.hasFetch || e.lock != "" {
 		left := *q
 		if left.plan != nil {
 			lp := *left.plan
@@ -42,8 +42,10 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 			return nil
 		})
 		e.setOps = nil
+		e.windows = nil
 		e.limitExpr, e.offsetExpr = nil, nil
-		e.lock = ""
+		e.hasFetch, e.fetchCount, e.fetchWithTies = false, 0, false
+		e.lock, e.lockTables, e.lockWait = "", nil, ""
 		clone.orders = nil
 		clone.limit, clone.offset = 0, 0
 		clone.hasLimit, clone.hasOffset = false, false
@@ -60,7 +62,7 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 		}
 		// A derived table keeps operand-local ordering/paging valid on SQLite as well.
 		oe := other.extra
-		wrap := len(other.orders) > 0 || other.hasLimit || other.hasOffset || (oe != nil && (len(oe.ctes) > 0 || len(oe.setOps) > 0 || oe.limitExpr != nil || oe.offsetExpr != nil || oe.lock != ""))
+		wrap := len(other.orders) > 0 || other.hasLimit || other.hasOffset || (oe != nil && (len(oe.ctes) > 0 || len(oe.setOps) > 0 || oe.limitExpr != nil || oe.offsetExpr != nil || oe.hasFetch || oe.lock != ""))
 		if wrap {
 			wrappedOther := *other
 			if wrappedOther.plan != nil {
@@ -92,11 +94,17 @@ func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int, dedupe bool) error {
 	}
 	setOps := q.extra.setOps
 	op := setOps[n-1]
+	if w.Dialect().Name() == "sqlite" {
+		switch op.kind {
+		case "INTERSECT ALL", "EXCEPT ALL", "UNION DISTINCT", "INTERSECT DISTINCT", "EXCEPT DISTINCT":
+			return ErrUnsupportedByDialect
+		}
+	}
 	// Preserve fluent left association where INTERSECT would otherwise bind tighter.
 	wrap := false
-	if op.kind == "INTERSECT" {
+	if strings.HasPrefix(op.kind, "INTERSECT") {
 		for _, prior := range setOps[:n-1] {
-			if prior.kind != "INTERSECT" {
+			if !strings.HasPrefix(prior.kind, "INTERSECT") {
 				wrap = true
 				break
 			}
@@ -143,13 +151,6 @@ func sameArg(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta != tb {
-		return false
-	}
-	if ta.Comparable() {
-		return a == b
-	}
 	return reflect.DeepEqual(a, b)
 }
 
@@ -182,7 +183,7 @@ func sameOrderSlice(a, b []OrderExpr) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].direction != b[i].direction || a[i].nulls != b[i].nulls || !sameOrderNode(a[i].expr, b[i].expr) {
+		if a[i].direction != b[i].direction || a[i].nulls != b[i].nulls || a[i].usingOp != b[i].usingOp || !sameOrderNode(a[i].expr, b[i].expr) {
 			return false
 		}
 	}
@@ -255,11 +256,24 @@ func sameOrderNode(a, b ast.Node) bool {
 		return ok && sameNodeSlice(va.args, vb.args)
 	case *aggregateNode:
 		vb, ok := b.(*aggregateNode)
-		return ok && va != nil && vb != nil && va.name == vb.name && va.allowStar == vb.allowStar && va.distinct == vb.distinct && sameOrderNode(va.expr, vb.expr) && sameOrderNode(va.filter, vb.filter)
+		return ok && va != nil && vb != nil && va.name == vb.name && va.allowStar == vb.allowStar && va.distinct == vb.distinct &&
+			sameOrderNode(va.expr, vb.expr) && sameNodeSlice(va.args, vb.args) &&
+			sameOrderSlice(va.orders, vb.orders) && sameOrderSlice(va.withinGroup, vb.withinGroup) &&
+			sameOrderNode(va.filter, vb.filter)
 	case overNode:
 		vb, ok := b.(overNode)
 		return ok && va.spec.frame == vb.spec.frame && va.spec.start == vb.spec.start && va.spec.end == vb.spec.end &&
+			va.spec.exclude == vb.spec.exclude && va.spec.inherit == vb.spec.inherit && va.spec.hasInherit == vb.spec.hasInherit &&
 			sameNodeSlice(va.spec.partitions, vb.spec.partitions) && sameOrderSlice(va.spec.orders, vb.spec.orders) && sameOrderNode(va.expr, vb.expr)
+	case overNamedNode:
+		vb, ok := b.(overNamedNode)
+		return ok && va.name == vb.name && sameOrderNode(va.expr, vb.expr)
+	case OrderExpr:
+		vb, ok := b.(OrderExpr)
+		return ok && va.direction == vb.direction && va.nulls == vb.nulls && va.usingOp == vb.usingOp && sameOrderNode(va.expr, vb.expr)
+	case *OrderExpr:
+		vb, ok := b.(*OrderExpr)
+		return ok && va != nil && vb != nil && va.direction == vb.direction && va.nulls == vb.nulls && va.usingOp == vb.usingOp && sameOrderNode(va.expr, vb.expr)
 	case *jsonPathNode:
 		vb, ok := b.(*jsonPathNode)
 		return ok && va != nil && vb != nil && va.path == vb.path && va.kind == vb.kind && sameOrderNode(va.col, vb.col)
@@ -319,6 +333,8 @@ func sameOrderNode(a, b ast.Node) bool {
 		return ok && va == vb
 	case interface{ sameOrderNode(ast.Node) bool }:
 		return va.sameOrderNode(b)
+	case ast.SameOrderNode:
+		return va.SameOrderNode(b)
 	}
 	return sameArg(a, b)
 }
@@ -411,11 +427,26 @@ func (q *SelectQuery[R]) Union(other *SelectQuery[R]) *SelectQuery[R] {
 func (q *SelectQuery[R]) UnionAll(other *SelectQuery[R]) *SelectQuery[R] {
 	return q.setOperation("UNION ALL", other)
 }
+func (q *SelectQuery[R]) UnionDistinct(other *SelectQuery[R]) *SelectQuery[R] {
+	return q.setOperation("UNION DISTINCT", other)
+}
 func (q *SelectQuery[R]) Intersect(other *SelectQuery[R]) *SelectQuery[R] {
 	return q.setOperation("INTERSECT", other)
 }
+func (q *SelectQuery[R]) IntersectAll(other *SelectQuery[R]) *SelectQuery[R] {
+	return q.setOperation("INTERSECT ALL", other)
+}
+func (q *SelectQuery[R]) IntersectDistinct(other *SelectQuery[R]) *SelectQuery[R] {
+	return q.setOperation("INTERSECT DISTINCT", other)
+}
 func (q *SelectQuery[R]) Except(other *SelectQuery[R]) *SelectQuery[R] {
 	return q.setOperation("EXCEPT", other)
+}
+func (q *SelectQuery[R]) ExceptAll(other *SelectQuery[R]) *SelectQuery[R] {
+	return q.setOperation("EXCEPT ALL", other)
+}
+func (q *SelectQuery[R]) ExceptDistinct(other *SelectQuery[R]) *SelectQuery[R] {
+	return q.setOperation("EXCEPT DISTINCT", other)
 }
 func (q *ColQuery[V]) setOperation(kind string, other *ColQuery[V]) *ColQuery[V] {
 	var base *SelectQuery[V]
@@ -434,7 +465,22 @@ func (q *ColQuery[V]) Union(other *ColQuery[V]) *ColQuery[V] { return q.setOpera
 func (q *ColQuery[V]) UnionAll(other *ColQuery[V]) *ColQuery[V] {
 	return q.setOperation("UNION ALL", other)
 }
+func (q *ColQuery[V]) UnionDistinct(other *ColQuery[V]) *ColQuery[V] {
+	return q.setOperation("UNION DISTINCT", other)
+}
 func (q *ColQuery[V]) Intersect(other *ColQuery[V]) *ColQuery[V] {
 	return q.setOperation("INTERSECT", other)
 }
+func (q *ColQuery[V]) IntersectAll(other *ColQuery[V]) *ColQuery[V] {
+	return q.setOperation("INTERSECT ALL", other)
+}
+func (q *ColQuery[V]) IntersectDistinct(other *ColQuery[V]) *ColQuery[V] {
+	return q.setOperation("INTERSECT DISTINCT", other)
+}
 func (q *ColQuery[V]) Except(other *ColQuery[V]) *ColQuery[V] { return q.setOperation("EXCEPT", other) }
+func (q *ColQuery[V]) ExceptAll(other *ColQuery[V]) *ColQuery[V] {
+	return q.setOperation("EXCEPT ALL", other)
+}
+func (q *ColQuery[V]) ExceptDistinct(other *ColQuery[V]) *ColQuery[V] {
+	return q.setOperation("EXCEPT DISTINCT", other)
+}

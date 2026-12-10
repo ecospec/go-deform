@@ -33,6 +33,7 @@ type chainMethod struct {
 
 var chainMethods = []chainMethod{
 	{"From", "s TableSource", "s"},
+	{"FromLateral", "s TableSource", "s"},
 	{"Join", "s TableSource, on BoolExpr", "s, on"},
 	{"LeftJoin", "s TableSource, on BoolExpr", "s, on"},
 	{"RightJoin", "s TableSource, on BoolExpr", "s, on"},
@@ -40,22 +41,43 @@ var chainMethods = []chainMethod{
 	{"CrossJoin", "s TableSource", "s"},
 	{"JoinLateral", "source TableSource, on BoolExpr", "source, on"},
 	{"LeftJoinLateral", "source TableSource, on BoolExpr", "source, on"},
+	{"CrossJoinLateral", "s TableSource", "s"},
+	{"NaturalJoin", "s TableSource", "s"},
+	{"NaturalLeftJoin", "s TableSource", "s"},
+	{"NaturalRightJoin", "s TableSource", "s"},
+	{"NaturalFullJoin", "s TableSource", "s"},
+	{"JoinUsing", "s TableSource, cols ...string", "s, cols..."},
+	{"LeftJoinUsing", "s TableSource, cols ...string", "s, cols..."},
+	{"RightJoinUsing", "s TableSource, cols ...string", "s, cols..."},
+	{"FullJoinUsing", "s TableSource, cols ...string", "s, cols..."},
 	{"Where", "conds ...BoolExpr", "conds..."},
 	{"OrWhere", "conds ...BoolExpr", "conds..."},
 	{"WhereIf", "ok bool, conds ...BoolExpr", "ok, conds..."},
 	{"GroupBy", "exprs ...ast.Node", "exprs..."},
 	{"Having", "conds ...BoolExpr", "conds..."},
+	{"Window", "name string, spec WindowSpec", "name, spec"},
 	{"OrderBy", "orders ...OrderExpr", "orders..."},
 	{"Limit", "n int", "n"},
 	{"Offset", "n int", "n"},
 	{"LimitExpr", "n Expr[int]", "n"},
 	{"OffsetExpr", "n Expr[int]", "n"},
+	{"FetchFirst", "n int", "n"},
+	{"FetchFirstWithTies", "n int", "n"},
 	{"Distinct", "", ""},
 	{"DistinctOn", "exprs ...ast.Node", "exprs..."},
 	{"ForUpdate", "", ""},
 	{"ForUpdateSkipLocked", "", ""},
 	{"ForUpdateNoWait", "", ""},
+	{"ForNoKeyUpdate", "", ""},
+	{"ForNoKeyUpdateSkipLocked", "", ""},
+	{"ForNoKeyUpdateNoWait", "", ""},
 	{"ForShare", "", ""},
+	{"ForShareSkipLocked", "", ""},
+	{"ForShareNoWait", "", ""},
+	{"ForKeyShare", "", ""},
+	{"ForKeyShareSkipLocked", "", ""},
+	{"ForKeyShareNoWait", "", ""},
+	{"ForLock", "mode LockMode, opts ...LockOption", "mode, opts..."},
 }
 
 func main() {
@@ -77,8 +99,13 @@ func main() {
 		fmt.Fprintf(&buf, "func (q *%s) Exists(ctx context.Context) (bool, error) {\n\treturn q.base().Exists(ctx)\n}\n", s.queryType)
 		fmt.Fprintf(&buf, "func (q *%s) Union(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().Union(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
 		fmt.Fprintf(&buf, "func (q *%s) UnionAll(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().UnionAll(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
+		fmt.Fprintf(&buf, "func (q *%s) UnionDistinct(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().UnionDistinct(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
 		fmt.Fprintf(&buf, "func (q *%s) Intersect(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().Intersect(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
+		fmt.Fprintf(&buf, "func (q *%s) IntersectAll(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().IntersectAll(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
+		fmt.Fprintf(&buf, "func (q *%s) IntersectDistinct(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().IntersectDistinct(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
 		fmt.Fprintf(&buf, "func (q *%s) Except(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().Except(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
+		fmt.Fprintf(&buf, "func (q *%s) ExceptAll(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().ExceptAll(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
+		fmt.Fprintf(&buf, "func (q *%s) ExceptDistinct(other *SelectQuery[%s]) *SelectQuery[%s] {\n\treturn q.base().ExceptDistinct(other)\n}\n", s.queryType, s.tupleType, s.tupleType)
 		fmt.Fprintf(&buf, "func (q *%s) OneValues(ctx context.Context) (%s) {\n\tt, err := q.One(ctx)\n\treturn %s\n}\n", s.queryType, s.unpackRet, s.unpackBody)
 		for _, m := range chainMethods {
 			fmt.Fprintf(&buf, "func (q *%s) %s(%s) *%s {\n\treturn %s{}.wrap(q.base().%s(%s))\n}\n",

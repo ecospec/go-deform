@@ -74,7 +74,8 @@ func (q *SelectQuery[R]) wrappedCountOrExists(proj ast.Node, wrapperMeta Meta, l
 	}
 	if e != nil {
 		se := *e
-		se.ctes, se.lock, se.limitExpr, se.offsetExpr = nil, "", nil, nil
+		se.ctes, se.lock, se.lockTables, se.lockWait, se.limitExpr, se.offsetExpr = nil, "", nil, "", nil, nil
+		se.hasFetch, se.fetchCount, se.fetchWithTies = false, 0, false
 		se.dedupeCols = true
 		stripped.extra = &se
 	}
@@ -280,6 +281,9 @@ func hasAggregateNode(node ast.Node, dialectName string) bool {
 	}
 	if agg, ok := node.(aggregateAware); ok {
 		return agg.containsAggregate(dialectName)
+	}
+	if agg, ok := node.(ast.AggregateAware); ok {
+		return agg.ContainsAggregate(dialectName)
 	}
 	return false
 }

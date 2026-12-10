@@ -3,6 +3,7 @@ package deform
 import (
 	"context"
 	"fmt"
+	"unique"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -64,7 +65,12 @@ type writeBase struct {
 }
 
 func (c *Client) newWrite(table TableSource) writeBase {
-	return writeBase{client: c, table: normalizeSource(table)}
+	norm := normalizeSource(table)
+	var err error
+	if _, isSample := norm.(*tableSampleSource); isSample {
+		err = fmt.Errorf("deform: TABLESAMPLE cannot be used as a write target")
+	}
+	return writeBase{client: c, table: norm, err: err}
 }
 func (b writeBase) ctes() []WithSource {
 	if b.client == nil {
@@ -80,8 +86,8 @@ func (b writeBase) checkMeta(m *columnMeta) error {
 	if b.client != nil && b.client.err != nil {
 		return b.client.err
 	}
-	tm, ok := b.table.(*tableMeta)
-	if m == nil || !ok || tm == nil || m.handle != tm.handle {
+	var zeroHandle unique.Handle[ast.TableIdent]
+	if m == nil || b.table == nil || b.table.TableHandle() == zeroHandle || m.handle != b.table.TableHandle() {
 		return ErrForeignColumn
 	}
 	return nil
@@ -198,12 +204,14 @@ func isDefaultNode(n ast.Node) bool {
 
 type insertState struct {
 	writeBase
-	head     *setLink // reverse-linked assignments for single-row InsertQuery
-	setLen   int
-	cols     []ColumnRef
-	rows     [][]ast.Node
-	source   ast.Node
-	conflict *conflictClause
+	head          *setLink // reverse-linked assignments for single-row InsertQuery
+	setLen        int
+	cols          []ColumnRef
+	rows          [][]ast.Node
+	source        ast.Node
+	conflict      *conflictClause
+	defaultValues bool
+	overriding    string
 }
 
 func (q *insertState) isNil() bool { return q == nil }
@@ -239,7 +247,13 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 	if mysql && q.table.TableAST().Alias != "" {
 		return ErrUnsupportedByDialect
 	}
-	allowDefaultValues := len(q.cols) == 0 && len(q.rows) > 0 && q.source == nil
+	if q.overriding != "" && w.Dialect().Name() != "postgresql" {
+		return ErrUnsupportedByDialect
+	}
+	if q.defaultValues && mysql {
+		return ErrUnsupportedByDialect
+	}
+	allowDefaultValues := q.defaultValues || (len(q.cols) == 0 && len(q.rows) > 0 && q.source == nil)
 	if q.head == nil && !allowDefaultValues && (len(q.cols) == 0 || (q.source == nil && len(q.rows) == 0)) {
 		return ErrEmptyValues
 	}
@@ -264,7 +278,12 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 			}
 			link.col.writeName(w)
 		}
-		w.WriteString(") VALUES (")
+		w.WriteString(") ")
+		if q.overriding != "" {
+			w.WriteString(q.overriding)
+			w.WriteByte(' ')
+		}
+		w.WriteString("VALUES (")
 		for i, link := range links {
 			if i > 0 {
 				w.WriteString(", ")
@@ -287,9 +306,13 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		return err
 	}
 	if allowDefaultValues && len(q.cols) == 0 {
-		if w.Dialect().Name() != "sqlite" {
+		if !q.defaultValues && w.Dialect().Name() != "sqlite" {
 			w.PopScope(scope)
 			return ErrEmptyValues
+		}
+		if q.overriding != "" {
+			w.WriteByte(' ')
+			w.WriteString(q.overriding)
 		}
 		w.WriteString(" DEFAULT VALUES")
 		var err error
@@ -311,6 +334,10 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		col.columnMeta().writeName(w)
 	}
 	w.WriteString(") ")
+	if q.overriding != "" {
+		w.WriteString(q.overriding)
+		w.WriteByte(' ')
+	}
 	if q.source != nil {
 		// SQLite otherwise parses ON CONFLICT as a SELECT join's ON clause.
 		wrap := q.conflict != nil && w.Dialect().Name() == "sqlite"
@@ -361,13 +388,43 @@ func (q *InsertQuery) isNil() bool { return q == nil }
 var errNilInsertQuery = &InsertQuery{insertState: insertState{writeBase: writeBase{err: errNilQuery}}}
 
 func (c *Client) Insert(table TableSource) *InsertQuery {
-	return &InsertQuery{insertState: insertState{writeBase: writeBase{client: c, table: normalizeSource(table)}}}
+	return &InsertQuery{insertState: insertState{writeBase: c.newWrite(table)}}
+}
+func (q *InsertQuery) DefaultValues() *InsertQuery {
+	if q == nil {
+		return errNilInsertQuery
+	}
+	clone := *q
+	if clone.err == nil && clone.head != nil {
+		clone.err = fmt.Errorf("deform: DefaultValues cannot be combined with Set")
+	}
+	clone.defaultValues = true
+	return &clone
+}
+func (q *InsertQuery) OverridingSystemValue() *InsertQuery {
+	if q == nil {
+		return errNilInsertQuery
+	}
+	return with(q, func(clone *InsertQuery) { clone.overriding = "OVERRIDING SYSTEM VALUE" })
+}
+func (q *InsertQuery) OverridingUserValue() *InsertQuery {
+	if q == nil {
+		return errNilInsertQuery
+	}
+	return with(q, func(clone *InsertQuery) { clone.overriding = "OVERRIDING USER VALUE" })
 }
 func (q *InsertQuery) setVal(col *columnMeta, val any) *InsertQuery {
 	if q == nil {
 		return errNilInsertQuery
 	}
 	clone := *q
+	if clone.err != nil {
+		return &clone
+	}
+	if clone.defaultValues {
+		clone.err = fmt.Errorf("deform: Set cannot be combined with DefaultValues")
+		return &clone
+	}
 	if clone.err = q.checkMeta(col); clone.err == nil {
 		clone.head = &setLink{prev: q.head, col: col, rhs: val}
 		clone.setLen++
@@ -379,10 +436,15 @@ func (q *InsertQuery) setExpr(col *columnMeta, expr ast.Node) *InsertQuery {
 		return errNilInsertQuery
 	}
 	clone := *q
+	if clone.err != nil {
+		return &clone
+	}
+	if clone.defaultValues {
+		clone.err = fmt.Errorf("deform: Set cannot be combined with DefaultValues")
+		return &clone
+	}
 	if expr == nil {
-		if clone.err == nil {
-			clone.err = fmt.Errorf("deform: assignment requires an expression")
-		}
+		clone.err = fmt.Errorf("deform: assignment requires an expression")
 		return &clone
 	}
 	if clone.err = q.checkMeta(col); clone.err == nil {
@@ -559,6 +621,18 @@ func (q *BatchInsertQuery) BatchSize(n int) *BatchInsertQuery {
 	}
 	return &clone
 }
+func (q *BatchInsertQuery) OverridingSystemValue() *BatchInsertQuery {
+	if q == nil {
+		return nilBatchInsertQuery()
+	}
+	return with(q, func(clone *BatchInsertQuery) { clone.overriding = "OVERRIDING SYSTEM VALUE" })
+}
+func (q *BatchInsertQuery) OverridingUserValue() *BatchInsertQuery {
+	if q == nil {
+		return nilBatchInsertQuery()
+	}
+	return with(q, func(clone *BatchInsertQuery) { clone.overriding = "OVERRIDING USER VALUE" })
+}
 func (q *BatchInsertQuery) writeChunks() ([]ast.Node, error) {
 	if q == nil {
 		return nil, errNilQuery
@@ -719,7 +793,19 @@ func nilInsertFromQuery() *InsertFromQuery {
 }
 
 func (c *Client) InsertFrom(table TableSource) *InsertFromQuery {
-	return &InsertFromQuery{insertState: insertState{writeBase: writeBase{client: c, table: normalizeSource(table)}}}
+	return &InsertFromQuery{insertState: insertState{writeBase: c.newWrite(table)}}
+}
+func (q *InsertFromQuery) OverridingSystemValue() *InsertFromQuery {
+	if q == nil {
+		return nilInsertFromQuery()
+	}
+	return with(q, func(clone *InsertFromQuery) { clone.overriding = "OVERRIDING SYSTEM VALUE" })
+}
+func (q *InsertFromQuery) OverridingUserValue() *InsertFromQuery {
+	if q == nil {
+		return nilInsertFromQuery()
+	}
+	return with(q, func(clone *InsertFromQuery) { clone.overriding = "OVERRIDING USER VALUE" })
 }
 func (q *InsertFromQuery) Cols(cols ...ColumnRef) *InsertFromQuery {
 	if q == nil {

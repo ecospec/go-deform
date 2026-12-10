@@ -2,6 +2,7 @@ package deform
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unique"
 
@@ -192,8 +193,9 @@ func (b *SubBuilder) From(src TableSource) *SubQuery {
 type SubQuery struct {
 	*SelectQuery[struct{}]
 	Meta
-	cte bool
-	err error
+	cte          bool
+	materialized string
+	err          error
 }
 
 func (q *SubQuery) isNil() bool { return q == nil }
@@ -245,6 +247,9 @@ func (q *SubQuery) AppendTableSQL(w *ast.Writer) error {
 		w.WriteValidatedIdent(name)
 		return nil
 	}
+	if q.materialized != "" {
+		return fmt.Errorf("deform: %s is only valid for CTEs", q.materialized)
+	}
 	w.WriteByte('(')
 	w.Append(q)
 	w.WriteString(") AS ")
@@ -252,6 +257,18 @@ func (q *SubQuery) AppendTableSQL(w *ast.Writer) error {
 	return nil
 }
 func (*SubQuery) cteRecursive() bool { return false }
+func (q *SubQuery) Materialized() *SubQuery {
+	if q == nil {
+		return &SubQuery{err: fmt.Errorf("deform: nil subquery")}
+	}
+	return with(q, func(clone *SubQuery) { clone.materialized = "MATERIALIZED" })
+}
+func (q *SubQuery) NotMaterialized() *SubQuery {
+	if q == nil {
+		return &SubQuery{err: fmt.Errorf("deform: nil subquery")}
+	}
+	return with(q, func(clone *SubQuery) { clone.materialized = "NOT MATERIALIZED" })
+}
 func (q *SubQuery) appendCTEDef(w *ast.Writer) error {
 	if q == nil {
 		return fmt.Errorf("deform: nil CTE")
@@ -262,12 +279,20 @@ func (q *SubQuery) appendCTEDef(w *ast.Writer) error {
 	if !q.cte {
 		return fmt.Errorf("deform: WITH requires NewCTE, not a derived table")
 	}
+	if q.materialized != "" && w.Dialect().Name() != "postgresql" {
+		return ErrUnsupportedByDialect
+	}
 	name := q.TableAST().Name
 	if err := validateSubIdent(name, "CTE name"); err != nil {
 		return err
 	}
 	w.WriteValidatedIdent(name)
-	w.WriteString(" AS (")
+	w.WriteString(" AS ")
+	if q.materialized != "" {
+		w.WriteString(q.materialized)
+		w.WriteByte(' ')
+	}
+	w.WriteByte('(')
 	w.Append(q)
 	w.WriteByte(')')
 	return nil
@@ -509,10 +534,27 @@ func (s *RecursiveStep) From(src TableSource) *SubQuery {
 	return &SubQuery{SelectQuery: &SelectQuery[struct{}]{plan: &selectPlan[struct{}]{columns: ast.CloneSlice(s.columns)}, from: norm}, err: err}
 }
 
+type recursiveSearch struct {
+	mode   string // "BREADTH" or "DEPTH"
+	cols   []string
+	seqCol string
+}
+
+type recursiveCycle struct {
+	cols       []string
+	markCol    string
+	cycleVal   any
+	defaultVal any
+	pathCol    string
+}
+
 type RecursiveCTE struct {
 	Meta
 	anchor, recursive *SubQuery
 	kind              string
+	materialized      string
+	search            *recursiveSearch
+	cycle             *recursiveCycle
 	err               error
 }
 
@@ -545,6 +587,209 @@ func (q *RecursiveCTE) AppendTableSQL(w *ast.Writer) error {
 	return q.Meta.AppendTableSQL(w)
 }
 func (*RecursiveCTE) cteRecursive() bool { return true }
+
+func (q *RecursiveCTE) Materialized() *RecursiveCTE {
+	if q == nil {
+		return &RecursiveCTE{err: fmt.Errorf("deform: nil recursive CTE")}
+	}
+	return with(q, func(clone *RecursiveCTE) { clone.materialized = "MATERIALIZED" })
+}
+func (q *RecursiveCTE) NotMaterialized() *RecursiveCTE {
+	if q == nil {
+		return &RecursiveCTE{err: fmt.Errorf("deform: nil recursive CTE")}
+	}
+	return with(q, func(clone *RecursiveCTE) { clone.materialized = "NOT MATERIALIZED" })
+}
+
+type RecursiveSearchBuilder struct {
+	cte  *RecursiveCTE
+	mode string
+	cols []string
+	err  error
+}
+
+func (q *RecursiveCTE) searchBuilder(mode string, cols []ColumnRef) *RecursiveSearchBuilder {
+	names, err := validateRecursiveCols(q, cols, "SEARCH")
+	return &RecursiveSearchBuilder{cte: q, mode: mode, cols: names, err: err}
+}
+
+func (q *RecursiveCTE) SearchBreadthFirst(cols ...ColumnRef) *RecursiveSearchBuilder {
+	return q.searchBuilder("BREADTH", cols)
+}
+func (q *RecursiveCTE) SearchDepthFirst(cols ...ColumnRef) *RecursiveSearchBuilder {
+	return q.searchBuilder("DEPTH", cols)
+}
+func (b *RecursiveSearchBuilder) Set(seqCol string) *RecursiveCTE {
+	if b == nil || b.cte == nil {
+		return &RecursiveCTE{err: fmt.Errorf("deform: nil recursive CTE")}
+	}
+	if b.err != nil {
+		return with(b.cte, func(clone *RecursiveCTE) { clone.err = b.err })
+	}
+	if err := validateSubIdent(seqCol, "SEARCH sequence column"); err != nil {
+		return with(b.cte, func(clone *RecursiveCTE) { clone.err = err })
+	}
+	return with(b.cte, func(clone *RecursiveCTE) {
+		clone.search = &recursiveSearch{
+			mode:   b.mode,
+			cols:   ast.CloneSlice(b.cols),
+			seqCol: seqCol,
+		}
+	})
+}
+
+type RecursiveCycleBuilder struct {
+	cte  *RecursiveCTE
+	cols []string
+	err  error
+}
+
+type RecursiveCycleUsing struct {
+	cte        *RecursiveCTE
+	cols       []string
+	markCol    string
+	cycleVal   any
+	defaultVal any
+	err        error
+}
+
+func (q *RecursiveCTE) Cycle(cols ...ColumnRef) *RecursiveCycleBuilder {
+	names, err := validateRecursiveCols(q, cols, "CYCLE")
+	return &RecursiveCycleBuilder{cte: q, cols: names, err: err}
+}
+
+func (b *RecursiveCycleBuilder) Set(markCol string, cycleVal, defaultVal any) *RecursiveCycleUsing {
+	if b == nil || b.cte == nil {
+		return &RecursiveCycleUsing{err: fmt.Errorf("deform: nil recursive CTE")}
+	}
+	if b.err != nil {
+		return &RecursiveCycleUsing{cte: b.cte, err: b.err}
+	}
+	if err := validateSubIdent(markCol, "CYCLE mark column"); err != nil {
+		return &RecursiveCycleUsing{cte: b.cte, err: err}
+	}
+	if err := validateCycleLiteral(cycleVal); err != nil {
+		return &RecursiveCycleUsing{cte: b.cte, err: err}
+	}
+	if err := validateCycleLiteral(defaultVal); err != nil {
+		return &RecursiveCycleUsing{cte: b.cte, err: err}
+	}
+	return &RecursiveCycleUsing{
+		cte:        b.cte,
+		cols:       b.cols,
+		markCol:    markCol,
+		cycleVal:   cycleVal,
+		defaultVal: defaultVal,
+	}
+}
+
+func (u *RecursiveCycleUsing) Using(pathCol string) *RecursiveCTE {
+	if u == nil || u.cte == nil {
+		return &RecursiveCTE{err: fmt.Errorf("deform: nil recursive CTE")}
+	}
+	if u.err != nil {
+		return with(u.cte, func(clone *RecursiveCTE) { clone.err = u.err })
+	}
+	if err := validateSubIdent(pathCol, "CYCLE path column"); err != nil {
+		return with(u.cte, func(clone *RecursiveCTE) { clone.err = err })
+	}
+	if pathCol == u.markCol {
+		return with(u.cte, func(clone *RecursiveCTE) {
+			clone.err = fmt.Errorf("deform: CYCLE mark and path columns must differ")
+		})
+	}
+	return with(u.cte, func(clone *RecursiveCTE) {
+		clone.cycle = &recursiveCycle{
+			cols:       ast.CloneSlice(u.cols),
+			markCol:    u.markCol,
+			cycleVal:   u.cycleVal,
+			defaultVal: u.defaultVal,
+			pathCol:    pathCol,
+		}
+	})
+}
+
+func validateRecursiveCols(q *RecursiveCTE, cols []ColumnRef, kind string) ([]string, error) {
+	if q == nil {
+		return nil, fmt.Errorf("deform: nil recursive CTE")
+	}
+	if q.err != nil {
+		return nil, q.err
+	}
+	if len(cols) == 0 {
+		return nil, fmt.Errorf("deform: %s requires at least one column", kind)
+	}
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		m := colMeta(col)
+		if m == nil || m.override != nil || m.name == "" || m.handle != q.TableHandle() {
+			return nil, fmt.Errorf("deform: %s column must belong to the recursive CTE", kind)
+		}
+		names[i] = m.name
+	}
+	return names, nil
+}
+
+func validateCycleLiteral(v any) error {
+	switch val := v.(type) {
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return nil
+	case string:
+		if strings.IndexByte(val, 0) >= 0 {
+			return fmt.Errorf("deform: string literal cannot contain NUL byte")
+		}
+		return nil
+	default:
+		return fmt.Errorf("deform: CYCLE value must be bool, integer, or string literal (got %T)", v)
+	}
+}
+
+func writeCycleLiteral(w *ast.Writer, v any) error {
+	switch val := v.(type) {
+	case bool:
+		if val {
+			w.WriteString("TRUE")
+		} else {
+			w.WriteString("FALSE")
+		}
+		return nil
+	case string:
+		return ast.WriteSingleQuotedLiteral(w, val)
+	case int:
+		w.WriteString(strconv.FormatInt(int64(val), 10))
+		return nil
+	case int8:
+		w.WriteString(strconv.FormatInt(int64(val), 10))
+		return nil
+	case int16:
+		w.WriteString(strconv.FormatInt(int64(val), 10))
+		return nil
+	case int32:
+		w.WriteString(strconv.FormatInt(int64(val), 10))
+		return nil
+	case int64:
+		w.WriteString(strconv.FormatInt(val, 10))
+		return nil
+	case uint:
+		w.WriteString(strconv.FormatUint(uint64(val), 10))
+		return nil
+	case uint8:
+		w.WriteString(strconv.FormatUint(uint64(val), 10))
+		return nil
+	case uint16:
+		w.WriteString(strconv.FormatUint(uint64(val), 10))
+		return nil
+	case uint32:
+		w.WriteString(strconv.FormatUint(uint64(val), 10))
+		return nil
+	case uint64:
+		w.WriteString(strconv.FormatUint(val, 10))
+		return nil
+	default:
+		return fmt.Errorf("deform: CYCLE value must be bool, integer, or string literal (got %T)", v)
+	}
+}
+
 func (q *RecursiveCTE) appendCTEDef(w *ast.Writer) error {
 	if q == nil {
 		return fmt.Errorf("deform: nil recursive CTE")
@@ -552,19 +797,222 @@ func (q *RecursiveCTE) appendCTEDef(w *ast.Writer) error {
 	if q.err != nil {
 		return q.err
 	}
+	if (q.materialized != "" || q.search != nil || q.cycle != nil) && w.Dialect().Name() != "postgresql" {
+		return ErrUnsupportedByDialect
+	}
 	name := q.TableAST().Name
 	if err := validateSubIdent(name, "recursive CTE name"); err != nil {
 		return err
 	}
 	w.WriteValidatedIdent(name)
-	w.WriteString(" AS (")
+	w.WriteString(" AS ")
+	if q.materialized != "" {
+		w.WriteString(q.materialized)
+		w.WriteByte(' ')
+	}
+	w.WriteByte('(')
 	w.Append(q.anchor)
 	w.WriteByte(' ')
 	w.WriteString(q.kind)
 	w.WriteByte(' ')
 	w.Append(q.recursive)
 	w.WriteByte(')')
+	if q.search != nil {
+		w.WriteString(" SEARCH ")
+		w.WriteString(q.search.mode)
+		w.WriteString(" FIRST BY ")
+		for i, col := range q.search.cols {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			w.WriteValidatedIdent(col)
+		}
+		w.WriteString(" SET ")
+		w.WriteValidatedIdent(q.search.seqCol)
+	}
+	if q.cycle != nil {
+		w.WriteString(" CYCLE ")
+		for i, col := range q.cycle.cols {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			w.WriteValidatedIdent(col)
+		}
+		w.WriteString(" SET ")
+		w.WriteValidatedIdent(q.cycle.markCol)
+		w.WriteString(" TO ")
+		if err := writeCycleLiteral(w, q.cycle.cycleVal); err != nil {
+			return err
+		}
+		w.WriteString(" DEFAULT ")
+		if err := writeCycleLiteral(w, q.cycle.defaultVal); err != nil {
+			return err
+		}
+		w.WriteString(" USING ")
+		w.WriteValidatedIdent(q.cycle.pathCol)
+	}
 	return nil
+}
+
+// ReturningCTE represents a PostgreSQL writable CTE: WITH name AS (INSERT/UPDATE/DELETE/MERGE ... RETURNING ...).
+type ReturningCTE struct {
+	Meta
+	name string
+	node ast.Node
+	cols []ast.Node
+	err  error
+}
+
+// NewReturningCTE wraps a single-statement ReturningQuery as a writable CTE.
+func NewReturningCTE[R any](name string, q *ReturningQuery[R]) *ReturningCTE {
+	err := validateSubIdent(name, "CTE name")
+	var node ast.Node
+	var cols []ast.Node
+	if err == nil {
+		if q == nil {
+			err = errNilQuery
+		} else if q.err != nil {
+			err = q.err
+		} else if q.query == nil || q.query.isNil() {
+			err = errNilQuery
+		} else if len(q.columns) == 0 {
+			err = fmt.Errorf("deform: RETURNING CTE requires a projection")
+		} else {
+			chunks, chunkErr := q.query.writeChunks()
+			if chunkErr != nil {
+				err = chunkErr
+			} else if len(chunks) != 1 {
+				err = fmt.Errorf("deform: writable CTE requires a single-statement query (got %d chunks)", len(chunks))
+			} else {
+				chunk := chunks[0]
+				cols = ast.CloneSlice(q.columns)
+				node = ast.NodeFunc(func(w *ast.Writer) error { return q.appendQuery(w, chunk) })
+			}
+		}
+	}
+	return &ReturningCTE{
+		Meta: namedQueryMeta(name),
+		name: name,
+		node: node,
+		cols: cols,
+		err:  err,
+	}
+}
+
+func (c *ReturningCTE) isNil() bool { return c == nil }
+func (c *ReturningCTE) tableSource() TableSource {
+	if c == nil {
+		return nil
+	}
+	return c
+}
+func (c *ReturningCTE) TableAST() ast.TableIdent {
+	if c == nil {
+		return ast.TableIdent{}
+	}
+	return c.Meta.TableAST()
+}
+func (c *ReturningCTE) TableHandle() unique.Handle[ast.TableIdent] {
+	if c == nil {
+		return unique.Handle[ast.TableIdent]{}
+	}
+	return c.Meta.TableHandle()
+}
+func (c *ReturningCTE) AppendTableSQL(w *ast.Writer) error {
+	if c == nil {
+		return fmt.Errorf("deform: nil returning CTE")
+	}
+	if c.err != nil {
+		return c.err
+	}
+	return c.Meta.AppendTableSQL(w)
+}
+func (*ReturningCTE) cteRecursive() bool { return false }
+func (c *ReturningCTE) appendCTEDef(w *ast.Writer) error {
+	if c == nil {
+		return fmt.Errorf("deform: nil returning CTE")
+	}
+	if c.err != nil {
+		return c.err
+	}
+	if w.Dialect().Name() != "postgresql" {
+		return ErrUnsupportedByDialect
+	}
+	if err := validateSubIdent(c.name, "CTE name"); err != nil {
+		return err
+	}
+	w.WriteValidatedIdent(c.name)
+	w.WriteString(" AS (")
+	w.Append(c.node)
+	w.WriteByte(')')
+	return nil
+}
+
+func (c *ReturningCTE) lookupColMeta(target string, err error) columnMeta {
+	if c == nil {
+		return columnMeta{override: errorNode{err: fmt.Errorf("deform: nil returning CTE")}}
+	}
+	if err == nil && c.err != nil {
+		err = c.err
+	}
+	if err == nil {
+		found := false
+		for _, proj := range c.cols {
+			name, _, _, ok := projectedColInfo(proj)
+			if ok && name == target {
+				found = true
+				break
+			}
+		}
+		if !found {
+			err = fmt.Errorf("deform: returning CTE %q has no projected column %q", c.name, target)
+		}
+	}
+	info := columnMeta{
+		ident:          c.Meta.TableAST(),
+		handle:         c.Meta.TableHandle(),
+		name:           target,
+		quotedDouble:   ast.QuoteIdent('"', target),
+		quotedBacktick: ast.QuoteIdent('`', target),
+	}
+	if err != nil {
+		info.override = errorNode{err: err}
+	}
+	return info
+}
+
+func (c *ReturningCTE) Col[V any](col ColumnRef) Col[V] {
+	var out Col[V]
+	m := colMeta(col)
+	if m == nil || m.override != nil || m.name == "" {
+		out.setColumn(c.lookupColMeta("", fmt.Errorf("deform: Col requires a named column; use ColAs for aliases")))
+		return out
+	}
+	out.setColumn(c.lookupColMeta(m.name, nil))
+	return out
+}
+
+func (c *ReturningCTE) NullCol[V any](col ColumnRef) NullCol[V] {
+	var out NullCol[V]
+	m := colMeta(col)
+	if m == nil || m.override != nil || m.name == "" {
+		out.setColumn(c.lookupColMeta("", fmt.Errorf("deform: NullCol requires a named column; use NullColAs for aliases")))
+		return out
+	}
+	out.setColumn(c.lookupColMeta(m.name, nil))
+	return out
+}
+
+func (c *ReturningCTE) ColAs[V any](alias string) Col[V] {
+	var out Col[V]
+	out.setColumn(c.lookupColMeta(alias, validateSubIdent(alias, "CTE column alias")))
+	return out
+}
+
+func (c *ReturningCTE) NullColAs[V any](alias string) NullCol[V] {
+	var out NullCol[V]
+	out.setColumn(c.lookupColMeta(alias, validateSubIdent(alias, "CTE column alias")))
+	return out
 }
 
 func (q *SubQuery) base() *SelectQuery[struct{}] {
@@ -580,6 +1028,9 @@ func (q *SubQuery) with(s *SelectQuery[struct{}]) *SubQuery {
 	return with(q, func(clone *SubQuery) { clone.SelectQuery = s })
 }
 func (q *SubQuery) From(src TableSource) *SubQuery { return q.with(q.base().From(src)) }
+func (q *SubQuery) FromLateral(src TableSource) *SubQuery {
+	return q.with(q.base().FromLateral(src))
+}
 func (q *SubQuery) Join(src TableSource, on BoolExpr) *SubQuery {
 	return q.with(q.base().Join(src, on))
 }
@@ -599,6 +1050,33 @@ func (q *SubQuery) JoinLateral(src TableSource, on BoolExpr) *SubQuery {
 func (q *SubQuery) LeftJoinLateral(src TableSource, on BoolExpr) *SubQuery {
 	return q.with(q.base().LeftJoinLateral(src, on))
 }
+func (q *SubQuery) CrossJoinLateral(src TableSource) *SubQuery {
+	return q.with(q.base().CrossJoinLateral(src))
+}
+func (q *SubQuery) NaturalJoin(src TableSource) *SubQuery {
+	return q.with(q.base().NaturalJoin(src))
+}
+func (q *SubQuery) NaturalLeftJoin(src TableSource) *SubQuery {
+	return q.with(q.base().NaturalLeftJoin(src))
+}
+func (q *SubQuery) NaturalRightJoin(src TableSource) *SubQuery {
+	return q.with(q.base().NaturalRightJoin(src))
+}
+func (q *SubQuery) NaturalFullJoin(src TableSource) *SubQuery {
+	return q.with(q.base().NaturalFullJoin(src))
+}
+func (q *SubQuery) JoinUsing(src TableSource, cols ...string) *SubQuery {
+	return q.with(q.base().JoinUsing(src, cols...))
+}
+func (q *SubQuery) LeftJoinUsing(src TableSource, cols ...string) *SubQuery {
+	return q.with(q.base().LeftJoinUsing(src, cols...))
+}
+func (q *SubQuery) RightJoinUsing(src TableSource, cols ...string) *SubQuery {
+	return q.with(q.base().RightJoinUsing(src, cols...))
+}
+func (q *SubQuery) FullJoinUsing(src TableSource, cols ...string) *SubQuery {
+	return q.with(q.base().FullJoinUsing(src, cols...))
+}
 func (q *SubQuery) Where(conds ...BoolExpr) *SubQuery   { return q.with(q.base().Where(conds...)) }
 func (q *SubQuery) OrWhere(conds ...BoolExpr) *SubQuery { return q.with(q.base().OrWhere(conds...)) }
 func (q *SubQuery) WhereIf(ok bool, conds ...BoolExpr) *SubQuery {
@@ -608,12 +1086,19 @@ func (q *SubQuery) GroupBy(exprs ...ast.Node) *SubQuery {
 	return q.with(q.base().GroupBy(exprs...))
 }
 func (q *SubQuery) Having(conds ...BoolExpr) *SubQuery { return q.with(q.base().Having(conds...)) }
+func (q *SubQuery) Window(name string, spec WindowSpec) *SubQuery {
+	return q.with(q.base().Window(name, spec))
+}
 func (q *SubQuery) OrderBy(orders ...OrderExpr) *SubQuery {
 	return q.with(q.base().OrderBy(orders...))
 }
-func (q *SubQuery) Limit(n int) *SubQuery  { return q.with(q.base().Limit(n)) }
-func (q *SubQuery) Offset(n int) *SubQuery { return q.with(q.base().Offset(n)) }
-func (q *SubQuery) Distinct() *SubQuery    { return q.with(q.base().Distinct()) }
+func (q *SubQuery) Limit(n int) *SubQuery      { return q.with(q.base().Limit(n)) }
+func (q *SubQuery) Offset(n int) *SubQuery     { return q.with(q.base().Offset(n)) }
+func (q *SubQuery) FetchFirst(n int) *SubQuery { return q.with(q.base().FetchFirst(n)) }
+func (q *SubQuery) FetchFirstWithTies(n int) *SubQuery {
+	return q.with(q.base().FetchFirstWithTies(n))
+}
+func (q *SubQuery) Distinct() *SubQuery { return q.with(q.base().Distinct()) }
 func (q *SubQuery) DistinctOn(exprs ...ast.Node) *SubQuery {
 	return q.with(q.base().DistinctOn(exprs...))
 }

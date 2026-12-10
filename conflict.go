@@ -110,8 +110,13 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 // collectSetLinks collects reverse-linked assignments into insertion order,
 // deduplicating repeated column writes with last-write-wins at first position.
 func collectSetLinks(head *setLink, n int, stackBuf *[16]*setLink) []*setLink {
-	links := stackBuf[:n]
-	if n > len(stackBuf) {
+	if n <= 0 {
+		return nil
+	}
+	var links []*setLink
+	if n <= len(stackBuf) {
+		links = stackBuf[:n]
+	} else {
 		links = make([]*setLink, n)
 	}
 	for i, cur := n-1, head; cur != nil; i, cur = i-1, cur.prev {
@@ -380,14 +385,26 @@ func (q *ConflictUpdate[Q]) Returning[R any](fn func(*Row) R) *ReturningQuery[R]
 func (q *ConflictUpdate[Q]) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
 	return q.Returning(func(r *Row) V { return r.Get(expr) })
 }
+func (q *ConflictUpdate[Q]) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	if q == nil {
+		return &ReturningQuery[R]{err: errNilQuery}
+	}
+	if q.clause.err != nil {
+		return &ReturningQuery[R]{err: q.clause.err}
+	}
+	return newReturningWith(q.Done(), fn, oldAlias, newAlias)
+}
 
 // ReturningQuery uses the same typed plan and scan slots as SELECT.
 type ReturningQuery[R any] struct {
-	query     writeQuery
-	fn        func(*Row) R
-	columns   []ast.Node
-	factories []slotFactory
-	err       error
+	query         writeQuery
+	fn            func(*Row) R
+	columns       []ast.Node
+	factories     []slotFactory
+	returningWith bool
+	oldAlias      string
+	newAlias      string
+	err           error
 }
 
 func newReturning[R any](q writeQuery, fn func(*Row) R) *ReturningQuery[R] {
@@ -399,6 +416,22 @@ func newReturning[R any](q writeQuery, fn func(*Row) R) *ReturningQuery[R] {
 		return &ReturningQuery[R]{query: q, err: plan.err}
 	}
 	return &ReturningQuery[R]{query: q, fn: fn, columns: ast.CloneSlice(plan.exprs), factories: ast.CloneSlice(plan.factories)}
+}
+func newReturningWith[R any](q writeQuery, fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	rq := newReturning(q, fn)
+	if rq.err == nil {
+		if err := validateOptionalIdent(oldAlias); err != nil {
+			rq.err = err
+		} else if err := validateOptionalIdent(newAlias); err != nil {
+			rq.err = err
+		} else if oldAlias != "" && oldAlias == newAlias {
+			rq.err = fmt.Errorf("deform: RETURNING WITH OLD and NEW aliases must differ")
+		}
+	}
+	rq.returningWith = true
+	rq.oldAlias = oldAlias
+	rq.newAlias = newAlias
+	return rq
 }
 func (q *ReturningQuery[R]) AppendSQL(w *ast.Writer) error {
 	if q == nil {
@@ -414,6 +447,9 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		return q.err
 	}
 	if !w.Dialect().SupportsReturning() {
+		return ErrUnsupportedByDialect
+	}
+	if q.returningWith && w.Dialect().Name() != "postgresql" {
 		return ErrUnsupportedByDialect
 	}
 	if len(q.columns) == 0 {
@@ -432,6 +468,21 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 	}
 	q.query.registerTables(w)
 	w.WriteString(" RETURNING ")
+	if q.returningWith && (q.oldAlias != "" || q.newAlias != "") {
+		w.WriteString("WITH (")
+		if q.oldAlias != "" {
+			w.WriteString("OLD AS ")
+			w.WriteValidatedIdent(q.oldAlias)
+		}
+		if q.oldAlias != "" && q.newAlias != "" {
+			w.WriteString(", ")
+		}
+		if q.newAlias != "" {
+			w.WriteString("NEW AS ")
+			w.WriteValidatedIdent(q.newAlias)
+		}
+		w.WriteString(") ")
+	}
 	err := appendSQLList(w, q.columns)
 	w.PopScope(scope)
 	return err
@@ -448,6 +499,9 @@ func (q *ReturningQuery[R]) prepareReturningChunks() (writeBase, []ast.Node, err
 		return writeBase{}, nil, fmt.Errorf("deform: query has no dialect configured")
 	}
 	if !b.client.dialect.SupportsReturning() {
+		return writeBase{}, nil, ErrUnsupportedByDialect
+	}
+	if q.returningWith && b.client.dialect.Name() != "postgresql" {
 		return writeBase{}, nil, ErrUnsupportedByDialect
 	}
 	chunks, err := q.query.writeChunks()
@@ -519,6 +573,9 @@ func (q *ReturningQuery[R]) read(ctx context.Context, yield func(R) bool, requir
 		return ErrNoExecutor
 	}
 	if !b.client.dialect.SupportsReturning() {
+		return ErrUnsupportedByDialect
+	}
+	if q.returningWith && b.client.dialect.Name() != "postgresql" {
 		return ErrUnsupportedByDialect
 	}
 	chunks, err := q.query.writeChunks()
@@ -613,12 +670,18 @@ func (q *InsertQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 func (q *InsertQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
 	return q.Returning(func(r *Row) V { return r.Get(expr) })
 }
+func (q *InsertQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	return newReturningWith(q, fn, oldAlias, newAlias)
+}
 
 func (q *BatchInsertQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
 }
 func (q *BatchInsertQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
 	return q.Returning(func(r *Row) V { return r.Get(expr) })
+}
+func (q *BatchInsertQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	return newReturningWith(q, fn, oldAlias, newAlias)
 }
 
 func (q *InsertFromQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
@@ -627,6 +690,9 @@ func (q *InsertFromQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 func (q *InsertFromQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
 	return q.Returning(func(r *Row) V { return r.Get(expr) })
 }
+func (q *InsertFromQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	return newReturningWith(q, fn, oldAlias, newAlias)
+}
 
 func (q *UpdateQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
@@ -634,10 +700,16 @@ func (q *UpdateQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 func (q *UpdateQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
 	return q.Returning(func(r *Row) V { return r.Get(expr) })
 }
+func (q *UpdateQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	return newReturningWith(q, fn, oldAlias, newAlias)
+}
 
 func (q *DeleteQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
 }
 func (q *DeleteQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
 	return q.Returning(func(r *Row) V { return r.Get(expr) })
+}
+func (q *DeleteQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
+	return newReturningWith(q, fn, oldAlias, newAlias)
 }

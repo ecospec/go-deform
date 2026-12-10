@@ -9,6 +9,7 @@ const (
 	OpInsert     OperationKind = "INSERT"
 	OpUpdate     OperationKind = "UPDATE"
 	OpDelete     OperationKind = "DELETE"
+	OpMerge      OperationKind = "MERGE"
 	OpTxBegin    OperationKind = "BEGIN"    // Enclosing transaction span in WithinTx; begin RPC in BeginTx.
 	OpTxCommit   OperationKind = "COMMIT"   // Emitted by BeginTx sessions on Commit.
 	OpTxRollback OperationKind = "ROLLBACK" // Emitted by BeginTx sessions on Rollback.

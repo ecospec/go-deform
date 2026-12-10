@@ -14,6 +14,25 @@ type Node interface {
 	AppendSQL(w *Writer) error
 }
 
+// OperandNode is implemented by AST nodes that require parenthesization when
+// embedded as operands inside larger expressions.
+type OperandNode interface {
+	Node
+	AppendOperandSQL(w *Writer) error
+}
+
+// AggregateAware is implemented by AST nodes that report whether they contain
+// an unwindowed aggregate call under the given dialect.
+type AggregateAware interface {
+	ContainsAggregate(dialectName string) bool
+}
+
+// SameOrderNode is implemented by AST nodes supporting structural equality for
+// compound ORDER BY rewriting.
+type SameOrderNode interface {
+	SameOrderNode(other Node) bool
+}
+
 type NodeFunc func(w *Writer) error
 
 func (f NodeFunc) AppendSQL(w *Writer) error {
