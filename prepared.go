@@ -395,6 +395,9 @@ func CompileReturning[P, R any](build func(*Params[P]) *ReturningQuery[R]) (*Com
 	if _, ok := q.query.(*BatchInsertQuery); ok {
 		return nil, fmt.Errorf("deform: batch insert cannot be compiled into a single statement")
 	}
+	if _, ok := q.query.(*BatchUpdateQuery); ok {
+		return nil, fmt.Errorf("deform: batch update cannot be compiled into a single statement")
+	}
 	chunks, err := q.query.writeChunks()
 	if err != nil {
 		return nil, err
@@ -677,6 +680,9 @@ func CompileExec[P any](build func(*Params[P]) ExecQuery) (*CompiledExec[P], err
 	}
 	if _, ok := q.(*BatchInsertQuery); ok {
 		return nil, fmt.Errorf("deform: batch insert cannot be compiled into a single statement")
+	}
+	if _, ok := q.(*BatchUpdateQuery); ok {
+		return nil, fmt.Errorf("deform: batch update cannot be compiled into a single statement")
 	}
 	chunks, err := q.writeChunks()
 	if err != nil {
