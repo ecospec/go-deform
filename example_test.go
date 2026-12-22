@@ -22,7 +22,7 @@ type UserView struct {
 }
 
 func Example() {
-	db := deform.NewBuilder(postgres.New()) // deform.NewClient(sqlDB, postgres.New()) to execute
+	db := deform.NewBuilder(postgres.New()) // deform.NewSQLClient(sqlDB, postgres.New()) to execute
 
 	q := db.Select(func(r *deform.Row) UserView {
 		return UserView{ID: r.Get(Users.ID), Name: r.Get(Users.Name), Manager: r.GetPtr(Users.ManagerID)}
@@ -49,4 +49,27 @@ func ExampleCompileSelect() {
 	fmt.Println(sql, args)
 	// Output:
 	// SELECT "users"."id", "users"."name", "users"."manager_id" FROM "auth"."users" WHERE "users"."balance" > $1 LIMIT 20 [500]
+}
+
+func ExampleClient_UpdateBatch() {
+	db := deform.NewBuilder(postgres.New())
+
+	type patch struct {
+		ID        int64
+		Balance   int64
+		ManagerID *int64
+	}
+	mgr := int64(9)
+	items := []patch{
+		{ID: 1, Balance: 0, ManagerID: nil},
+		{ID: 2, Balance: 250, ManagerID: &mgr},
+	}
+	sql, args, _ := db.UpdateBatch(Users, items, func(p patch, w *deform.UpdateRowWriter) {
+		w.Match(Users.ID, p.ID)
+		w.Set(Users.Balance, p.Balance)
+		w.SetPtr(Users.ManagerID, p.ManagerID)
+	}).ToSQL()
+	fmt.Println(sql, args)
+	// Output:
+	// UPDATE "auth"."users" SET "balance" = "_v"."balance", "manager_id" = "_v"."manager_id" FROM (VALUES ($1::bigint, $2::bigint, NULL::bigint), ($3, $4, $5)) AS "_v"("id", "balance", "manager_id") WHERE ("users"."id" = "_v"."id") [1 0 2 250 9]
 }

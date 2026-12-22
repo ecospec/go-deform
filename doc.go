@@ -7,6 +7,7 @@
 // code runs while building queries or scanning rows.
 //
 // SQL is rendered by a [dialect.Dialect] (PostgreSQL, MySQL, SQLite) and
-// executed through database/sql or any [Executor]; transactions propagate
-// through context.Context with [Client.WithinTx].
+// executed through [NewSQLClient] (database/sql) or [NewClient] (any [Executor]).
+// Transactions propagate through context.Context with [Client.WithinTx],
+// [Client.Savepoint], [Client.BeginTx], and [DetachTx].
 package deform
