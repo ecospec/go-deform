@@ -44,6 +44,7 @@ func appendCTEs(w *ast.Writer, ctes []WithSource) error {
 // SubBuilder collects columns; From snapshots the registered projection.
 type SubBuilder struct {
 	name    string
+	meta    Meta
 	cte     bool
 	columns []ast.Node
 	names   []string
@@ -51,14 +52,18 @@ type SubBuilder struct {
 }
 
 func NewCTE(name string) *SubBuilder {
-	return &SubBuilder{name: name, cte: true, err: validateSubIdent(name, "subquery name")}
+	return &SubBuilder{name: name, meta: namedQueryMeta(name), cte: true, err: validateSubIdent(name, "subquery name")}
 }
 func NewSub(alias string) *SubBuilder {
-	return &SubBuilder{name: alias, err: validateSubIdent(alias, "subquery name")}
+	return &SubBuilder{name: alias, meta: namedQueryMeta(alias), err: validateSubIdent(alias, "subquery name")}
 }
 func NewLateral(alias string) *SubBuilder { return NewSub(alias) }
 
 func namedQueryMeta(name string) Meta {
+	return newMeta(ast.TableIdent{UID: nextTableUID(), Name: name, SchemaExplicit: true})
+}
+
+func namedQueryMetaShared(name string) Meta {
 	return newMeta(ast.TableIdent{Name: name, SchemaExplicit: true})
 }
 
@@ -154,7 +159,11 @@ func (b *SubBuilder) registerInfo(expr ast.Node, name string) columnMeta {
 	}
 	b.columns = append(ast.CloneSlice(b.columns), expr)
 	b.names = append(ast.CloneSlice(b.names), name)
-	meta := namedQueryMeta(b.name)
+	meta := b.meta
+	if meta.meta == nil {
+		meta = namedQueryMeta(b.name)
+		b.meta = meta
+	}
 	info := columnMeta{
 		ident:          meta.TableAST(),
 		handle:         meta.TableHandle(),
@@ -181,9 +190,13 @@ func (b *SubBuilder) From(src TableSource) *SubQuery {
 	if err == nil && norm == nil {
 		err = fmt.Errorf("deform: subquery FROM requires a table source")
 	}
+	meta := b.meta
+	if meta.meta == nil {
+		meta = namedQueryMeta(b.name)
+	}
 	return &SubQuery{
 		SelectQuery: &SelectQuery[struct{}]{plan: &selectPlan[struct{}]{columns: ast.CloneSlice(b.columns)}, from: norm},
-		Meta:        namedQueryMeta(b.name),
+		Meta:        meta,
 		cte:         b.cte,
 		err:         err,
 	}
@@ -301,7 +314,7 @@ func (q *SubQuery) appendCTEDef(w *ast.Writer) error {
 func SelectCol[V any](expr Expr[V]) *ColQuery[V] {
 	return (&Client{}).SelectCol(expr)
 }
-func SubSelect(exprs ...ast.Node) *SubQuery {
+func SubSelect(exprs ...Node) *SubQuery {
 	cols := make([]ast.Node, len(exprs))
 	for i, e := range exprs {
 		cols[i] = sanitizeNode(e)
@@ -362,8 +375,8 @@ func SubSelectOne() *SubQuery {
 func Scalar[V any](q ColSubquery[V]) ScalarExpr[V] {
 	return ScalarExpr[V]{node: &scalarSubNode{q: unwrapSubquery(q)}}
 }
-func Exists(sub ast.Node) BoolExpr    { return &existsNode{sub: sanitizeNode(sub)} }
-func NotExists(sub ast.Node) BoolExpr { return &existsNode{sub: sanitizeNode(sub), negate: true} }
+func Exists(sub Node) BoolExpr    { return &existsNode{sub: sanitizeNode(sub)} }
+func NotExists(sub Node) BoolExpr { return &existsNode{sub: sanitizeNode(sub), negate: true} }
 
 // RecursiveCTEBuilder collects the anchor columns and is a recursive table reference.
 type RecursiveCTEBuilder struct {
@@ -373,9 +386,10 @@ type RecursiveCTEBuilder struct {
 }
 
 func NewRecursiveCTE(name string) *RecursiveCTEBuilder {
+	anchor := *NewCTE(name)
 	return &RecursiveCTEBuilder{
-		Meta:   namedQueryMeta(name),
-		anchor: *NewCTE(name),
+		Meta:   anchor.meta,
+		anchor: anchor,
 		err:    validateSubIdent(name, "recursive CTE name"),
 	}
 }
@@ -981,9 +995,9 @@ func (c *ReturningCTE) lookupColMeta(target string, err error) columnMeta {
 	return info
 }
 
-func (c *ReturningCTE) Col[V any](col ColumnRef) Col[V] {
+func (c *ReturningCTE) Col[V any](col WritableCol[V]) Col[V] {
 	var out Col[V]
-	m := colMeta(col)
+	m := writableColMeta(col)
 	if m == nil || m.override != nil || m.name == "" {
 		out.setColumn(c.lookupColMeta("", fmt.Errorf("deform: Col requires a named column; use ColAs for aliases")))
 		return out
@@ -992,9 +1006,9 @@ func (c *ReturningCTE) Col[V any](col ColumnRef) Col[V] {
 	return out
 }
 
-func (c *ReturningCTE) NullCol[V any](col ColumnRef) NullCol[V] {
+func (c *ReturningCTE) NullCol[V any](col WritableCol[V]) NullCol[V] {
 	var out NullCol[V]
-	m := colMeta(col)
+	m := writableColMeta(col)
 	if m == nil || m.override != nil || m.name == "" {
 		out.setColumn(c.lookupColMeta("", fmt.Errorf("deform: NullCol requires a named column; use NullColAs for aliases")))
 		return out
@@ -1082,7 +1096,7 @@ func (q *SubQuery) OrWhere(conds ...BoolExpr) *SubQuery { return q.with(q.base()
 func (q *SubQuery) WhereIf(ok bool, conds ...BoolExpr) *SubQuery {
 	return q.with(q.base().WhereIf(ok, conds...))
 }
-func (q *SubQuery) GroupBy(exprs ...ast.Node) *SubQuery {
+func (q *SubQuery) GroupBy(exprs ...Node) *SubQuery {
 	return q.with(q.base().GroupBy(exprs...))
 }
 func (q *SubQuery) Having(conds ...BoolExpr) *SubQuery { return q.with(q.base().Having(conds...)) }
@@ -1099,7 +1113,7 @@ func (q *SubQuery) FetchFirstWithTies(n int) *SubQuery {
 	return q.with(q.base().FetchFirstWithTies(n))
 }
 func (q *SubQuery) Distinct() *SubQuery { return q.with(q.base().Distinct()) }
-func (q *SubQuery) DistinctOn(exprs ...ast.Node) *SubQuery {
+func (q *SubQuery) DistinctOn(exprs ...Node) *SubQuery {
 	return q.with(q.base().DistinctOn(exprs...))
 }
 
@@ -1130,7 +1144,7 @@ func (b *RecursiveAnchorBuilder) OrWhere(conds ...BoolExpr) *RecursiveAnchorBuil
 func (b *RecursiveAnchorBuilder) WhereIf(ok bool, conds ...BoolExpr) *RecursiveAnchorBuilder {
 	return b.with(b.baseQuery().WhereIf(ok, conds...))
 }
-func (b *RecursiveAnchorBuilder) GroupBy(exprs ...ast.Node) *RecursiveAnchorBuilder {
+func (b *RecursiveAnchorBuilder) GroupBy(exprs ...Node) *RecursiveAnchorBuilder {
 	return b.with(b.baseQuery().GroupBy(exprs...))
 }
 func (b *RecursiveAnchorBuilder) Having(conds ...BoolExpr) *RecursiveAnchorBuilder {

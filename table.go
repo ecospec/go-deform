@@ -6,10 +6,16 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unique"
+	"unsafe"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
+
+var tableUIDSeq atomic.Uint64
+
+func nextTableUID() uint64 { return tableUIDSeq.Add(1) }
 
 // TableSource is a table reference with an interned ownership identity.
 type TableSource interface {
@@ -111,11 +117,6 @@ func (m Meta) tableSource() TableSource {
 }
 func (m Meta) isNil() bool { return m.meta == nil }
 
-// normalizeSource unwraps table structs embedding Meta to their preallocated
-// *tableMeta pointer so passing a table value to From/Join/Insert/Update/Delete
-// does not copy the whole table struct onto the heap.
-// Tables are value structs embedding Meta by value; nil, zero-value table structs,
-// and nil *SubQuery/*RecursiveCTE/*tableMeta pointers all normalize to nil.
 func normalizeSource(s TableSource) TableSource {
 	if s == nil {
 		return nil
@@ -125,17 +126,21 @@ func normalizeSource(s TableSource) TableSource {
 
 type columnSetter interface {
 	setColumn(columnMeta)
+	setColumnMetaPtr(*columnMeta)
 	columnInfo() columnMeta
+	inferredPGType() string
 }
 
 type tableField struct {
-	index int
-	info  columnMeta
+	index  int
+	offset uintptr
+	info   columnMeta
 }
 type tableLayout struct {
-	metaIndex int
-	ident     ast.TableIdent
-	columns   []tableField
+	metaIndex  int
+	metaOffset uintptr
+	ident      ast.TableIdent
+	columns    []tableField
 }
 
 var tableLayouts sync.Map // reflect.Type -> func() tableLayout, evaluated once.
@@ -149,17 +154,56 @@ func layoutFor[S any]() tableLayout {
 	return cached.(func() tableLayout)()
 }
 
+// splitTagFlags splits comma-separated db tag flags while ignoring commas inside parentheses
+// (e.g. "pk,type:numeric(38,18),default").
+func splitTagFlags(flags string) ([]string, error) {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(flags); i++ {
+		switch flags[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return nil, fmt.Errorf("unmatched ')' in db tag flags %q", flags)
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, flags[start:i])
+				start = i + 1
+			}
+		}
+	}
+	if depth != 0 {
+		return nil, fmt.Errorf("unclosed '(' in db tag flags %q", flags)
+	}
+	parts = append(parts, flags[start:])
+	return parts, nil
+}
+
+func validateSQLType(raw string) (string, error) {
+	s, err := ast.ValidateSQLType(raw)
+	if err != nil {
+		return "", fmt.Errorf("deform: %v", err)
+	}
+	return s, nil
+}
+
 func inspectTable(typ reflect.Type) tableLayout {
 	if typ.Kind() != reflect.Struct {
 		panic("deform: NewTable requires a struct value")
 	}
 	layout := tableLayout{metaIndex: -1}
+	seenCols := make(map[string]string)
 	for field := range typ.Fields() {
 		if field.Type == reflect.TypeFor[Meta]() {
 			if !field.Anonymous || layout.metaIndex >= 0 {
 				panic("deform: table requires one embedded Meta")
 			}
 			layout.metaIndex = field.Index[0]
+			layout.metaOffset = field.Offset
 			layout.ident = ast.TableIdent{Schema: field.Tag.Get("schema"), Name: field.Tag.Get("table")}
 			if strings.IndexByte(layout.ident.Schema, 0) >= 0 {
 				panic("deform: Meta schema tag cannot contain NUL byte")
@@ -179,30 +223,48 @@ func inspectTable(typ reflect.Type) tableLayout {
 		if !ok {
 			panic(fmt.Sprintf("deform: column %s requires a db tag", field.Name))
 		}
-		name, flags, _ := strings.Cut(tag, ",")
+		name, flags, hasFlags := strings.Cut(tag, ",")
 		if strings.TrimSpace(name) == "" || strings.IndexByte(name, 0) >= 0 {
 			panic(fmt.Sprintf("deform: column %s requires a valid name without NUL bytes", field.Name))
 		}
+		if prevField, dup := seenCols[name]; dup {
+			panic(fmt.Sprintf("deform: duplicate db column name %q on fields %s and %s", name, prevField, field.Name))
+		}
+		seenCols[name] = field.Name
 		info := columnMeta{
 			name:           name,
 			quotedDouble:   ast.QuoteIdent('"', name),
 			quotedBacktick: ast.QuoteIdent('`', name),
+			defaultPGType:  reflect.New(field.Type).Interface().(columnSetter).inferredPGType(),
 		}
-		if strings.Contains(tag, ",") {
-			for flag := range strings.SplitSeq(flags, ",") {
-				switch flag {
-				case "pk":
+		if hasFlags {
+			parsedFlags, err := splitTagFlags(flags)
+			if err != nil {
+				panic(fmt.Sprintf("deform: %v on %s", err, field.Name))
+			}
+			for _, flag := range parsedFlags {
+				switch {
+				case flag == "pk":
 					info.pk = true
-				case "auto":
+				case flag == "auto":
 					info.auto = true
-				case "default":
+				case flag == "default":
 					info.hasDefault = true
+				case strings.HasPrefix(flag, "type:"):
+					sqlType, err := validateSQLType(flag[len("type:"):])
+					if err != nil {
+						panic(fmt.Sprintf("deform: invalid db type on %s: %v", field.Name, err))
+					}
+					info.sqlType = sqlType
 				default:
-					panic(fmt.Sprintf("deform: invalid db flag %q on %s", flag, field.Name))
+					panic(fmt.Sprintf("deform: invalid db flag %q on %s (valid flags: pk, auto, default, type:<sqltype>)", flag, field.Name))
 				}
 			}
 		}
-		layout.columns = append(layout.columns, tableField{index: field.Index[0], info: info})
+		if field.Type.Size() != unsafe.Sizeof((*columnMeta)(nil)) {
+			panic(fmt.Sprintf("deform: unsupported column field layout on %s", field.Name))
+		}
+		layout.columns = append(layout.columns, tableField{index: field.Index[0], offset: field.Offset, info: info})
 	}
 	if layout.metaIndex < 0 {
 		panic("deform: table requires an embedded Meta")
@@ -214,24 +276,46 @@ func inspectTable(typ reflect.Type) tableLayout {
 func NewTable[S any](schema S) S {
 	layout := layoutFor[S]()
 	value := reflect.ValueOf(&schema).Elem()
-	meta := newMeta(layout.ident)
+	ident := layout.ident
+	ident.UID = nextTableUID()
+	meta := newMeta(ident)
 	value.Field(layout.metaIndex).Set(reflect.ValueOf(meta))
-	for _, field := range layout.columns {
-		info := field.info
-		info.ident, info.handle = meta.meta.ident, meta.meta.handle
-		value.Field(field.index).Addr().Interface().(columnSetter).setColumn(info)
+	metas := make([]columnMeta, len(layout.columns))
+	for i, field := range layout.columns {
+		metas[i] = field.info
+		metas[i].ident, metas[i].handle = meta.meta.ident, meta.meta.handle
+		value.Field(field.index).Addr().Interface().(columnSetter).setColumnMetaPtr(&metas[i])
 	}
 	return schema
 }
 
-// Alias clones a table and rebinds its columns to alias.
-func Alias[S any](schema S, alias string) S {
-	return rebindTable(schema, func(ident *ast.TableIdent) { ident.Alias = alias })
+const (
+	rebindKindAlias    uint8 = 1
+	rebindKindInSchema uint8 = 2
+	maxRebindCacheSize       = 4096
+)
+
+type rebindKey struct {
+	typ        reflect.Type
+	baseHandle unique.Handle[ast.TableIdent]
+	kind       uint8
+	arg        string
+}
+
+var (
+	rebindCacheMu   sync.RWMutex
+	rebindCacheCur  = make(map[rebindKey]any, 64)
+	rebindCachePrev map[rebindKey]any
+)
+
+// Alias clones a table and rebinds its columns to a non-empty alias.
+func Alias[S TableSource](schema S, alias string) S {
+	return rebindTable(schema, rebindKindAlias, alias)
 }
 
 // InSchema clones a table with an explicit schema, including an empty schema.
-func InSchema[S any](schema S, ns string) S {
-	return rebindTable(schema, func(ident *ast.TableIdent) { ident.Schema = ns; ident.SchemaExplicit = true })
+func InSchema[S TableSource](schema S, ns string) S {
+	return rebindTable(schema, rebindKindInSchema, ns)
 }
 
 func validateOptionalIdent(s string) error {
@@ -244,39 +328,99 @@ func validateOptionalIdent(s string) error {
 	return nil
 }
 
-// Reflection is confined to table setup and cloning; SQL nodes contain values only.
-func rebindTable[S any](schema S, update func(*ast.TableIdent)) S {
+// rebindTable combines precompiled struct-offset rebinding (zero reflection on miss)
+// with a bounded two-generation cache (O(1) insert, bounded eviction without O(N^2) copy).
+func rebindTable[S TableSource](schema S, kind uint8, arg string) S {
+	baseHandle := schema.TableHandle()
+	if baseHandle == (unique.Handle[ast.TableIdent]{}) {
+		panic("deform: initialize tables with NewTable before cloning")
+	}
+	key := rebindKey{typ: reflect.TypeFor[S](), baseHandle: baseHandle, kind: kind, arg: arg}
+	rebindCacheMu.RLock()
+	if cached, ok := rebindCacheCur[key]; ok {
+		rebindCacheMu.RUnlock()
+		return cached.(S)
+	}
+	if rebindCachePrev != nil {
+		if cached, ok := rebindCachePrev[key]; ok {
+			rebindCacheMu.RUnlock()
+			return cached.(S)
+		}
+	}
+	rebindCacheMu.RUnlock()
+
+	rebound := buildReboundTable(schema, kind, arg)
+
+	rebindCacheMu.Lock()
+	if cached, ok := rebindCacheCur[key]; ok {
+		rebindCacheMu.Unlock()
+		return cached.(S)
+	}
+	if len(rebindCacheCur) >= maxRebindCacheSize {
+		// Two-generation rotation: O(1) eviction caps memory and never pins unbounded dynamic tables forever.
+		rebindCachePrev = rebindCacheCur
+		rebindCacheCur = make(map[rebindKey]any, 64)
+	}
+	rebindCacheCur[key] = rebound
+	rebindCacheMu.Unlock()
+	return rebound
+}
+
+func buildReboundTable[S TableSource](schema S, kind uint8, arg string) S {
 	layout := layoutFor[S]()
-	value := reflect.ValueOf(&schema).Elem()
-	meta := value.Field(layout.metaIndex).Interface().(Meta)
+	basePtr := unsafe.Pointer(&schema)
+	metaPtr := (*Meta)(unsafe.Add(basePtr, layout.metaOffset))
+	meta := *metaPtr
 	if meta.meta == nil || meta.meta.handle == (unique.Handle[ast.TableIdent]{}) {
 		panic("deform: initialize tables with NewTable before cloning")
 	}
 	ident := meta.meta.ident
-	update(&ident)
-	meta = newMeta(ident)
 	var identErr error
-	if err := validateOptionalIdent(ident.Schema); err != nil {
-		identErr = err
-	} else if err := validateOptionalIdent(ident.Name); err != nil {
-		identErr = err
-	} else if err := validateOptionalIdent(ident.Alias); err != nil {
-		identErr = err
+	switch kind {
+	case rebindKindAlias:
+		ident.Alias = arg
+		if strings.IndexByte(arg, 0) >= 0 {
+			identErr = errNULIdentifier
+		} else if strings.TrimSpace(arg) == "" {
+			if arg != "" {
+				identErr = errWhitespaceIdentifier
+			} else {
+				identErr = fmt.Errorf("deform: table alias must be nonempty")
+			}
+		}
+	case rebindKindInSchema:
+		ident.Schema = arg
+		ident.SchemaExplicit = true
 	}
+	if identErr == nil {
+		if err := validateOptionalIdent(ident.Schema); err != nil {
+			identErr = err
+		} else if err := validateOptionalIdent(ident.Name); err != nil {
+			identErr = err
+		} else if err := validateOptionalIdent(ident.Alias); err != nil {
+			identErr = err
+		}
+	}
+	meta = newMeta(ident)
 	if identErr != nil {
 		meta.meta.err = identErr
 	}
-	value.Field(layout.metaIndex).Set(reflect.ValueOf(meta))
-	for _, field := range layout.columns {
-		col := value.Field(field.index).Addr().Interface().(columnSetter)
-		info := col.columnInfo()
-		info.ident, info.handle = meta.meta.ident, meta.meta.handle
-		if identErr != nil {
-			info.override = errorNode{err: identErr}
+	*metaPtr = meta
+	metas := make([]columnMeta, len(layout.columns))
+	for i, field := range layout.columns {
+		slot := (**columnMeta)(unsafe.Add(basePtr, field.offset))
+		if *slot != nil {
+			metas[i] = **slot
 		} else {
-			info.override = nil
+			metas[i] = field.info
 		}
-		col.setColumn(info)
+		metas[i].ident, metas[i].handle = meta.meta.ident, meta.meta.handle
+		if identErr != nil {
+			metas[i].override = errorNode{err: identErr}
+		} else {
+			metas[i].override = nil
+		}
+		*slot = &metas[i]
 	}
 	return schema
 }

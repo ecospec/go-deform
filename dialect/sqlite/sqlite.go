@@ -33,7 +33,9 @@ func WithPreserveTimeArg() Option { return func(d *sqlite) { d.preserveTimeArg =
 func New(opts ...Option) dialect.Dialect {
 	d := &sqlite{}
 	for _, opt := range opts {
-		opt(d)
+		if opt != nil {
+			opt(d)
+		}
 	}
 	return d
 }

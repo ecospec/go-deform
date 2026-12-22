@@ -47,6 +47,7 @@ func (f NodeFunc) AppendSQL(w *Writer) error {
 // which takes precedence over Writer.SchemaOverride; otherwise SchemaOverride
 // overrides the table's static Meta schema.
 type TableIdent struct {
+	UID                 uint64
 	Schema, Name, Alias string
 	SchemaExplicit      bool
 }

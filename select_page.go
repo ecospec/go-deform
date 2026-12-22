@@ -292,13 +292,19 @@ func isAggregateFuncName(name string) bool {
 	switch strings.ToUpper(name) {
 	case "COUNT", "SUM", "AVG", "MIN", "MAX", "TOTAL",
 		"STRING_AGG", "ARRAY_AGG", "GROUP_CONCAT",
-		"BOOL_AND", "BOOL_OR", "EVERY",
-		"JSON_AGG", "JSON_ARRAYAGG", "JSON_OBJECTAGG",
+		"BOOL_AND", "BOOL_OR", "EVERY", "ANY_VALUE",
+		"JSON_AGG", "JSON_AGG_STRICT", "JSONB_AGG", "JSONB_AGG_STRICT",
+		"JSON_OBJECT_AGG", "JSON_OBJECT_AGG_STRICT", "JSONB_OBJECT_AGG", "JSONB_OBJECT_AGG_STRICT",
+		"JSON_ARRAYAGG", "JSON_OBJECTAGG",
 		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT",
+		"RANGE_AGG", "RANGE_INTERSECT_AGG", "XMLAGG",
 		"BIT_AND", "BIT_OR", "BIT_XOR",
 		"STDDEV", "STDDEV_POP", "STDDEV_SAMP",
 		"VARIANCE", "VAR_POP", "VAR_SAMP",
-		"PERCENTILE_CONT", "PERCENTILE_DISC", "MEDIAN":
+		"CORR", "COVAR_POP", "COVAR_SAMP",
+		"REGR_AVGX", "REGR_AVGY", "REGR_COUNT", "REGR_INTERCEPT",
+		"REGR_R2", "REGR_SLOPE", "REGR_SXX", "REGR_SXY", "REGR_SYY",
+		"PERCENTILE_CONT", "PERCENTILE_DISC", "MEDIAN", "MODE":
 		return true
 	}
 	return false
@@ -343,6 +349,22 @@ func rawHasAggregate(tpl string, args []any, dialectName string) bool {
 	})
 	s := unquoted.String()
 	for i := 0; i < len(s); {
+		if s[i] == '(' {
+			// Skip scalar subqueries such as (SELECT COUNT(*) ...) or (WITH ... SELECT ...).
+			p := skipRawSpace(s, i+1)
+			if p < len(s) && isRawIdentStart(s[p]) {
+				q := p + 1
+				for q < len(s) && isRawIdentChar(s[q]) {
+					q++
+				}
+				if strings.EqualFold(s[p:q], "SELECT") || strings.EqualFold(s[p:q], "WITH") {
+					i = skipBalancedParens(s, i)
+					continue
+				}
+			}
+			i++
+			continue
+		}
 		if !isRawIdentStart(s[i]) {
 			i++
 			continue

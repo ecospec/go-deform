@@ -393,6 +393,15 @@ func combineCond(op string, a, b BoolExpr) BoolExpr {
 	return &cond2Node{op: op, a: a, b: b}
 }
 
+// IfPtr returns NoOpCond when ptr is nil, or fn(*ptr) otherwise, preventing
+// eager nil-pointer dereference bugs common with WhereIf(p != nil, col.Gt(*p)).
+func IfPtr[V any](ptr *V, fn func(V) BoolExpr) BoolExpr {
+	if ptr == nil || fn == nil {
+		return NoOpCond{}
+	}
+	return fn(*ptr)
+}
+
 func And(conds ...BoolExpr) BoolExpr { return joinConditions(" AND ", conds) }
 func Or(conds ...BoolExpr) BoolExpr  { return joinConditions(" OR ", conds) }
 func joinConditions(op string, conds []BoolExpr) BoolExpr {
@@ -706,12 +715,11 @@ func (c *caseNode[V]) AppendSQL(w *ast.Writer) error {
 	}
 	w.WriteString("CASE")
 	for _, branch := range c.branches {
-		w.WriteString(" WHEN ")
-		cond := branch.cond
-		if isNoOp(cond) {
-			cond = True()
+		if isNoOp(branch.cond) {
+			return fmt.Errorf("deform: CASE WHEN requires a non-empty condition; use deform.True() for an unconditional branch")
 		}
-		w.Check(appendNode(w, cond))
+		w.WriteString(" WHEN ")
+		w.Check(appendNode(w, branch.cond))
 		w.WriteString(" THEN ")
 		w.Check(appendNode(w, branch.then))
 	}
@@ -904,8 +912,8 @@ func (r rawNode) appendSimple(w *ast.Writer) error {
 }
 
 func (r rawNode) AppendSQL(w *ast.Writer) error {
-	// Fast-path plain templates with zero quotes, comments, or PG dollar-quotes.
-	if strings.IndexAny(r.tpl, "'\"`-$#/") < 0 {
+	// Fast-path plain templates with zero quotes, comments, brackets, or PG dollar-quotes.
+	if !strings.ContainsAny(r.tpl, "'\"`-$#/[]") {
 		return r.appendSimple(w)
 	}
 	dialectName := ""
@@ -980,6 +988,7 @@ func scanRawCodeAndLiterals(tpl, dialectName string, emitQuoted bool, onLit func
 	litStart := 0
 	pg := dialectName == "postgresql"
 	mysql := dialectName == "mysql"
+	sqlite := dialectName == "sqlite"
 	n := len(tpl)
 	i := 0
 	skipSection := func(start int, advance func()) {
@@ -1002,7 +1011,11 @@ func scanRawCodeAndLiterals(tpl, dialectName string, emitQuoted bool, onLit func
 				i++
 				for i < n {
 					if allowBackslash && tpl[i] == '\\' {
-						i += 2
+						if i+1 < n {
+							i += 2
+						} else {
+							i = n
+						}
 						continue
 					}
 					if tpl[i] == '\'' {
@@ -1018,9 +1031,18 @@ func scanRawCodeAndLiterals(tpl, dialectName string, emitQuoted bool, onLit func
 			})
 		case '"', '`':
 			q := b
+			allowBackslash := mysql && q == '"'
 			skipSection(i, func() {
 				i++
 				for i < n {
+					if allowBackslash && tpl[i] == '\\' {
+						if i+1 < n {
+							i += 2
+						} else {
+							i = n
+						}
+						continue
+					}
 					if tpl[i] == q {
 						i++
 						if i < n && tpl[i] == q {
@@ -1032,6 +1054,20 @@ func scanRawCodeAndLiterals(tpl, dialectName string, emitQuoted bool, onLit func
 					i++
 				}
 			})
+		case '[':
+			if sqlite {
+				skipSection(i, func() {
+					i++
+					for i < n && tpl[i] != ']' {
+						i++
+					}
+					if i < n {
+						i++
+					}
+				})
+				continue
+			}
+			i++
 		case '-':
 			if i+1 < n && tpl[i+1] == '-' {
 				skipSection(i, func() {
@@ -1077,7 +1113,7 @@ func scanRawCodeAndLiterals(tpl, dialectName string, emitQuoted bool, onLit func
 			}
 			i++
 		case '$':
-			if pg {
+			if pg && (i == 0 || !isRawIdentChar(tpl[i-1])) {
 				if tag, ok := matchPGDollarTag(tpl, i); ok {
 					skipSection(i, func() {
 						if endRel := strings.Index(tpl[i+len(tag):], tag); endRel >= 0 {

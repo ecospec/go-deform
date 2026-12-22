@@ -3,6 +3,7 @@ package deform
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -122,6 +123,14 @@ func (a *aggregateNode) clone() *aggregateNode {
 
 func (a *aggregateNode) containsAggregate(string) bool { return a != nil }
 
+func isMySQLFilterRewriteAgg(name string) bool {
+	switch strings.ToUpper(name) {
+	case "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT":
+		return true
+	}
+	return false
+}
+
 func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
 	if a == nil {
 		return errNilExpr
@@ -138,7 +147,7 @@ func (a *aggregateNode) AppendSQL(w *ast.Writer) error {
 		w.WriteString("DISTINCT ")
 	}
 	filtered := !isNoOp(a.filter)
-	rewrite := filtered && !w.Dialect().SupportsFilterClause() && len(a.withinGroup) == 0 && len(a.orders) == 0 && len(a.args) <= 1
+	rewrite := filtered && !w.Dialect().SupportsFilterClause() && isMySQLFilterRewriteAgg(a.name) && len(a.withinGroup) == 0 && len(a.orders) == 0 && len(a.args) <= 1
 	if rewrite {
 		w.WriteString("CASE WHEN ")
 		w.Check(appendNode(w, a.filter))
@@ -229,6 +238,20 @@ type overNode struct {
 	spec WindowSpec
 }
 
+func (o overNode) containsAggregate(d string) bool {
+	for _, p := range o.spec.partitions {
+		if hasAggregateNode(p, d) {
+			return true
+		}
+	}
+	for _, ord := range o.spec.orders {
+		if hasAggregateNode(ord.expr, d) {
+			return true
+		}
+	}
+	return false
+}
+
 func (o overNode) AppendSQL(w *ast.Writer) error {
 	if o.expr == nil {
 		return errNilExpr
@@ -263,24 +286,27 @@ type FrameBound int64
 
 const (
 	UnboundedPreceding FrameBound = math.MinInt64
+	invalidFrameBound  FrameBound = math.MinInt64 + 1
 	CurrentRow         FrameBound = 0
 	UnboundedFollowing FrameBound = math.MaxInt64
 )
 
 func Preceding(n int) FrameBound {
-	if n < 0 || int64(n) == math.MaxInt64 {
-		panic("deform: invalid frame offset")
+	if n < 0 || int64(n) >= math.MaxInt64-1 {
+		return invalidFrameBound
 	}
 	return -FrameBound(n)
 }
 func Following(n int) FrameBound {
-	if n < 0 || int64(n) == math.MaxInt64 {
-		panic("deform: invalid frame offset")
+	if n < 0 || int64(n) >= math.MaxInt64-1 {
+		return invalidFrameBound
 	}
 	return FrameBound(n)
 }
 func (b FrameBound) AppendSQL(w *ast.Writer) error {
 	switch b {
+	case invalidFrameBound:
+		return fmt.Errorf("deform: invalid frame offset")
 	case UnboundedPreceding:
 		w.WriteString("UNBOUNDED PRECEDING")
 	case UnboundedFollowing:
@@ -310,9 +336,9 @@ type WindowSpec struct {
 	hasInherit bool
 }
 
-func Window() WindowSpec                       { return WindowSpec{} }
-func PartitionBy(exprs ...ast.Node) WindowSpec { return Window().PartitionBy(exprs...) }
-func (s WindowSpec) PartitionBy(exprs ...ast.Node) WindowSpec {
+func Window() WindowSpec                   { return WindowSpec{} }
+func PartitionBy(exprs ...Node) WindowSpec { return Window().PartitionBy(exprs...) }
+func (s WindowSpec) PartitionBy(exprs ...Node) WindowSpec {
 	base := ast.CloneSlice(s.partitions)
 	for _, e := range exprs {
 		base = append(base, sanitizeNode(e))
@@ -369,6 +395,9 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 	if s.exclude != "" && s.frame == "" {
 		return fmt.Errorf("deform: window %s requires a frame clause", s.exclude)
 	}
+	if s.frame != "" && (s.start == invalidFrameBound || s.end == invalidFrameBound) {
+		return fmt.Errorf("deform: invalid frame offset")
+	}
 	if s.frame != "" && (s.start > s.end || s.start == UnboundedFollowing || s.end == UnboundedPreceding) {
 		return fmt.Errorf("deform: invalid window frame")
 	}
@@ -409,9 +438,9 @@ func (s WindowSpec) AppendSQL(w *ast.Writer) error {
 		}
 		w.WriteString(s.frame)
 		w.WriteString(" BETWEEN ")
-		s.start.AppendSQL(w)
+		w.Check(s.start.AppendSQL(w))
 		w.WriteString(" AND ")
-		s.end.AppendSQL(w)
+		w.Check(s.end.AppendSQL(w))
 		if s.exclude != "" {
 			w.WriteByte(' ')
 			w.WriteString(s.exclude)

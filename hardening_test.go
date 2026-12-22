@@ -1025,8 +1025,11 @@ func TestHardening_R2_RawSQLWhitespaceEscapeCastBoolAndTxFinished(t *testing.T) 
 	if _, _, err := pg.WithSchema(" \t ").SelectCol(u.ID).From(u).ToSQL(); !errors.Is(err, errWhitespaceIdentifier) {
 		t.Fatalf("WithSchema(whitespace) = %v, want errWhitespaceIdentifier", err)
 	}
-	if cleared, _, err := pg.WithSchema("").SelectCol(Alias(u, "").ID).From(InSchema(u, "")).ToSQL(); err != nil || cleared != `SELECT "users"."id" FROM "users"` {
-		t.Fatalf("clearing empty alias/schema = %q err=%v", cleared, err)
+	if _, _, err := pg.SelectCol(Alias(u, "").ID).From(u).ToSQL(); err == nil {
+		t.Fatal("expected empty Alias to return error")
+	}
+	if cleared, _, err := pg.WithSchema("").SelectCol(u.ID).From(InSchema(u, "")).ToSQL(); err != nil || cleared != `SELECT "users"."id" FROM "users"` {
+		t.Fatalf("clearing empty schema = %q err=%v", cleared, err)
 	}
 
 	// RT2-06: ILikeEscaped normalizes cased ESCAPE chars (e.g. 'A') without colliding with literal lowercase chars on LOWER().

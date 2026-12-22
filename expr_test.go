@@ -40,13 +40,13 @@ func checkExprSQL(t *testing.T, d ast.DialectSpec, n ast.Node, want string, want
 func TestTable_MetadataAndClones(t *testing.T) {
 	u := usersForExpr()
 	var source TableSource = u
-	ident := ast.TableIdent{Schema: "auth", Name: "users"}
-	if source.TableAST() != ident || source.TableHandle() != unique.Make(ident) {
+	gotIdent := source.TableAST()
+	if gotIdent.Schema != "auth" || gotIdent.Name != "users" || gotIdent.UID == 0 || source.TableHandle() != unique.Make(gotIdent) {
 		t.Fatal("table identity not initialized")
 	}
 	for _, c := range []interface{ columnInfo() columnMeta }{u.ID, u.ManagerID, u.Name, u.Balance, u.Data} {
 		info := c.columnInfo()
-		if info.ident != ident || info.handle != source.TableHandle() || info.name == "" {
+		if info.ident != gotIdent || info.handle != source.TableHandle() || info.name == "" {
 			t.Fatalf("column identity: %+v", info)
 		}
 	}
@@ -56,7 +56,7 @@ func TestTable_MetadataAndClones(t *testing.T) {
 	}
 	mgr := Alias(u, "mgr")
 	tenant := InSchema(mgr, "tenant")
-	if u.TableAST() != ident || mgr.TableAST().Schema != "auth" || tenant.TableAST().Alias != "mgr" || !tenant.TableAST().SchemaExplicit {
+	if u.TableAST() != gotIdent || mgr.TableAST().Schema != "auth" || tenant.TableAST().Alias != "mgr" || !tenant.TableAST().SchemaExplicit {
 		t.Fatal("clone mutated source or lost metadata")
 	}
 	for _, c := range []interface{ columnInfo() columnMeta }{tenant.ID, tenant.ManagerID, tenant.Name, tenant.Balance, tenant.Data} {
@@ -178,13 +178,12 @@ func TestTable_Validation(t *testing.T) {
 	}
 }
 
-func TestTable_ClearAlias(t *testing.T) {
+func TestTable_EmptyAliasRejected(t *testing.T) {
 	u := usersForExpr()
-	cleared := Alias(Alias(u, "mgr"), "")
-	if cleared.TableHandle() != u.TableHandle() {
-		t.Fatal("clearing alias did not restore table identity")
+	bad := Alias(Alias(u, "mgr"), "")
+	if _, _, err := ast.Compile(postgres.New(), bad.ID); err == nil {
+		t.Fatal("expected empty alias to return error")
 	}
-	checkExprSQL(t, postgres.New(), cleared.ID, `"users"."id"`)
 }
 
 func TestRaw_ValidatesCountBeforeRendering(t *testing.T) {
@@ -353,7 +352,10 @@ func TestExpr_ScalarHelpersAndCaseBranches(t *testing.T) {
 	checkExprSQL(t, postgres.New(), base.Else(Val("REG")), `CASE WHEN "users"."balance" >= $1 THEN $2 ELSE $3 END`, int64(100), "VIP", "REG")
 	checkExprSQL(t, postgres.New(), left.End(), `CASE WHEN "users"."balance" >= $1 THEN $2 WHEN "users"."balance" >= $3 THEN $4 END`, int64(100), "VIP", int64(50), "MID")
 	checkExprSQL(t, postgres.New(), right.Else(Val("REG")).Asc(), `CASE WHEN "users"."balance" >= $1 THEN $2 WHEN "users"."balance" >= $3 THEN $4 ELSE $5 END ASC`, int64(100), "VIP", int64(10), "LOW", "REG")
-	checkExprSQL(t, postgres.New(), When(NoOpCond{}, Val(1)).Else(Val(0)), "CASE WHEN 1 = 1 THEN $1 ELSE $2 END", 1, 0)
+	if _, _, err := ast.Compile(postgres.New(), When(NoOpCond{}, Val(1)).Else(Val(0))); err == nil {
+		t.Fatal("CASE WHEN NoOpCond accepted")
+	}
+	checkExprSQL(t, postgres.New(), When(True(), Val(1)).Else(Val(0)), "CASE WHEN 1 = 1 THEN $1 ELSE $2 END", 1, 0)
 	if _, _, err := ast.Compile(postgres.New(), Coalesce[int]()); err == nil {
 		t.Fatal("empty COALESCE accepted")
 	}
@@ -437,15 +439,10 @@ func TestAggregate_FilterAndWindows(t *testing.T) {
 			t.Fatal("invalid window accepted")
 		}
 	}
-	for _, bound := range []func() FrameBound{func() FrameBound { return Preceding(-1) }, func() FrameBound { return Following(-1) }} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Error("negative frame offset accepted")
-				}
-			}()
-			bound()
-		}()
+	for _, bound := range []FrameBound{Preceding(-1), Following(-1)} {
+		if _, _, err := ast.Compile(postgres.New(), CountAll().Over(Window().RowsBetween(bound, CurrentRow))); err == nil {
+			t.Error("negative frame offset accepted")
+		}
 	}
 }
 

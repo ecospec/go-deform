@@ -29,7 +29,9 @@ func WithLegacyValuesFunc() Option          { return func(d *mysql) { d.legacyVa
 func New(opts ...Option) dialect.Dialect {
 	d := &mysql{}
 	for _, opt := range opts {
-		opt(d)
+		if opt != nil {
+			opt(d)
+		}
 	}
 	return d
 }

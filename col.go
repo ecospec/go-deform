@@ -2,34 +2,49 @@ package deform
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"unique"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
 
+// Node is a SQL AST fragment accepted by variadic clause builders such as
+// GroupBy, DistinctOn, PartitionBy, SubSelect, and Exists.
+type Node = ast.Node
+
 // Expr is a SQL expression with a compile-time value type.
 type Expr[V any] interface {
-	ast.Node
+	Node
 	exprType(V)
 }
+
+// NonNullExpr excludes NullCol[V] at compile time so Row.Get and Row.GetMap
+// cannot accidentally scan nullable columns into non-nullable values.
+type NonNullExpr[V any] interface {
+	Expr[V]
+	nonNullExpr()
+}
+
 type BoolExpr interface {
-	ast.Node
+	Node
 	boolNode()
 }
 
 // ColSubquery is implemented by a query projecting one column of V.
 type ColSubquery[V any] interface {
-	ast.Node
+	Node
 	colSubqueryType(V)
 }
 
 // ScalarExpr carries the shared operators for columns and computed expressions.
 type ScalarExpr[V any] struct{ node ast.Node }
 
-func (ScalarExpr[V]) exprType(V) {}
+func (ScalarExpr[V]) exprType(V)   {}
+func (ScalarExpr[V]) nonNullExpr() {}
 func (e ScalarExpr[V]) AppendSQL(w *ast.Writer) error {
 	if e.node == nil {
 		return errNilExpr
@@ -45,8 +60,20 @@ type columnMeta struct {
 	name                 string
 	quotedDouble         string
 	quotedBacktick       string
+	sqlType              string // explicit db:"...,type:<sqltype>" annotation
+	defaultPGType        string // inferred default PostgreSQL cast type from Go column type
 	pk, auto, hasDefault bool
 	override             ast.Node
+}
+
+func (m *columnMeta) pgCastType() string {
+	if m == nil {
+		return ""
+	}
+	if m.sqlType != "" {
+		return m.sqlType
+	}
+	return m.defaultPGType
 }
 
 func (m *columnMeta) writeName(w *ast.Writer) {
@@ -103,12 +130,82 @@ func (c *column[V]) setColumn(info columnMeta) {
 	m := info
 	c.meta = &m
 }
+func (c *column[V]) setColumnMetaPtr(m *columnMeta) {
+	c.meta = m
+}
 func (c column[V]) columnMeta() *columnMeta { return c.meta }
 func (c column[V]) columnInfo() columnMeta {
 	if c.meta == nil {
 		return columnMeta{}
 	}
 	return *c.meta
+}
+func (column[V]) inferredPGType() string { return defaultPGTypeFor[V]() }
+
+func defaultPGTypeFor[V any]() string {
+	var zero V
+	switch any(zero).(type) {
+	case int64, int:
+		return "bigint"
+	case int32:
+		return "integer"
+	case int16:
+		return "smallint"
+	case bool:
+		return "boolean"
+	case float64:
+		return "double precision"
+	case float32:
+		return "real"
+	case string:
+		return "text"
+	case []byte:
+		return "bytea"
+	case time.Time:
+		return "timestamptz"
+	}
+	rt := reflect.TypeFor[V]()
+	if rt.PkgPath() == "github.com/ecospec/go-deform/pg" {
+		switch rt.Name() {
+		case "UUID":
+			return "uuid"
+		case "Date":
+			return "date"
+		case "Numeric":
+			return "numeric"
+		case "Time":
+			return "time"
+		case "Interval":
+			return "interval"
+		case "Inet":
+			return "inet"
+		case "CIDR":
+			return "cidr"
+		case "MacAddr":
+			return "macaddr"
+		}
+	}
+	switch rt.Kind() {
+	case reflect.Int64, reflect.Int:
+		return "bigint"
+	case reflect.Int32:
+		return "integer"
+	case reflect.Int16:
+		return "smallint"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Float64:
+		return "double precision"
+	case reflect.Float32:
+		return "real"
+	case reflect.String:
+		return "text"
+	case reflect.Slice:
+		if rt.Elem().Kind() == reflect.Uint8 {
+			return "bytea"
+		}
+	}
+	return ""
 }
 
 func (c column[V]) Eq(v V) BoolExpr                        { return c.expr().Eq(v) }
@@ -178,8 +275,11 @@ type NullCol[V any] struct{ column[V] }
 // JSONCol is a column containing a typed JSON value.
 type JSONCol[T any] struct{ column[JSON[T]] }
 
-func (NullCol[V]) nullableCol() {}
-func (JSONCol[T]) nullableCol() {}
+func (Col[V]) nonNullExpr()               {}
+func (JSONCol[T]) nonNullExpr()           {}
+func (JSONCol[T]) inferredPGType() string { return "jsonb" }
+func (NullCol[V]) nullableCol()           {}
+func (JSONCol[T]) nullableCol()           {}
 
 func (e ScalarExpr[V]) Eq(v V) BoolExpr  { return compareVal(e.node, " = ", v) }
 func (e ScalarExpr[V]) Neq(v V) BoolExpr { return compareVal(e.node, " <> ", v) }
@@ -816,18 +916,44 @@ func (o OrderExpr) AppendSQL(w *ast.Writer) error {
 	if o.expr == nil {
 		return errNilExpr
 	}
-	w.Check(appendNode(w, o.expr))
 	if o.usingOp != "" {
 		if w.Dialect().Name() != "postgresql" {
 			return ErrUnsupportedByDialect
 		}
+		w.Check(appendNode(w, o.expr))
 		w.WriteString(" USING ")
 		w.WriteString(o.usingOp)
-	} else {
-		w.WriteString(o.direction)
+		if o.nulls != "" {
+			w.WriteString(o.nulls)
+		}
+		return nil
 	}
-	// MySQL's defaults already give ASC NULLS FIRST and DESC NULLS LAST.
-	if o.nulls != "" && w.Dialect().Name() != "mysql" {
+	if o.nulls != "" && w.Dialect().Name() == "mysql" {
+		// MySQL defaults are ASC NULLS FIRST and DESC NULLS LAST.
+		asc := o.direction == "" || o.direction == " ASC"
+		if asc && o.nulls == " NULLS LAST" {
+			w.WriteByte('(')
+			w.Check(appendOperand(w, o.expr))
+			w.WriteString(" IS NULL) ASC, ")
+			w.Check(appendNode(w, o.expr))
+			w.WriteString(" ASC")
+			return nil
+		}
+		if !asc && o.nulls == " NULLS FIRST" {
+			w.WriteByte('(')
+			w.Check(appendOperand(w, o.expr))
+			w.WriteString(" IS NOT NULL) ASC, ")
+			w.Check(appendNode(w, o.expr))
+			w.WriteString(" DESC")
+			return nil
+		}
+		w.Check(appendNode(w, o.expr))
+		w.WriteString(o.direction)
+		return nil
+	}
+	w.Check(appendNode(w, o.expr))
+	w.WriteString(o.direction)
+	if o.nulls != "" {
 		w.WriteString(o.nulls)
 	}
 	return nil
