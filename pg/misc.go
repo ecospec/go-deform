@@ -27,62 +27,48 @@ func Least[V any](exprs ...deform.Expr[V]) deform.ScalarExpr[V] {
 	return funcExpr[V]("LEAST", unwrapExprs(exprs)...)
 }
 
-func Coalesce[V any](exprs ...deform.Expr[V]) deform.ScalarExpr[V] {
-	return deform.Coalesce(exprs...)
-}
-
-func NullIf[V any](lhs, rhs deform.Expr[V]) deform.ScalarExpr[V] {
-	return deform.NullIf(lhs, rhs)
-}
-
 type simpleCaseBranch struct {
 	when ast.Node
 	then ast.Node
 }
 
 // SimpleCaseBuilder builds an immutable PostgreSQL simple CASE expr WHEN ... THEN ... END expression.
-type SimpleCaseBuilder[V any] struct {
+type SimpleCaseBuilder[S, V any] struct {
 	subject  ast.Node
 	branches []simpleCaseBranch
 	err      error
 }
 
-// SimpleCase starts a simple CASE <expr> WHEN <val> THEN <then> ... END expression.
-func SimpleCase[V any](expr ast.Node) *SimpleCaseBuilder[V] {
-	return &SimpleCaseBuilder[V]{subject: sanitizeASTNode(expr)}
+// SimpleCase starts a strongly typed simple CASE <subject> WHEN <val> THEN <then> ... END expression.
+func SimpleCase[S, V any](subject deform.Expr[S]) *SimpleCaseBuilder[S, V] {
+	return &SimpleCaseBuilder[S, V]{subject: unwrapExpr(subject)}
 }
 
-func (b *SimpleCaseBuilder[V]) When(val any, then deform.Expr[V]) *SimpleCaseBuilder[V] {
+func (b *SimpleCaseBuilder[S, V]) When(val S, then deform.Expr[V]) *SimpleCaseBuilder[S, V] {
 	if b == nil {
-		return &SimpleCaseBuilder[V]{err: errNilNode}
+		return &SimpleCaseBuilder[S, V]{err: errNilNode}
 	}
 	if b.err != nil {
-		return &SimpleCaseBuilder[V]{err: b.err}
-	}
-	var whenNode ast.Node
-	if n, ok := val.(ast.Node); ok {
-		whenNode = sanitizeASTNode(n)
-	} else {
-		whenNode = valNode(val)
+		return &SimpleCaseBuilder[S, V]{err: b.err}
 	}
 	cloned := slices.Clone(b.branches)
-	cloned = append(cloned, simpleCaseBranch{when: whenNode, then: unwrapExpr(then)})
-	return &SimpleCaseBuilder[V]{subject: b.subject, branches: cloned}
+	cloned = append(cloned, simpleCaseBranch{when: valNode(val), then: unwrapExpr(then)})
+	return &SimpleCaseBuilder[S, V]{subject: b.subject, branches: cloned}
 }
 
-func (b *SimpleCaseBuilder[V]) WhenExpr(val ast.Node, then deform.Expr[V]) *SimpleCaseBuilder[V] {
+func (b *SimpleCaseBuilder[S, V]) WhenExpr(val deform.Expr[S], then deform.Expr[V]) *SimpleCaseBuilder[S, V] {
 	if b == nil {
-		return &SimpleCaseBuilder[V]{err: errNilNode}
+		return &SimpleCaseBuilder[S, V]{err: errNilNode}
 	}
 	if b.err != nil {
-		return &SimpleCaseBuilder[V]{err: b.err}
+		return &SimpleCaseBuilder[S, V]{err: b.err}
 	}
 	cloned := slices.Clone(b.branches)
-	cloned = append(cloned, simpleCaseBranch{when: sanitizeASTNode(val), then: unwrapExpr(then)})
-	return &SimpleCaseBuilder[V]{subject: b.subject, branches: cloned}
+	cloned = append(cloned, simpleCaseBranch{when: unwrapExpr(val), then: unwrapExpr(then)})
+	return &SimpleCaseBuilder[S, V]{subject: b.subject, branches: cloned}
 }
 
-func (b *SimpleCaseBuilder[V]) Else(expr deform.Expr[V]) deform.ScalarExpr[V] {
+func (b *SimpleCaseBuilder[S, V]) Else(expr deform.Expr[V]) deform.ScalarExpr[V] {
 	if b == nil {
 		return errorExpr[V](errNilNode)
 	}
@@ -92,7 +78,7 @@ func (b *SimpleCaseBuilder[V]) Else(expr deform.Expr[V]) deform.ScalarExpr[V] {
 	return b.finish(unwrapExpr(expr))
 }
 
-func (b *SimpleCaseBuilder[V]) End() deform.ScalarExpr[V] {
+func (b *SimpleCaseBuilder[S, V]) End() deform.ScalarExpr[V] {
 	if b == nil {
 		return errorExpr[V](errNilNode)
 	}
@@ -102,7 +88,7 @@ func (b *SimpleCaseBuilder[V]) End() deform.ScalarExpr[V] {
 	return b.finish(nil)
 }
 
-func (b *SimpleCaseBuilder[V]) finish(otherwise ast.Node) deform.ScalarExpr[V] {
+func (b *SimpleCaseBuilder[S, V]) finish(otherwise ast.Node) deform.ScalarExpr[V] {
 	if len(b.branches) == 0 {
 		return errorExpr[V](fmt.Errorf("pg: SimpleCase requires at least one WHEN branch"))
 	}
@@ -123,22 +109,22 @@ func (b *SimpleCaseBuilder[V]) finish(otherwise ast.Node) deform.ScalarExpr[V] {
 		operandParen: false,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("CASE ")
-			if err := deform.AppendNode(w, subj); err != nil {
+			if err := appendNode(w, subj); err != nil {
 				return err
 			}
 			for _, br := range branches {
 				w.WriteString(" WHEN ")
-				if err := deform.AppendNode(w, br.when); err != nil {
+				if err := appendNode(w, br.when); err != nil {
 					return err
 				}
 				w.WriteString(" THEN ")
-				if err := deform.AppendNode(w, br.then); err != nil {
+				if err := appendNode(w, br.then); err != nil {
 					return err
 				}
 			}
 			if otherwise != nil {
 				w.WriteString(" ELSE ")
-				if err := deform.AppendNode(w, otherwise); err != nil {
+				if err := appendNode(w, otherwise); err != nil {
 					return err
 				}
 			}
@@ -185,7 +171,7 @@ func UUIDExtractVersion(u deform.Expr[UUID]) deform.ScalarExpr[int64] {
 // Type / Formatting / System Functions
 // ---------------------------------------------------------------------------
 
-func ToChar(expr ast.Node, format deform.Expr[string]) deform.ScalarExpr[string] {
+func ToChar(expr deform.Node, format deform.Expr[string]) deform.ScalarExpr[string] {
 	return funcExpr[string]("TO_CHAR", sanitizeASTNode(expr), unwrapExpr(format))
 }
 
@@ -207,7 +193,7 @@ func ToOct[V any](n deform.Expr[V]) deform.ScalarExpr[string] {
 	return funcExpr[string]("TO_OCT", unwrapExpr(n))
 }
 
-func PGTypeOf(expr ast.Node) deform.ScalarExpr[string] {
+func PGTypeOf(expr deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("PG_TYPEOF", sanitizeASTNode(expr))
 }
 
@@ -231,14 +217,14 @@ func Version() deform.ScalarExpr[string] {
 	return funcExpr[string]("VERSION")
 }
 
-func NumNonnulls(exprs ...ast.Node) deform.ScalarExpr[int64] {
+func NumNonnulls(exprs ...deform.Node) deform.ScalarExpr[int64] {
 	if len(exprs) == 0 {
 		return errorExpr[int64](fmt.Errorf("pg: NumNonnulls requires at least one expression"))
 	}
 	return funcExpr[int64]("NUM_NONNULLS", exprs...)
 }
 
-func NumNulls(exprs ...ast.Node) deform.ScalarExpr[int64] {
+func NumNulls(exprs ...deform.Node) deform.ScalarExpr[int64] {
 	if len(exprs) == 0 {
 		return errorExpr[int64](fmt.Errorf("pg: NumNulls requires at least one expression"))
 	}
@@ -303,23 +289,23 @@ func CRC32C(data deform.Expr[[]byte]) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("CRC32C", unwrapExpr(data))
 }
 
-func GetBit(data ast.Node, offset ast.Node) deform.ScalarExpr[int64] {
+func GetBit(data deform.Node, offset deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("GET_BIT", sanitizeASTNode(data), sanitizeASTNode(offset))
 }
 
-func SetBit[V any](data deform.Expr[V], offset, newValue ast.Node) deform.ScalarExpr[V] {
+func SetBit[V any](data deform.Expr[V], offset, newValue deform.Node) deform.ScalarExpr[V] {
 	return funcExpr[V]("SET_BIT", unwrapExpr(data), sanitizeASTNode(offset), sanitizeASTNode(newValue))
 }
 
-func GetByte(data deform.Expr[[]byte], offset ast.Node) deform.ScalarExpr[int64] {
+func GetByte(data deform.Expr[[]byte], offset deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("GET_BYTE", unwrapExpr(data), sanitizeASTNode(offset))
 }
 
-func SetByte(data deform.Expr[[]byte], offset, newValue ast.Node) deform.ScalarExpr[[]byte] {
+func SetByte(data deform.Expr[[]byte], offset, newValue deform.Node) deform.ScalarExpr[[]byte] {
 	return funcExpr[[]byte]("SET_BYTE", unwrapExpr(data), sanitizeASTNode(offset), sanitizeASTNode(newValue))
 }
 
-func BitCount(data ast.Node) deform.ScalarExpr[int64] {
+func BitCount(data deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("BIT_COUNT", sanitizeASTNode(data))
 }
 
@@ -328,7 +314,7 @@ func ReverseBytes(data deform.Expr[[]byte]) deform.ScalarExpr[[]byte] {
 	return funcExpr[[]byte]("REVERSE", unwrapExpr(data))
 }
 
-func SubstrBytes(data deform.Expr[[]byte], start ast.Node, count ...ast.Node) deform.ScalarExpr[[]byte] {
+func SubstrBytes(data deform.Expr[[]byte], start deform.Node, count ...deform.Node) deform.ScalarExpr[[]byte] {
 	if len(count) > 1 {
 		return errorExpr[[]byte](fmt.Errorf("pg: SubstrBytes accepts at most 1 count argument"))
 	}
@@ -339,7 +325,7 @@ func SubstrBytes(data deform.Expr[[]byte], start ast.Node, count ...ast.Node) de
 	return funcExpr[[]byte]("SUBSTR", args...)
 }
 
-func OverlayBytes(data, placing deform.Expr[[]byte], from ast.Node, count ...ast.Node) deform.ScalarExpr[[]byte] {
+func OverlayBytes(data, placing deform.Expr[[]byte], from deform.Node, count ...deform.Node) deform.ScalarExpr[[]byte] {
 	if len(count) > 1 {
 		return errorExpr[[]byte](fmt.Errorf("pg: OverlayBytes accepts at most 1 count argument"))
 	}
@@ -355,20 +341,20 @@ func OverlayBytes(data, placing deform.Expr[[]byte], from ast.Node, count ...ast
 		children: children,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("OVERLAY(")
-			if err := deform.AppendNode(w, cd); err != nil {
+			if err := appendNode(w, cd); err != nil {
 				return err
 			}
 			w.WriteString(" PLACING ")
-			if err := deform.AppendNode(w, cp); err != nil {
+			if err := appendNode(w, cp); err != nil {
 				return err
 			}
 			w.WriteString(" FROM ")
-			if err := deform.AppendNode(w, cf); err != nil {
+			if err := appendNode(w, cf); err != nil {
 				return err
 			}
 			if ccnt != nil {
 				w.WriteString(" FOR ")
-				if err := deform.AppendNode(w, ccnt); err != nil {
+				if err := appendNode(w, ccnt); err != nil {
 					return err
 				}
 			}

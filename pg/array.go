@@ -2,10 +2,12 @@ package pg
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ecospec/go-deform"
 	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/pgbridge"
 )
 
 // ---------------------------------------------------------------------------
@@ -20,11 +22,11 @@ func ArrayCat[T any](a, b deform.Expr[Array[T]]) deform.ScalarExpr[Array[T]] {
 	return funcExpr[Array[T]]("ARRAY_CAT", unwrapExpr(a), unwrapExpr(b))
 }
 
-func ArrayDims(arr ast.Node) deform.ScalarExpr[string] {
+func ArrayDims(arr deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("ARRAY_DIMS", sanitizeASTNode(arr))
 }
 
-func ArrayFill[T any](val deform.Expr[T], dims ast.Node, lowerBounds ...ast.Node) deform.ScalarExpr[Array[T]] {
+func ArrayFill[T any](val deform.Expr[T], dims deform.Node, lowerBounds ...deform.Node) deform.ScalarExpr[Array[T]] {
 	if len(lowerBounds) > 1 {
 		return errorExpr[Array[T]](fmt.Errorf("pg: ArrayFill accepts at most 1 lower_bounds argument"))
 	}
@@ -35,19 +37,19 @@ func ArrayFill[T any](val deform.Expr[T], dims ast.Node, lowerBounds ...ast.Node
 	return funcExpr[Array[T]]("ARRAY_FILL", args...)
 }
 
-func ArrayLength(arr, dim ast.Node) deform.ScalarExpr[int64] {
+func ArrayLength(arr, dim deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("ARRAY_LENGTH", sanitizeASTNode(arr), sanitizeASTNode(dim))
 }
 
-func ArrayLower(arr, dim ast.Node) deform.ScalarExpr[int64] {
+func ArrayLower(arr, dim deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("ARRAY_LOWER", sanitizeASTNode(arr), sanitizeASTNode(dim))
 }
 
-func ArrayNDims(arr ast.Node) deform.ScalarExpr[int64] {
+func ArrayNDims(arr deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("ARRAY_NDIMS", sanitizeASTNode(arr))
 }
 
-func ArrayPosition[T any](arr deform.Expr[Array[T]], elem deform.Expr[T], start ...ast.Node) deform.ScalarExpr[int64] {
+func ArrayPosition[T any](arr deform.Expr[Array[T]], elem deform.Expr[T], start ...deform.Node) deform.ScalarExpr[int64] {
 	if len(start) > 1 {
 		return errorExpr[int64](fmt.Errorf("pg: ArrayPosition accepts at most 1 start argument"))
 	}
@@ -74,7 +76,7 @@ func ArrayReplace[T any](arr deform.Expr[Array[T]], oldElem, newElem deform.Expr
 	return funcExpr[Array[T]]("ARRAY_REPLACE", unwrapExpr(arr), unwrapExpr(oldElem), unwrapExpr(newElem))
 }
 
-func ArraySample[T any](arr deform.Expr[Array[T]], n ast.Node) deform.ScalarExpr[Array[T]] {
+func ArraySample[T any](arr deform.Expr[Array[T]], n deform.Node) deform.ScalarExpr[Array[T]] {
 	return funcExpr[Array[T]]("ARRAY_SAMPLE", unwrapExpr(arr), sanitizeASTNode(n))
 }
 
@@ -83,7 +85,7 @@ func ArrayShuffle[T any](arr deform.Expr[Array[T]]) deform.ScalarExpr[Array[T]] 
 }
 
 // ArraySort emits ARRAY_SORT(arr [, descending [, nulls_first]]) (PostgreSQL 18+).
-func ArraySort[T any](arr deform.Expr[Array[T]], opts ...ast.Node) deform.ScalarExpr[Array[T]] {
+func ArraySort[T any](arr deform.Expr[Array[T]], opts ...deform.Node) deform.ScalarExpr[Array[T]] {
 	if len(opts) > 2 {
 		return errorExpr[Array[T]](fmt.Errorf("pg: ArraySort accepts at most 2 optional boolean arguments (descending, nulls_first)"))
 	}
@@ -95,7 +97,7 @@ func ArraySort[T any](arr deform.Expr[Array[T]], opts ...ast.Node) deform.Scalar
 	return funcExpr[Array[T]]("ARRAY_SORT", args...)
 }
 
-func ArrayToString(arr ast.Node, sep deform.Expr[string], nullStr ...deform.Expr[string]) deform.ScalarExpr[string] {
+func ArrayToString(arr deform.Node, sep deform.Expr[string], nullStr ...deform.Expr[string]) deform.ScalarExpr[string] {
 	if len(nullStr) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: ArrayToString accepts at most 1 null_string argument"))
 	}
@@ -106,11 +108,11 @@ func ArrayToString(arr ast.Node, sep deform.Expr[string], nullStr ...deform.Expr
 	return funcExpr[string]("ARRAY_TO_STRING", args...)
 }
 
-func ArrayUpper(arr, dim ast.Node) deform.ScalarExpr[int64] {
+func ArrayUpper(arr, dim deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("ARRAY_UPPER", sanitizeASTNode(arr), sanitizeASTNode(dim))
 }
 
-func Cardinality(arr ast.Node) deform.ScalarExpr[int64] {
+func Cardinality(arr deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("CARDINALITY", sanitizeASTNode(arr))
 }
 
@@ -125,7 +127,7 @@ func StringToArray(str, sep deform.Expr[string], nullStr ...deform.Expr[string])
 	return funcExpr[Array[string]]("STRING_TO_ARRAY", args...)
 }
 
-func TrimArray[T any](arr deform.Expr[Array[T]], n ast.Node) deform.ScalarExpr[Array[T]] {
+func TrimArray[T any](arr deform.Expr[Array[T]], n deform.Node) deform.ScalarExpr[Array[T]] {
 	return funcExpr[Array[T]]("TRIM_ARRAY", unwrapExpr(arr), sanitizeASTNode(n))
 }
 
@@ -137,20 +139,113 @@ func Unnest[T any](arr deform.Expr[Array[T]]) deform.ScalarExpr[T] {
 // PostgreSQL Array Operators, Quantifiers, Subscripts & Literals
 // ---------------------------------------------------------------------------
 
-func ArrayContains(lhs, rhs ast.Node) deform.BoolExpr {
+func ArrayContains(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("@>", lhs, rhs)
 }
 
-func ArrayContained(lhs, rhs ast.Node) deform.BoolExpr {
+func ArrayContained(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("<@", lhs, rhs)
 }
 
-func ArrayOverlaps(lhs, rhs ast.Node) deform.BoolExpr {
+func ArrayOverlaps(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("&&", lhs, rhs)
 }
 
 func ArrayConcat[T any](lhs, rhs deform.Expr[Array[T]]) deform.ScalarExpr[Array[T]] {
 	return opExpr[Array[T]]("||", unwrapExpr(lhs), unwrapExpr(rhs))
+}
+
+func pgEmptyBoolCond(emptySQL string, nodes ...ast.Node) deform.BoolExpr {
+	return deform.BoolFromNode(&customASTNode{
+		kind:     "pg_empty_bool",
+		key:      emptySQL,
+		children: nodes,
+		appendFn: func(w *ast.Writer) error {
+			if w.Dialect().Name() != "postgresql" {
+				return deform.ErrUnsupportedByDialect
+			}
+			for _, n := range nodes {
+				if _, _, err := ast.Compile(w.Dialect(), n); err != nil {
+					return err
+				}
+			}
+			w.WriteString(emptySQL)
+			return nil
+		},
+	})
+}
+
+func pgSliceQuantifier[V any](op, quant, emptySQL string, col deform.Expr[V], vals []V) deform.BoolExpr {
+	cl := unwrapExpr(col)
+	if len(vals) == 0 {
+		return pgEmptyBoolCond(emptySQL, cl)
+	}
+	cloned := slices.Clone(vals)
+	arr := Array[V](cloned)
+	sqlType := pgbridge.ColSQLType(col)
+	return deform.BoolFromNode(&customASTNode{
+		kind:         "pg_slice_quant:" + op + ":" + quant,
+		key:          [2]any{cloned, sqlType},
+		children:     []ast.Node{cl},
+		operandParen: true,
+		appendFn: func(w *ast.Writer) error {
+			if w.Dialect().Name() != "postgresql" {
+				return deform.ErrUnsupportedByDialect
+			}
+			if err := appendOperand(w, cl); err != nil {
+				return err
+			}
+			w.WriteByte(' ')
+			w.WriteString(op)
+			w.WriteByte(' ')
+			w.WriteString(quant)
+			w.WriteByte('(')
+			w.AddArg(arr)
+			if sqlType != "" {
+				w.WriteString("::")
+				w.WriteString(sqlType)
+				w.WriteString("[]")
+			}
+			w.WriteByte(')')
+			return nil
+		},
+	})
+}
+
+// EqAny emits PostgreSQL `col = ANY($1::<type>[])` (or `col = ANY($1)` without type metadata).
+// An empty vals slice emits FALSE to avoid SQL three-valued logic issues.
+func EqAny[V any](col deform.Expr[V], vals []V) deform.BoolExpr {
+	return pgSliceQuantifier("=", "ANY", "FALSE", col, vals)
+}
+
+// EqAnyExpr emits PostgreSQL `col = ANY(arr)` with a PostgreSQL dialect guard.
+func EqAnyExpr[V any](col deform.Expr[V], arr deform.Expr[Array[V]]) deform.BoolExpr {
+	cl, cr := unwrapExpr(col), unwrapExpr(arr)
+	return deform.BoolFromNode(&customASTNode{
+		kind:         "pg_eq_any_expr",
+		children:     []ast.Node{cl, cr},
+		operandParen: true,
+		appendFn: func(w *ast.Writer) error {
+			if w.Dialect().Name() != "postgresql" {
+				return deform.ErrUnsupportedByDialect
+			}
+			if err := appendOperand(w, cl); err != nil {
+				return err
+			}
+			w.WriteString(" = ANY(")
+			if err := appendNode(w, cr); err != nil {
+				return err
+			}
+			w.WriteByte(')')
+			return nil
+		},
+	})
+}
+
+// NeqAll emits PostgreSQL `col <> ALL($1::<type>[])` (or `col <> ALL($1)` without type metadata).
+// An empty vals slice emits TRUE.
+func NeqAll[V any](col deform.Expr[V], vals []V) deform.BoolExpr {
+	return pgSliceQuantifier("<>", "ALL", "TRUE", col, vals)
 }
 
 func arrayQuantifier(op, quant string, lhs, rhs ast.Node) deform.BoolExpr {
@@ -172,7 +267,7 @@ func arrayQuantifier(op, quant string, lhs, rhs ast.Node) deform.BoolExpr {
 		children:     []ast.Node{cl, cr},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, cl); err != nil {
+			if err := appendOperand(w, cl); err != nil {
 				return err
 			}
 			w.WriteByte(' ')
@@ -180,7 +275,7 @@ func arrayQuantifier(op, quant string, lhs, rhs ast.Node) deform.BoolExpr {
 			w.WriteByte(' ')
 			w.WriteString(quant)
 			w.WriteString(" (")
-			if err := deform.AppendNode(w, cr); err != nil {
+			if err := appendNode(w, cr); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -189,36 +284,36 @@ func arrayQuantifier(op, quant string, lhs, rhs ast.Node) deform.BoolExpr {
 	})
 }
 
-func EqAnyArray[V any](lhs deform.Expr[V], arr ast.Node) deform.BoolExpr {
+func EqAnyArray[V any](lhs deform.Expr[V], arr deform.Node) deform.BoolExpr {
 	return arrayQuantifier("=", "ANY", unwrapExpr(lhs), arr)
 }
 
-func NeqAllArray[V any](lhs deform.Expr[V], arr ast.Node) deform.BoolExpr {
+func NeqAllArray[V any](lhs deform.Expr[V], arr deform.Node) deform.BoolExpr {
 	return arrayQuantifier("<>", "ALL", unwrapExpr(lhs), arr)
 }
 
-func OpAnyArray(op string, lhs, arr ast.Node) deform.BoolExpr {
+func OpAnyArray(op string, lhs, arr deform.Node) deform.BoolExpr {
 	return arrayQuantifier(op, "ANY", lhs, arr)
 }
 
-func OpAllArray(op string, lhs, arr ast.Node) deform.BoolExpr {
+func OpAllArray(op string, lhs, arr deform.Node) deform.BoolExpr {
 	return arrayQuantifier(op, "ALL", lhs, arr)
 }
 
-func OpAnySub(op string, lhs, sub ast.Node) deform.BoolExpr {
+func OpAnySub(op string, lhs, sub deform.Node) deform.BoolExpr {
 	return arrayQuantifier(op, "ANY", lhs, sub)
 }
 
-func OpAllSub(op string, lhs, sub ast.Node) deform.BoolExpr {
+func OpAllSub(op string, lhs, sub deform.Node) deform.BoolExpr {
 	return arrayQuantifier(op, "ALL", lhs, sub)
 }
 
 func writeArrayTarget(w *ast.Writer, arrExpr any, arrNode ast.Node) error {
 	if _, isCol := arrExpr.(deform.ColumnRef); isCol {
-		return deform.AppendNode(w, arrNode)
+		return appendNode(w, arrNode)
 	}
 	w.WriteByte('(')
-	if err := deform.AppendNode(w, arrNode); err != nil {
+	if err := appendNode(w, arrNode); err != nil {
 		return err
 	}
 	w.WriteByte(')')
@@ -226,7 +321,7 @@ func writeArrayTarget(w *ast.Writer, arrExpr any, arrNode ast.Node) error {
 }
 
 // ArrayAt emits arr[idx] (parenthesizing non-column array expressions as required by PostgreSQL).
-func ArrayAt[T any](arr deform.Expr[Array[T]], idx ast.Node) deform.ScalarExpr[T] {
+func ArrayAt[T any](arr deform.Expr[Array[T]], idx deform.Node) deform.ScalarExpr[T] {
 	ca, ci := unwrapExpr(arr), sanitizeASTNode(idx)
 	return deform.ExprFromNode[T](&customASTNode{
 		kind:     "array_at",
@@ -236,7 +331,7 @@ func ArrayAt[T any](arr deform.Expr[Array[T]], idx ast.Node) deform.ScalarExpr[T
 				return err
 			}
 			w.WriteByte('[')
-			if err := deform.AppendNode(w, ci); err != nil {
+			if err := appendNode(w, ci); err != nil {
 				return err
 			}
 			w.WriteByte(']')
@@ -246,7 +341,7 @@ func ArrayAt[T any](arr deform.Expr[Array[T]], idx ast.Node) deform.ScalarExpr[T
 }
 
 // ArraySlice emits arr[lo:hi]. Either lo or hi may be nil to omit that bound (arr[:hi] / arr[lo:] / arr[:]).
-func ArraySlice[T any](arr deform.Expr[Array[T]], lo, hi ast.Node) deform.ScalarExpr[Array[T]] {
+func ArraySlice[T any](arr deform.Expr[Array[T]], lo, hi deform.Node) deform.ScalarExpr[Array[T]] {
 	ca := unwrapExpr(arr)
 	children := []ast.Node{ca}
 	var clo, chi ast.Node
@@ -269,13 +364,13 @@ func ArraySlice[T any](arr deform.Expr[Array[T]], lo, hi ast.Node) deform.Scalar
 			}
 			w.WriteByte('[')
 			if hasLo {
-				if err := deform.AppendNode(w, clo); err != nil {
+				if err := appendNode(w, clo); err != nil {
 					return err
 				}
 			}
 			w.WriteByte(':')
 			if hasHi {
-				if err := deform.AppendNode(w, chi); err != nil {
+				if err := appendNode(w, chi); err != nil {
 					return err
 				}
 			}
@@ -286,7 +381,7 @@ func ArraySlice[T any](arr deform.Expr[Array[T]], lo, hi ast.Node) deform.Scalar
 }
 
 // ArrayLiteral emits PostgreSQL ARRAY[elem1, elem2, ...].
-func ArrayLiteral[T any](elems ...ast.Node) deform.ScalarExpr[Array[T]] {
+func ArrayLiteral[T any](elems ...deform.Node) deform.ScalarExpr[Array[T]] {
 	clean := make([]ast.Node, len(elems))
 	for i, e := range elems {
 		clean[i] = sanitizeASTNode(e)
@@ -300,7 +395,7 @@ func ArrayLiteral[T any](elems ...ast.Node) deform.ScalarExpr[Array[T]] {
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				if err := deform.AppendNode(w, e); err != nil {
+				if err := appendNode(w, e); err != nil {
 					return err
 				}
 			}

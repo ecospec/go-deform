@@ -78,7 +78,7 @@ func TestStringFunctions(t *testing.T) {
 		r.Get(pg.Trim("LEADING", nil, scalarTable.Title))
 		r.Get(pg.Upper(scalarTable.Title))
 		return struct{}{}
-	}).From(scalarTable).Where(pg.And(
+	}).From(scalarTable).Where(deform.And(
 		pg.IsNormalized(scalarTable.Title, "NFKC"),
 		pg.RegexpLike(scalarTable.Title, deform.Val("^a")),
 		pg.StartsWith(scalarTable.Title, deform.Val("pre")),
@@ -278,7 +278,7 @@ func TestMiscUUIDBinaryCryptoFunctions(t *testing.T) {
 	b := deform.NewBuilder(postgres.New())
 
 	// SimpleCase immutability
-	baseCase := pg.SimpleCase[int64](scalarTable.Title).When("a", deform.Val(int64(1)))
+	baseCase := pg.SimpleCase[string, int64](scalarTable.Title).When("a", deform.Val(int64(1)))
 	branchA := baseCase.When("b", deform.Val(int64(2))).Else(deform.Val(int64(0)))
 	branchB := baseCase.When("c", deform.Val(int64(3))).End()
 
@@ -359,7 +359,7 @@ func TestMiscUUIDBinaryCryptoFunctions(t *testing.T) {
 	}
 
 	// Empty SimpleCase / Greatest / Least must fail
-	if _, _, err := b.SelectCol(pg.SimpleCase[int64](scalarTable.Title).End()).From(scalarTable).ToSQL(); err == nil {
+	if _, _, err := b.SelectCol(pg.SimpleCase[string, int64](scalarTable.Title).End()).From(scalarTable).ToSQL(); err == nil {
 		t.Fatal("expected error for empty SimpleCase")
 	}
 	if _, _, err := b.SelectCol(pg.Greatest[int64]()).From(scalarTable).ToSQL(); err == nil {

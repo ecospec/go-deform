@@ -67,7 +67,7 @@ func TestArrayFunctionsOperatorsAndSubscripts(t *testing.T) {
 		r.Get(pg.ArraySlice(extTable.Tags, nil, deform.Val(2)))
 		r.Get(pg.ArraySlice(extTable.Tags, deform.Val(2), nil))
 		return struct{}{}
-	}).From(extTable).Where(pg.And(
+	}).From(extTable).Where(deform.And(
 		pg.ArrayContains(extTable.Tags, pg.ArrayLiteral[string](deform.Val("go"))),
 		pg.ArrayContained(extTable.Tags, pg.ArrayLiteral[string](deform.Val("go"), deform.Val("pg"))),
 		pg.ArrayOverlaps(extTable.Tags, pg.ArrayLiteral[string](deform.Val("pg"))),
@@ -138,7 +138,7 @@ func TestRangeAndMultirangeFunctionsOperators(t *testing.T) {
 		r.Get(pg.RangeIntersect(extTable.Window, pg.Int4Range(deform.Val(5), deform.Val(15))))
 		r.Get(pg.RangeDiff(extTable.Window, pg.Int4Range(deform.Val(5), deform.Val(15))))
 		return struct{}{}
-	}).From(extTable).Where(pg.And(
+	}).From(extTable).Where(deform.And(
 		pg.RangeIsEmpty(extTable.Window),
 		pg.RangeLowerInc(extTable.Window),
 		pg.RangeUpperInc(extTable.Window),
@@ -260,7 +260,7 @@ func TestFTSNetworkGeoXML(t *testing.T) {
 		r.Get(pg.XMLSerialize("CONTENT", extTable.Doc, pg.TypeText))
 		r.Get(pg.XPath(deform.Val("//item/text()"), extTable.Doc))
 		return struct{}{}
-	}).From(extTable).Where(pg.And(
+	}).From(extTable).Where(deform.And(
 		pg.TSMatches(extTable.TSV, q),
 		pg.InetSameFamily(extTable.Addr, extTable.Net),
 		pg.InetContainedBy(extTable.Addr, extTable.Net),

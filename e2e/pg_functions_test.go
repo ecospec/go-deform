@@ -146,19 +146,19 @@ func TestPG17_18_OperatorsAndPredicates(t *testing.T) {
 		ids, err := env.Client.SelectCol(pgFnRows.ID).
 			From(pgFnRows).
 			Where(
-				pg.And(
-					pg.Gte(pgFnRows.I64, int64(10)),
-					pg.Lte(pgFnRows.I64, int64(40)),
-					pg.Ne(pgFnRows.Grp, "none"),
+				deform.And(
+					pgFnRows.I64.Gte(int64(10)),
+					pgFnRows.I64.Lte(int64(40)),
+					pgFnRows.Grp.Neq("none"),
 					pg.BetweenSymmetric(pgFnRows.I64, int64(40), int64(10)),
-					pg.Or(
+					deform.Or(
 						pg.IsTrue(pgFnRows.NullFlag),
 						pg.IsUnknown(pgFnRows.NullFlag),
 						pg.IsFalse(pgFnRows.NullFlag),
 					),
 					pg.IsDistinctFromExpr(pgFnRows.NullTxt, deform.Val("never-match")),
-					pg.InArray(pgFnRows.Grp, []string{"eng", "ops"}),
-					pg.InSub(pgFnRows.Grp, subQ),
+					pg.EqAny(pgFnRows.Grp, []string{"eng", "ops"}),
+					pgFnRows.Grp.InSub(subQ),
 				),
 			).
 			OrderBy(pgFnRows.ID.Asc()).
@@ -178,9 +178,9 @@ func TestPG17_18_OperatorsAndPredicates(t *testing.T) {
 				pg.IsNotUnknown(pgFnRows.NullFlag),
 				pg.IsNotFalse(pgFnRows.Flag.Eq(false)),
 				pg.NotBetweenSymmetric(pgFnRows.I64, int64(100), int64(50)),
-				pg.NotInArray(pgFnRows.Grp, []string{"sales"}),
-				pg.Exists(deform.SubSelectOne().From(pgFnRows).Where(pgFnRows.I64.Eq(10))),
-				pg.NotExists(deform.SubSelectOne().From(pgFnRows).Where(pgFnRows.I64.Eq(9999))),
+				pg.NeqAll(pgFnRows.Grp, []string{"sales"}),
+				deform.Exists(deform.SubSelectOne().From(pgFnRows).Where(pgFnRows.I64.Eq(10))),
+				deform.NotExists(deform.SubSelectOne().From(pgFnRows).Where(pgFnRows.I64.Eq(9999))),
 			).
 			One(ctx)
 		if err != nil || cnt != 1 {
@@ -191,7 +191,7 @@ func TestPG17_18_OperatorsAndPredicates(t *testing.T) {
 		patMatches, err := env.Client.SelectCol(pgFnRows.ID).
 			From(pgFnRows).
 			Where(
-				pg.ILike(pgFnRows.Txt, "%hello%"),
+				pgFnRows.Txt.ILike("%hello%"),
 				pg.NotILike(pgFnRows.Txt, "%omega%"),
 				pg.RegexIMatch(pgFnRows.Txt, "^hello"),
 				pg.RegexNotMatch(pgFnRows.Txt, "^ZZZ"),
@@ -221,7 +221,7 @@ func TestPG17_18_OperatorsAndPredicates(t *testing.T) {
 		// SQL injection payload in pattern/comparison must bind safely without error or SQL breakout.
 		injCnt, err := env.Client.SelectCol(deform.CountAll()).
 			From(pgFnRows).
-			Where(pg.Eq(pgFnRows.NullTxt, "O'Reilly '; DROP TABLE x; --")).
+			Where(pgFnRows.NullTxt.Eq("O'Reilly '; DROP TABLE x; --")).
 			One(ctx)
 		if err != nil || injCnt != 1 {
 			t.Fatalf("SQL injection payload Eq count = (%d, %v), want 1", injCnt, err)
@@ -662,9 +662,9 @@ func TestPG17_18_StringMathDateTimeMiscCrypto(t *testing.T) {
 			return miscRes{
 				GreatV:   r.Get(pg.Greatest(pgFnRows.I64, pg.TypedVal(int64(15), pg.TypeBigInt))),
 				LeastV:   r.Get(pg.Least(pgFnRows.I64, pg.TypedVal(int64(15), pg.TypeBigInt))),
-				CaseV:    r.Get(pg.SimpleCase[string](pgFnRows.Grp).When("eng", deform.Val("Engineering")).Else(deform.Val("Other"))),
-				CoalV:    r.Get(pg.Coalesce(pgFnRows.NullTxt, deform.Val("fallback"))),
-				NullIfV:  r.GetNull(pg.NullIf(pgFnRows.I64, pg.TypedVal(int64(10), pg.TypeBigInt))),
+				CaseV:    r.Get(pg.SimpleCase[string, string](pgFnRows.Grp).When("eng", deform.Val("Engineering")).Else(deform.Val("Other"))),
+				CoalV:    r.Get(deform.Coalesce(pgFnRows.NullTxt, deform.Val("fallback"))),
+				NullIfV:  r.GetNull(deform.NullIf(pgFnRows.I64, pg.TypedVal(int64(10), pg.TypeBigInt))),
 				RandUUID: r.Get(pg.GenRandomUUID()),
 				UUIDTs:   r.Get(pg.UUIDExtractTimestamp(v1UUID)),
 				UUIDVer:  r.Get(pg.UUIDExtractVersion(v1UUID)),
@@ -924,8 +924,8 @@ func TestPG17_18_AggregatesAndWindows(t *testing.T) {
 				NthTxt:     r.GetNull(pg.NthValue(pgFnRows.Txt, 2).Over(deform.Window().OrderBy(pgFnRows.ID.Asc()).RowsBetween(deform.UnboundedPreceding, deform.UnboundedFollowing))),
 				LagDef:     r.Get(pg.LagDefault(pgFnRows.I64, 1, pg.TypedVal(int64(-1), pg.TypeBigInt)).Over(deform.Window().OrderBy(pgFnRows.ID.Asc()))),
 				LeadDef:    r.Get(pg.LeadDefault(pgFnRows.I64, 1, pg.TypedVal(int64(-99), pg.TypeBigInt)).Over(deform.Window().OrderBy(pgFnRows.ID.Asc()))),
-				GroupSum:   r.Get(pg.Coalesce(deform.Sum(pgFnRows.I64).Over(deform.Window().OrderBy(pgFnRows.I64.Asc()).GroupsBetween(deform.CurrentRow, deform.CurrentRow).ExcludeNoOthers()), deform.Val(int64(0)))),
-				ExcludeSum: r.Get(pg.Coalesce(deform.Sum(pgFnRows.I64).OverNamed("w_grp"), deform.Val(int64(0)))),
+				GroupSum:   r.Get(deform.Coalesce(deform.Sum(pgFnRows.I64).Over(deform.Window().OrderBy(pgFnRows.I64.Asc()).GroupsBetween(deform.CurrentRow, deform.CurrentRow).ExcludeNoOthers()), deform.Val(int64(0)))),
+				ExcludeSum: r.Get(deform.Coalesce(deform.Sum(pgFnRows.I64).OverNamed("w_grp"), deform.Val(int64(0)))),
 			}
 		}).
 			From(pgFnRows).
@@ -951,7 +951,7 @@ func TestPG17_18_AggregatesAndWindows(t *testing.T) {
 		compWin := deform.MustCompileSelect(func(p *deform.Params[string]) *deform.SelectQuery[int64] {
 			return env.Client.SelectCol(deform.Sum(pgFnRows.I64)).
 				From(pgFnRows).
-				Where(pg.EqExpr(pg.Lower(pgFnRows.Grp), pg.Lower(p.Value()))).
+				Where(pg.Lower(pgFnRows.Grp).EqExpr(pg.Lower(p.Value()))).
 				SelectQuery
 		})
 		prepWin, err := compWin.Prepare(ctx)

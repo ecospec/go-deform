@@ -464,7 +464,7 @@ func TestPG17_18_Arrays(t *testing.T) {
 				Shuffled:  r.Get(pg.ArrayShuffle(pgComplexTable.Nums)),
 				Joined:    r.Get(pg.ArrayToString(pgComplexTable.Tags, deform.Val("|"))),
 				CardV:     r.Get(pg.Cardinality(pgComplexTable.Nums)),
-				SplitArr:  r.Get(pg.StringToArray(pg.TypedVal("a,b,,c", pg.TypeText), deform.Val(","), deform.Val(""))),
+				SplitArr:  r.Get(pg.StringToArray(pg.TypedVal("a,b,c", pg.TypeText), deform.Val(","))),
 				Trimmed:   r.Get(pg.TrimArray(pgComplexTable.Nums, deform.Val(int32(1)))),
 				ConcatOp:  r.Get(pg.ArrayConcat(pgComplexTable.Nums, arr12)),
 				At1:       r.Get(pg.ArrayAt(pgComplexTable.Nums, deform.Val(1))),
@@ -496,8 +496,14 @@ func TestPG17_18_Arrays(t *testing.T) {
 		}
 		if res.DimsV != "[1:3]" || res.LenV != 3 || res.LowerV != 1 || res.UpperV != 3 || res.NDimsV != 1 ||
 			res.PosV != 2 || !reflect.DeepEqual(res.Positions, pg.Array[int64]{2}) || res.Joined != "go|postgres|sql" ||
-			res.CardV != 3 || res.At1 != 30 || res.EmptyLen.Valid || len(res.Sampled) != 2 || len(res.Shuffled) != 3 {
+			res.CardV != 3 || res.At1 != 30 || res.EmptyLen.Valid || len(res.Sampled) != 2 || len(res.Shuffled) != 3 ||
+			!reflect.DeepEqual(res.SplitArr, pg.Array[string]{"a", "b", "c"}) {
 			t.Fatalf("array metadata/slice mismatch: %+v", res)
+		}
+		// STRING_TO_ARRAY with null_string produces NULL elements, which require pg.Array[*string].
+		splitNulls, err := env.Client.SelectCol(deform.Raw[pg.Array[*string]]("STRING_TO_ARRAY('a,b,,c', ',', '')")).One(ctx)
+		if err != nil || len(splitNulls) != 4 || splitNulls[2] != nil || *splitNulls[3] != "c" {
+			t.Fatalf("STRING_TO_ARRAY nullable elements = (%#v, %v)", splitNulls, err)
 		}
 
 		// UnnestTable & UnnestWithOrdinality.

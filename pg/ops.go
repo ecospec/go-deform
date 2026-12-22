@@ -18,86 +18,30 @@ type TypedColRef[V any] interface {
 }
 
 // ---------------------------------------------------------------------------
-// Comparison & Truth Predicates
+// Truth & Distinctness Predicates
 // ---------------------------------------------------------------------------
 
-func Eq[V any](lhs deform.Expr[V], rhs V) deform.BoolExpr {
-	return boolOpExpr("=", unwrapExpr(lhs), valNode(rhs))
-}
-
-func Ne[V any](lhs deform.Expr[V], rhs V) deform.BoolExpr {
-	return boolOpExpr("<>", unwrapExpr(lhs), valNode(rhs))
-}
-
-func Gt[V any](lhs deform.Expr[V], rhs V) deform.BoolExpr {
-	return boolOpExpr(">", unwrapExpr(lhs), valNode(rhs))
-}
-
-func Gte[V any](lhs deform.Expr[V], rhs V) deform.BoolExpr {
-	return boolOpExpr(">=", unwrapExpr(lhs), valNode(rhs))
-}
-
-func Lt[V any](lhs deform.Expr[V], rhs V) deform.BoolExpr {
-	return boolOpExpr("<", unwrapExpr(lhs), valNode(rhs))
-}
-
-func Lte[V any](lhs deform.Expr[V], rhs V) deform.BoolExpr {
-	return boolOpExpr("<=", unwrapExpr(lhs), valNode(rhs))
-}
-
-func EqExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
-	return boolOpExpr("=", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func NeExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
-	return boolOpExpr("<>", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func GtExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
-	return boolOpExpr(">", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func GteExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
-	return boolOpExpr(">=", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func LtExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
-	return boolOpExpr("<", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func LteExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
-	return boolOpExpr("<=", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func IsNull[V any](expr deform.Expr[V]) deform.BoolExpr {
-	return postfixBoolExpr(unwrapExpr(expr), " IS NULL")
-}
-
-func IsNotNull[V any](expr deform.Expr[V]) deform.BoolExpr {
-	return postfixBoolExpr(unwrapExpr(expr), " IS NOT NULL")
-}
-
-func IsTrue(expr ast.Node) deform.BoolExpr {
+func IsTrue(expr deform.Node) deform.BoolExpr {
 	return postfixBoolExpr(sanitizeASTNode(expr), " IS TRUE")
 }
 
-func IsNotTrue(expr ast.Node) deform.BoolExpr {
+func IsNotTrue(expr deform.Node) deform.BoolExpr {
 	return postfixBoolExpr(sanitizeASTNode(expr), " IS NOT TRUE")
 }
 
-func IsFalse(expr ast.Node) deform.BoolExpr {
+func IsFalse(expr deform.Node) deform.BoolExpr {
 	return postfixBoolExpr(sanitizeASTNode(expr), " IS FALSE")
 }
 
-func IsNotFalse(expr ast.Node) deform.BoolExpr {
+func IsNotFalse(expr deform.Node) deform.BoolExpr {
 	return postfixBoolExpr(sanitizeASTNode(expr), " IS NOT FALSE")
 }
 
-func IsUnknown(expr ast.Node) deform.BoolExpr {
+func IsUnknown(expr deform.Node) deform.BoolExpr {
 	return postfixBoolExpr(sanitizeASTNode(expr), " IS UNKNOWN")
 }
 
-func IsNotUnknown(expr ast.Node) deform.BoolExpr {
+func IsNotUnknown(expr deform.Node) deform.BoolExpr {
 	return postfixBoolExpr(sanitizeASTNode(expr), " IS NOT UNKNOWN")
 }
 
@@ -117,25 +61,6 @@ func IsNotDistinctFromExpr[V any](lhs, rhs deform.Expr[V]) deform.BoolExpr {
 	return boolOpExpr("IS NOT DISTINCT FROM", unwrapExpr(lhs), unwrapExpr(rhs))
 }
 
-func InArray[V any](lhs deform.Expr[V], values []V) deform.BoolExpr {
-	return deform.ExprFromNode[V](unwrapExpr(lhs)).In(values...)
-}
-
-func NotInArray[V any](lhs deform.Expr[V], values []V) deform.BoolExpr {
-	return deform.ExprFromNode[V](unwrapExpr(lhs)).NotIn(values...)
-}
-
-func InSub[V any](lhs deform.Expr[V], q deform.ColSubquery[V]) deform.BoolExpr {
-	return deform.ExprFromNode[V](unwrapExpr(lhs)).InSub(q)
-}
-
-func NotInSub[V any](lhs deform.Expr[V], q deform.ColSubquery[V]) deform.BoolExpr {
-	return deform.ExprFromNode[V](unwrapExpr(lhs)).NotInSub(q)
-}
-
-func Exists(sub ast.Node) deform.BoolExpr    { return deform.Exists(sub) }
-func NotExists(sub ast.Node) deform.BoolExpr { return deform.NotExists(sub) }
-
 func betweenCond(lhs ast.Node, kw string, lo, hi ast.Node) deform.BoolExpr {
 	cl, clo, chi := sanitizeASTNode(lhs), sanitizeASTNode(lo), sanitizeASTNode(hi)
 	return deform.BoolFromNode(&customASTNode{
@@ -143,27 +68,19 @@ func betweenCond(lhs ast.Node, kw string, lo, hi ast.Node) deform.BoolExpr {
 		children:     []ast.Node{cl, clo, chi},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, cl); err != nil {
+			if err := appendOperand(w, cl); err != nil {
 				return err
 			}
 			w.WriteByte(' ')
 			w.WriteString(kw)
 			w.WriteByte(' ')
-			if err := deform.AppendOperand(w, clo); err != nil {
+			if err := appendOperand(w, clo); err != nil {
 				return err
 			}
 			w.WriteString(" AND ")
-			return deform.AppendOperand(w, chi)
+			return appendOperand(w, chi)
 		},
 	})
-}
-
-func Between[V any](expr deform.Expr[V], lo, hi V) deform.BoolExpr {
-	return betweenCond(unwrapExpr(expr), "BETWEEN", valNode(lo), valNode(hi))
-}
-
-func NotBetween[V any](expr deform.Expr[V], lo, hi V) deform.BoolExpr {
-	return betweenCond(unwrapExpr(expr), "NOT BETWEEN", valNode(lo), valNode(hi))
 }
 
 func BetweenSymmetric[V any](expr deform.Expr[V], lo, hi V) deform.BoolExpr {
@@ -212,31 +129,19 @@ func patternEscaped(lhs ast.Node, kw string, pattern ast.Node, escape string) de
 		children:     []ast.Node{cl, cp},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, cl); err != nil {
+			if err := appendOperand(w, cl); err != nil {
 				return err
 			}
 			w.WriteByte(' ')
 			w.WriteString(kw)
 			w.WriteByte(' ')
-			if err := deform.AppendOperand(w, cp); err != nil {
+			if err := appendOperand(w, cp); err != nil {
 				return err
 			}
 			w.WriteString(" ESCAPE ")
 			return ast.WriteSingleQuotedLiteral(w, escape)
 		},
 	})
-}
-
-func Like(lhs deform.Expr[string], pattern string) deform.BoolExpr {
-	return boolOpExpr("LIKE", unwrapExpr(lhs), valNode(pattern))
-}
-
-func NotLike(lhs deform.Expr[string], pattern string) deform.BoolExpr {
-	return boolOpExpr("NOT LIKE", unwrapExpr(lhs), valNode(pattern))
-}
-
-func ILike(lhs deform.Expr[string], pattern string) deform.BoolExpr {
-	return boolOpExpr("ILIKE", unwrapExpr(lhs), valNode(pattern))
 }
 
 func NotILike(lhs deform.Expr[string], pattern string) deform.BoolExpr {
@@ -317,7 +222,7 @@ func patternQuantifier(lhs deform.Expr[string], op, quant string, patterns []str
 		children:     []ast.Node{cl},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, cl); err != nil {
+			if err := appendOperand(w, cl); err != nil {
 				return err
 			}
 			w.WriteByte(' ')
@@ -349,32 +254,8 @@ func ILikeAll(lhs deform.Expr[string], patterns []string) deform.BoolExpr {
 }
 
 // ---------------------------------------------------------------------------
-// Logical Combinators
+// PostgreSQL Arithmetic & Bitwise Operators
 // ---------------------------------------------------------------------------
-
-func And(conds ...deform.BoolExpr) deform.BoolExpr { return deform.And(conds...) }
-func Or(conds ...deform.BoolExpr) deform.BoolExpr  { return deform.Or(conds...) }
-func Not(cond deform.BoolExpr) deform.BoolExpr     { return deform.Not(cond) }
-
-// ---------------------------------------------------------------------------
-// Arithmetic & Bitwise Operators
-// ---------------------------------------------------------------------------
-
-func Add[V any](lhs, rhs deform.Expr[V]) deform.ScalarExpr[V] {
-	return opExpr[V]("+", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func Sub[V any](lhs, rhs deform.Expr[V]) deform.ScalarExpr[V] {
-	return opExpr[V]("-", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func Mul[V any](lhs, rhs deform.Expr[V]) deform.ScalarExpr[V] {
-	return opExpr[V]("*", unwrapExpr(lhs), unwrapExpr(rhs))
-}
-
-func Div[V any](lhs, rhs deform.Expr[V]) deform.ScalarExpr[V] {
-	return opExpr[V]("/", unwrapExpr(lhs), unwrapExpr(rhs))
-}
 
 func Mod[V any](lhs, rhs deform.Expr[V]) deform.ScalarExpr[V] {
 	return opExpr[V]("%", unwrapExpr(lhs), unwrapExpr(rhs))
@@ -442,7 +323,7 @@ func ConcatOp(exprs ...deform.Expr[string]) deform.ScalarExpr[string] {
 				if i > 0 {
 					w.WriteString(" || ")
 				}
-				if err := deform.AppendOperand(w, n); err != nil {
+				if err := appendOperand(w, n); err != nil {
 					return err
 				}
 			}
@@ -463,7 +344,7 @@ func Collate[V any](expr deform.Expr[V], collation string) deform.ScalarExpr[V] 
 		children:     []ast.Node{cn},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, cn); err != nil {
+			if err := appendOperand(w, cn); err != nil {
 				return err
 			}
 			w.WriteString(" COLLATE ")
@@ -477,11 +358,11 @@ func Collate[V any](expr deform.Expr[V], collation string) deform.ScalarExpr[V] 
 // Temporal Operators (AT TIME ZONE, OVERLAPS)
 // ---------------------------------------------------------------------------
 
-func AtTimeZone(expr ast.Node, tz string) deform.ScalarExpr[time.Time] {
+func AtTimeZone(expr deform.Node, tz string) deform.ScalarExpr[time.Time] {
 	return AtTimeZoneExpr(expr, deform.Val(tz))
 }
 
-func AtTimeZoneExpr(expr ast.Node, tz deform.Expr[string]) deform.ScalarExpr[time.Time] {
+func AtTimeZoneExpr(expr deform.Node, tz deform.Expr[string]) deform.ScalarExpr[time.Time] {
 	ce := sanitizeASTNode(expr)
 	ctz := unwrapExpr(tz)
 	return deform.ExprFromNode[time.Time](&customASTNode{
@@ -489,16 +370,16 @@ func AtTimeZoneExpr(expr ast.Node, tz deform.Expr[string]) deform.ScalarExpr[tim
 		children:     []ast.Node{ce, ctz},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, ce); err != nil {
+			if err := appendOperand(w, ce); err != nil {
 				return err
 			}
 			w.WriteString(" AT TIME ZONE ")
-			return deform.AppendOperand(w, ctz)
+			return appendOperand(w, ctz)
 		},
 	})
 }
 
-func Overlaps(start1, end1, start2, end2 ast.Node) deform.BoolExpr {
+func Overlaps(start1, end1, start2, end2 deform.Node) deform.BoolExpr {
 	s1, e1 := sanitizeASTNode(start1), sanitizeASTNode(end1)
 	s2, e2 := sanitizeASTNode(start2), sanitizeASTNode(end2)
 	return deform.BoolFromNode(&customASTNode{
@@ -507,19 +388,19 @@ func Overlaps(start1, end1, start2, end2 ast.Node) deform.BoolExpr {
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteByte('(')
-			if err := deform.AppendNode(w, s1); err != nil {
+			if err := appendNode(w, s1); err != nil {
 				return err
 			}
 			w.WriteString(", ")
-			if err := deform.AppendNode(w, e1); err != nil {
+			if err := appendNode(w, e1); err != nil {
 				return err
 			}
 			w.WriteString(") OVERLAPS (")
-			if err := deform.AppendNode(w, s2); err != nil {
+			if err := appendNode(w, s2); err != nil {
 				return err
 			}
 			w.WriteString(", ")
-			if err := deform.AppendNode(w, e2); err != nil {
+			if err := appendNode(w, e2); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -539,7 +420,7 @@ type RowExpr struct {
 }
 
 // Row constructs a PostgreSQL ROW(...) tuple expression.
-func Row(exprs ...ast.Node) RowExpr {
+func Row(exprs ...deform.Node) RowExpr {
 	if len(exprs) == 0 {
 		return RowExpr{err: fmt.Errorf("pg: ROW requires at least one expression")}
 	}
@@ -562,7 +443,7 @@ func (r RowExpr) AppendSQL(w *ast.Writer) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		if err := deform.AppendNode(w, n); err != nil {
+		if err := appendNode(w, n); err != nil {
 			return err
 		}
 	}
@@ -578,7 +459,7 @@ func (r RowExpr) ContainsAggregate(d string) bool {
 	return childrenContainAggregate(r.nodes, d)
 }
 
-func (r RowExpr) SameOrderNode(other ast.Node) bool {
+func (r RowExpr) SameOrderNode(other deform.Node) bool {
 	o, ok := other.(RowExpr)
 	if !ok {
 		return false
@@ -665,7 +546,7 @@ func rowInList(lhs RowExpr, negate bool, rhs []RowExpr) deform.BoolExpr {
 	})
 }
 
-func RowInSub(lhs RowExpr, sub ast.Node) deform.BoolExpr {
+func RowInSub(lhs RowExpr, sub deform.Node) deform.BoolExpr {
 	if lhs.err != nil {
 		return errorBool(lhs.err)
 	}
@@ -679,7 +560,7 @@ func RowInSub(lhs RowExpr, sub ast.Node) deform.BoolExpr {
 				return err
 			}
 			w.WriteString(" IN (")
-			if err := deform.AppendNode(w, cs); err != nil {
+			if err := appendNode(w, cs); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -688,7 +569,7 @@ func RowInSub(lhs RowExpr, sub ast.Node) deform.BoolExpr {
 	})
 }
 
-func RowNotInSub(lhs RowExpr, sub ast.Node) deform.BoolExpr {
+func RowNotInSub(lhs RowExpr, sub deform.Node) deform.BoolExpr {
 	if lhs.err != nil {
 		return errorBool(lhs.err)
 	}
@@ -702,7 +583,7 @@ func RowNotInSub(lhs RowExpr, sub ast.Node) deform.BoolExpr {
 				return err
 			}
 			w.WriteString(" NOT IN (")
-			if err := deform.AppendNode(w, cs); err != nil {
+			if err := appendNode(w, cs); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -784,7 +665,7 @@ func validateSafePGOperator(raw string) (string, error) {
 
 // SafeOp emits a validated binary PostgreSQL operator expression (lhs <op> rhs),
 // supporting standard operator tokens and schema-qualified OPERATOR(schema.op).
-func SafeOp[V any](op string, lhs, rhs ast.Node) deform.ScalarExpr[V] {
+func SafeOp[V any](op string, lhs, rhs deform.Node) deform.ScalarExpr[V] {
 	validOp, err := validateSafePGOperator(op)
 	if err != nil {
 		return errorExpr[V](err)
@@ -793,7 +674,7 @@ func SafeOp[V any](op string, lhs, rhs ast.Node) deform.ScalarExpr[V] {
 }
 
 // SafeBoolOp is like SafeOp but returns a deform.BoolExpr.
-func SafeBoolOp(op string, lhs, rhs ast.Node) deform.BoolExpr {
+func SafeBoolOp(op string, lhs, rhs deform.Node) deform.BoolExpr {
 	validOp, err := validateSafePGOperator(op)
 	if err != nil {
 		return errorBool(err)

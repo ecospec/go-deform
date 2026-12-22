@@ -20,23 +20,23 @@ func RangeUpper[T any](r deform.Expr[Range[T]]) deform.ScalarExpr[T] {
 	return funcExpr[T]("UPPER", unwrapExpr(r))
 }
 
-func RangeIsEmpty(r ast.Node) deform.BoolExpr {
+func RangeIsEmpty(r deform.Node) deform.BoolExpr {
 	return funcBool("ISEMPTY", sanitizeASTNode(r))
 }
 
-func RangeLowerInc(r ast.Node) deform.BoolExpr {
+func RangeLowerInc(r deform.Node) deform.BoolExpr {
 	return funcBool("LOWER_INC", sanitizeASTNode(r))
 }
 
-func RangeUpperInc(r ast.Node) deform.BoolExpr {
+func RangeUpperInc(r deform.Node) deform.BoolExpr {
 	return funcBool("UPPER_INC", sanitizeASTNode(r))
 }
 
-func RangeLowerInf(r ast.Node) deform.BoolExpr {
+func RangeLowerInf(r deform.Node) deform.BoolExpr {
 	return funcBool("LOWER_INF", sanitizeASTNode(r))
 }
 
-func RangeUpperInf(r ast.Node) deform.BoolExpr {
+func RangeUpperInf(r deform.Node) deform.BoolExpr {
 	return funcBool("UPPER_INF", sanitizeASTNode(r))
 }
 
@@ -94,7 +94,7 @@ func rangeConstructor[T any](fnName string, lo, hi ast.Node, bounds []string) de
 	return funcExpr[Range[T]](fnName, args...)
 }
 
-func Int4Range(lo, hi ast.Node, bounds ...string) deform.ScalarExpr[Range[int32]] {
+func Int4Range(lo, hi deform.Node, bounds ...string) deform.ScalarExpr[Range[int32]] {
 	return rangeConstructor[int32]("INT4RANGE", lo, hi, bounds)
 }
 
@@ -102,7 +102,7 @@ func Int4RangeEmpty() deform.ScalarExpr[Range[int32]] {
 	return Cast[Range[int32]](quotedLitNode("empty"), TypeInt4Range)
 }
 
-func Int8Range(lo, hi ast.Node, bounds ...string) deform.ScalarExpr[Range[int64]] {
+func Int8Range(lo, hi deform.Node, bounds ...string) deform.ScalarExpr[Range[int64]] {
 	return rangeConstructor[int64]("INT8RANGE", lo, hi, bounds)
 }
 
@@ -110,7 +110,7 @@ func Int8RangeEmpty() deform.ScalarExpr[Range[int64]] {
 	return Cast[Range[int64]](quotedLitNode("empty"), TypeInt8Range)
 }
 
-func NumRange(lo, hi ast.Node, bounds ...string) deform.ScalarExpr[Range[Numeric]] {
+func NumRange(lo, hi deform.Node, bounds ...string) deform.ScalarExpr[Range[Numeric]] {
 	return rangeConstructor[Numeric]("NUMRANGE", lo, hi, bounds)
 }
 
@@ -118,7 +118,7 @@ func NumRangeEmpty() deform.ScalarExpr[Range[Numeric]] {
 	return Cast[Range[Numeric]](quotedLitNode("empty"), TypeNumRange)
 }
 
-func TSRange(lo, hi ast.Node, bounds ...string) deform.ScalarExpr[Range[time.Time]] {
+func TSRange(lo, hi deform.Node, bounds ...string) deform.ScalarExpr[Range[time.Time]] {
 	return rangeConstructor[time.Time]("TSRANGE", lo, hi, bounds)
 }
 
@@ -126,7 +126,7 @@ func TSRangeEmpty() deform.ScalarExpr[Range[time.Time]] {
 	return Cast[Range[time.Time]](quotedLitNode("empty"), TypeTSRange)
 }
 
-func TSTZRange(lo, hi ast.Node, bounds ...string) deform.ScalarExpr[Range[time.Time]] {
+func TSTZRange(lo, hi deform.Node, bounds ...string) deform.ScalarExpr[Range[time.Time]] {
 	return rangeConstructor[time.Time]("TSTZRANGE", lo, hi, bounds)
 }
 
@@ -134,7 +134,7 @@ func TSTZRangeEmpty() deform.ScalarExpr[Range[time.Time]] {
 	return Cast[Range[time.Time]](quotedLitNode("empty"), TypeTSTZRange)
 }
 
-func DateRange(lo, hi ast.Node, bounds ...string) deform.ScalarExpr[Range[Date]] {
+func DateRange(lo, hi deform.Node, bounds ...string) deform.ScalarExpr[Range[Date]] {
 	return rangeConstructor[Date]("DATERANGE", lo, hi, bounds)
 }
 
@@ -174,39 +174,39 @@ func DateMultirange(ranges ...deform.Expr[Range[Date]]) deform.ScalarExpr[Multir
 // Range & Multirange Operators
 // ---------------------------------------------------------------------------
 
-func RangeContainsElem(r, elem ast.Node) deform.BoolExpr {
+func RangeContainsElem(r, elem deform.Node) deform.BoolExpr {
 	return boolOpExpr("@>", r, elem)
 }
 
-func RangeContains(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeContains(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("@>", lhs, rhs)
 }
 
-func RangeContainedBy(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeContainedBy(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("<@", lhs, rhs)
 }
 
-func RangeOverlaps(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeOverlaps(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("&&", lhs, rhs)
 }
 
-func RangeLeftOf(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeLeftOf(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("<<", lhs, rhs)
 }
 
-func RangeRightOf(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeRightOf(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr(">>", lhs, rhs)
 }
 
-func RangeDoesNotExtendRight(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeDoesNotExtendRight(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("&<", lhs, rhs)
 }
 
-func RangeDoesNotExtendLeft(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeDoesNotExtendLeft(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("&>", lhs, rhs)
 }
 
-func RangeAdjacent(lhs, rhs ast.Node) deform.BoolExpr {
+func RangeAdjacent(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("-|-", lhs, rhs)
 }
 

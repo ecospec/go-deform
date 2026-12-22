@@ -13,47 +13,47 @@ import (
 // Network / Inet / CIDR / MacAddr Functions & Operators
 // ---------------------------------------------------------------------------
 
-func InetAbbrev(addr ast.Node) deform.ScalarExpr[string] {
+func InetAbbrev(addr deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("ABBREV", sanitizeASTNode(addr))
 }
 
-func InetBroadcast(addr ast.Node) deform.ScalarExpr[Inet] {
+func InetBroadcast(addr deform.Node) deform.ScalarExpr[Inet] {
 	return funcExpr[Inet]("BROADCAST", sanitizeASTNode(addr))
 }
 
-func InetFamily(addr ast.Node) deform.ScalarExpr[int64] {
+func InetFamily(addr deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("FAMILY", sanitizeASTNode(addr))
 }
 
-func InetHost(addr ast.Node) deform.ScalarExpr[string] {
+func InetHost(addr deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("HOST", sanitizeASTNode(addr))
 }
 
-func InetHostmask(addr ast.Node) deform.ScalarExpr[Inet] {
+func InetHostmask(addr deform.Node) deform.ScalarExpr[Inet] {
 	return funcExpr[Inet]("HOSTMASK", sanitizeASTNode(addr))
 }
 
-func InetMasklen(addr ast.Node) deform.ScalarExpr[int64] {
+func InetMasklen(addr deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("MASKLEN", sanitizeASTNode(addr))
 }
 
-func InetNetmask(addr ast.Node) deform.ScalarExpr[Inet] {
+func InetNetmask(addr deform.Node) deform.ScalarExpr[Inet] {
 	return funcExpr[Inet]("NETMASK", sanitizeASTNode(addr))
 }
 
-func InetNetwork(addr ast.Node) deform.ScalarExpr[CIDR] {
+func InetNetwork(addr deform.Node) deform.ScalarExpr[CIDR] {
 	return funcExpr[CIDR]("NETWORK", sanitizeASTNode(addr))
 }
 
-func InetSetMasklen(addr, masklen ast.Node) deform.ScalarExpr[Inet] {
+func InetSetMasklen(addr, masklen deform.Node) deform.ScalarExpr[Inet] {
 	return funcExpr[Inet]("SET_MASKLEN", sanitizeASTNode(addr), sanitizeASTNode(masklen))
 }
 
-func InetSameFamily(a, b ast.Node) deform.BoolExpr {
+func InetSameFamily(a, b deform.Node) deform.BoolExpr {
 	return funcBool("INET_SAME_FAMILY", sanitizeASTNode(a), sanitizeASTNode(b))
 }
 
-func InetMerge(a, b ast.Node) deform.ScalarExpr[CIDR] {
+func InetMerge(a, b deform.Node) deform.ScalarExpr[CIDR] {
 	return funcExpr[CIDR]("INET_MERGE", sanitizeASTNode(a), sanitizeASTNode(b))
 }
 
@@ -65,23 +65,23 @@ func MacTrunc(mac deform.Expr[MacAddr]) deform.ScalarExpr[MacAddr] {
 	return funcExpr[MacAddr]("TRUNC", unwrapExpr(mac))
 }
 
-func InetContainedBy(lhs, rhs ast.Node) deform.BoolExpr {
+func InetContainedBy(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("<<", lhs, rhs)
 }
 
-func InetContainedByOrEq(lhs, rhs ast.Node) deform.BoolExpr {
+func InetContainedByOrEq(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("<<=", lhs, rhs)
 }
 
-func InetContains(lhs, rhs ast.Node) deform.BoolExpr {
+func InetContains(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr(">>", lhs, rhs)
 }
 
-func InetContainsOrEq(lhs, rhs ast.Node) deform.BoolExpr {
+func InetContainsOrEq(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr(">>=", lhs, rhs)
 }
 
-func InetOverlaps(lhs, rhs ast.Node) deform.BoolExpr {
+func InetOverlaps(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("&&", lhs, rhs)
 }
 
@@ -89,11 +89,11 @@ func InetBitNot[V any](addr deform.Expr[V]) deform.ScalarExpr[V] {
 	return prefixOpExpr[V]("~", unwrapExpr(addr))
 }
 
-func InetBitAnd[V any](lhs, rhs ast.Node) deform.ScalarExpr[V] {
+func InetBitAnd[V any](lhs, rhs deform.Node) deform.ScalarExpr[V] {
 	return opExpr[V]("&", lhs, rhs)
 }
 
-func InetBitOr[V any](lhs, rhs ast.Node) deform.ScalarExpr[V] {
+func InetBitOr[V any](lhs, rhs deform.Node) deform.ScalarExpr[V] {
 	return opExpr[V]("|", lhs, rhs)
 }
 
@@ -101,11 +101,11 @@ func InetBitOr[V any](lhs, rhs ast.Node) deform.ScalarExpr[V] {
 // Geometric Functions, Constructors & Operators
 // ---------------------------------------------------------------------------
 
-func GeoArea(g ast.Node) deform.ScalarExpr[float64] {
+func GeoArea(g deform.Node) deform.ScalarExpr[float64] {
 	return funcExpr[float64]("AREA", sanitizeASTNode(g))
 }
 
-func GeoCenter(g ast.Node) deform.ScalarExpr[Point] {
+func GeoCenter(g deform.Node) deform.ScalarExpr[Point] {
 	return funcExpr[Point]("CENTER", sanitizeASTNode(g))
 }
 
@@ -129,7 +129,7 @@ func GeoIsOpen(p deform.Expr[Path]) deform.BoolExpr {
 	return funcBool("ISOPEN", unwrapExpr(p))
 }
 
-func GeoNPoints(g ast.Node) deform.ScalarExpr[int64] {
+func GeoNPoints(g deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("NPOINTS", sanitizeASTNode(g))
 }
 
@@ -173,26 +173,26 @@ func MakePoint(x, y deform.Expr[float64]) deform.ScalarExpr[Point] {
 	return funcExpr[Point]("POINT", unwrapExpr(x), unwrapExpr(y))
 }
 
-func MakePolygon(args ...ast.Node) deform.ScalarExpr[Polygon] {
+func MakePolygon(args ...deform.Node) deform.ScalarExpr[Polygon] {
 	if len(args) < 1 || len(args) > 2 {
 		return errorExpr[Polygon](fmt.Errorf("pg: MakePolygon requires 1 or 2 arguments, got %d", len(args)))
 	}
 	return funcExpr[Polygon]("POLYGON", args...)
 }
 
-func GeoDistance(a, b ast.Node) deform.ScalarExpr[float64] {
+func GeoDistance(a, b deform.Node) deform.ScalarExpr[float64] {
 	return opExpr[float64]("<->", a, b)
 }
 
-func GeoContains(a, b ast.Node) deform.BoolExpr {
+func GeoContains(a, b deform.Node) deform.BoolExpr {
 	return boolOpExpr("@>", a, b)
 }
 
-func GeoContainedBy(a, b ast.Node) deform.BoolExpr {
+func GeoContainedBy(a, b deform.Node) deform.BoolExpr {
 	return boolOpExpr("<@", a, b)
 }
 
-func GeoSame(a, b ast.Node) deform.BoolExpr {
+func GeoSame(a, b deform.Node) deform.BoolExpr {
 	return boolOpExpr("~=", a, b)
 }
 
@@ -203,11 +203,11 @@ func GeoSame(a, b ast.Node) deform.BoolExpr {
 // XMLAttr represents a named XML attribute or forest field (expr AS "name").
 type XMLAttr struct {
 	Name string
-	Val  ast.Node
+	Val  deform.Node
 }
 
 // XMLElement emits XMLELEMENT(NAME "name" [, XMLATTRIBUTES(...)] [, content...]).
-func XMLElement(name string, attrs []XMLAttr, content ...ast.Node) deform.ScalarExpr[XML] {
+func XMLElement(name string, attrs []XMLAttr, content ...deform.Node) deform.ScalarExpr[XML] {
 	if err := validatePGIdent(name); err != nil {
 		return errorExpr[XML](fmt.Errorf("pg: invalid XMLElement name: %w", err))
 	}
@@ -242,7 +242,7 @@ func XMLElement(name string, attrs []XMLAttr, content ...ast.Node) deform.Scalar
 					if i > 0 {
 						w.WriteString(", ")
 					}
-					if err := deform.AppendNode(w, a.Val); err != nil {
+					if err := appendNode(w, a.Val); err != nil {
 						return err
 					}
 					w.WriteString(" AS ")
@@ -252,7 +252,7 @@ func XMLElement(name string, attrs []XMLAttr, content ...ast.Node) deform.Scalar
 			}
 			for _, c := range cleanContent {
 				w.WriteString(", ")
-				if err := deform.AppendNode(w, c); err != nil {
+				if err := appendNode(w, c); err != nil {
 					return err
 				}
 			}
@@ -289,7 +289,7 @@ func XMLForest(fields ...XMLAttr) deform.ScalarExpr[XML] {
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				if err := deform.AppendNode(w, f.Val); err != nil {
+				if err := appendNode(w, f.Val); err != nil {
 					return err
 				}
 				w.WriteString(" AS ")
@@ -334,7 +334,7 @@ func XMLPI(name string, content ...deform.Expr[string]) deform.ScalarExpr[XML] {
 			w.Dialect().WriteIdent(w, name)
 			if cc != nil {
 				w.WriteString(", ")
-				if err := deform.AppendNode(w, cc); err != nil {
+				if err := appendNode(w, cc); err != nil {
 					return err
 				}
 			}
@@ -369,7 +369,7 @@ func XMLRoot(xml deform.Expr[XML], version string, standalone ...string) deform.
 		children: []ast.Node{cx},
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("XMLROOT(")
-			if err := deform.AppendNode(w, cx); err != nil {
+			if err := appendNode(w, cx); err != nil {
 				return err
 			}
 			w.WriteString(", VERSION ")
@@ -415,7 +415,7 @@ func XMLParse(kind string, content deform.Expr[string]) deform.ScalarExpr[XML] {
 			w.WriteString("XMLPARSE(")
 			w.WriteString(validKind)
 			w.WriteByte(' ')
-			if err := deform.AppendNode(w, cc); err != nil {
+			if err := appendNode(w, cc); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -443,7 +443,7 @@ func XMLSerialize(kind string, xml deform.Expr[XML], pgType Type) deform.ScalarE
 			w.WriteString("XMLSERIALIZE(")
 			w.WriteString(validKind)
 			w.WriteByte(' ')
-			if err := deform.AppendNode(w, cx); err != nil {
+			if err := appendNode(w, cx); err != nil {
 				return err
 			}
 			w.WriteString(" AS ")
@@ -462,11 +462,11 @@ func XMLExists(xpath deform.Expr[string], xml deform.Expr[XML]) deform.BoolExpr 
 		children: []ast.Node{cp, cx},
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("XMLEXISTS(")
-			if err := deform.AppendNode(w, cp); err != nil {
+			if err := appendNode(w, cp); err != nil {
 				return err
 			}
 			w.WriteString(" PASSING BY REF ")
-			if err := deform.AppendNode(w, cx); err != nil {
+			if err := appendNode(w, cx); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -475,7 +475,7 @@ func XMLExists(xpath deform.Expr[string], xml deform.Expr[XML]) deform.BoolExpr 
 	})
 }
 
-func XPath(xpath deform.Expr[string], xml deform.Expr[XML], ns ...ast.Node) deform.ScalarExpr[Array[XML]] {
+func XPath(xpath deform.Expr[string], xml deform.Expr[XML], ns ...deform.Node) deform.ScalarExpr[Array[XML]] {
 	if len(ns) > 1 {
 		return errorExpr[Array[XML]](fmt.Errorf("pg: XPath accepts at most 1 namespace array argument"))
 	}
@@ -486,7 +486,7 @@ func XPath(xpath deform.Expr[string], xml deform.Expr[XML], ns ...ast.Node) defo
 	return funcExpr[Array[XML]]("XPATH", args...)
 }
 
-func XPathExists(xpath deform.Expr[string], xml deform.Expr[XML], ns ...ast.Node) deform.BoolExpr {
+func XPathExists(xpath deform.Expr[string], xml deform.Expr[XML], ns ...deform.Node) deform.BoolExpr {
 	if len(ns) > 1 {
 		return errorBool(fmt.Errorf("pg: XPathExists accepts at most 1 namespace array argument"))
 	}
@@ -641,7 +641,7 @@ func XMLTableCol(name string, pgType Type, path string, opts ...XMLTableColOptio
 			}
 			if cfg.hasDef {
 				w.WriteString(" DEFAULT ")
-				if err := deform.AppendNode(w, cfg.defNode); err != nil {
+				if err := appendNode(w, cfg.defNode); err != nil {
 					return err
 				}
 			}
@@ -742,15 +742,15 @@ func XMLPassingByValue() XMLTableOption {
 // XMLTable builds a PostgreSQL XMLTABLE(...) AS "<alias>" TableSource.
 // rowXPath and namespace URIs/column PATHs are escaped as single-quoted SQL literals;
 // PASSING values bind via $N when passed as Go values or deform.Val.
-func XMLTable(alias string, rowXPath string, xmlExpr ast.Node, cols []XMLTableColumn, opts ...XMLTableOption) deform.TableSource {
+func XMLTable(alias string, rowXPath string, xmlExpr deform.Node, cols []XMLTableColumn, opts ...XMLTableOption) deform.TableSource {
 	if err := validatePGIdent(alias); err != nil {
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: invalid XMLTable alias: %w", err)))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: invalid XMLTable alias: %w", err)))
 	}
 	if strings.IndexByte(rowXPath, 0) >= 0 {
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable rowXPath cannot contain NUL byte")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable rowXPath cannot contain NUL byte")))
 	}
 	if len(cols) == 0 {
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable requires at least one column")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable requires at least one column")))
 	}
 	var cfg xmlTableConfig
 	for _, opt := range opts {
@@ -759,18 +759,18 @@ func XMLTable(alias string, rowXPath string, xmlExpr ast.Node, cols []XMLTableCo
 		}
 	}
 	if cfg.err != nil {
-		return deform.TableSourceFromNode(alias, errorASTNode(cfg.err))
+		return tableSourceFromNode(alias, errorASTNode(cfg.err))
 	}
 	var docNode ast.Node
 	switch {
 	case xmlExpr != nil && cfg.passingSet:
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable cannot specify both xmlExpr and XMLPassing")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable cannot specify both xmlExpr and XMLPassing")))
 	case xmlExpr != nil:
 		docNode = sanitizeASTNode(xmlExpr)
 	case cfg.passingSet:
 		docNode = cfg.passingVal
 	default:
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable requires an XML document expression")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: XMLTable requires an XML document expression")))
 	}
 
 	clonedCols := slices.Clone(cols)
@@ -778,15 +778,15 @@ func XMLTable(alias string, rowXPath string, xmlExpr ast.Node, cols []XMLTableCo
 	colKeys := make([]any, len(clonedCols))
 	for i, c := range clonedCols {
 		if c.err != nil {
-			return deform.TableSourceFromNode(alias, errorASTNode(c.err))
+			return tableSourceFromNode(alias, errorASTNode(c.err))
 		}
 		if c.appendFn == nil {
-			return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: uninitialized XMLTable column")))
+			return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: uninitialized XMLTable column")))
 		}
 		children = append(children, c.children...)
 		colKeys[i] = c.key
 	}
-	return deform.TableSourceFromNode(alias, &customASTNode{
+	return tableSourceFromNode(alias, &customASTNode{
 		kind:     "xml_table",
 		key:      [5]any{alias, rowXPath, cfg.namespaces, cfg.byClause, colKeys},
 		children: children,
@@ -824,7 +824,7 @@ func XMLTable(alias string, rowXPath string, xmlExpr ast.Node, cols []XMLTableCo
 				w.WriteString(cfg.byClause)
 				w.WriteByte(' ')
 			}
-			if err := deform.AppendNode(w, docNode); err != nil {
+			if err := appendNode(w, docNode); err != nil {
 				return err
 			}
 			w.WriteString(" COLUMNS ")

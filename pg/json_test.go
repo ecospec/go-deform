@@ -68,7 +68,7 @@ func TestClassicJSONFunctionsAndOperators(t *testing.T) {
 		r.Get(pg.JSONDeleteKeys(jsonTable.Data, []string{"x", "y"}))
 		r.Get(pg.JSONDeletePath(jsonTable.Data, []string{"a", "b"}))
 		return struct{}{}
-	}).From(jsonTable).Where(pg.And(
+	}).From(jsonTable).Where(deform.And(
 		pg.JSONBPathExists(jsonTable.Data, pg.TypedVal("$.active", pg.TypeJSONPath)),
 		pg.JSONBPathMatch(jsonTable.Data, pg.TypedVal("$.score > 10", pg.TypeJSONPath)),
 		pg.JSONBPathExistsTZ(jsonTable.Data, pg.TypedVal("$.ts", pg.TypeJSONPath)),
@@ -321,7 +321,7 @@ func TestJSON_AggregateAwareAndSameOrder(t *testing.T) {
 		r.Get(pg.JSONDeleteKeys(jsonTable.Data, keys))
 		r.Get(pg.JSONDeletePath(jsonTable.Data, path))
 		return struct{}{}
-	}).From(jsonTable).Where(pg.And(
+	}).From(jsonTable).Where(deform.And(
 		pg.JSONHasAnyKey(jsonTable.Data, keys),
 		pg.JSONHasAllKeys(jsonTable.Data, keys),
 	))

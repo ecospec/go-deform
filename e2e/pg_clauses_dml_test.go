@@ -129,7 +129,7 @@ func TestPG17_18_CTEsAndRecursiveSearchCycle(t *testing.T) {
 		matIDs, err := env.Client.With(matSub, notMatSub).
 			SelectCol(mID).
 			From(matSub).
-			Where(mName.Neq("none"), pg.NotInSub(mID, deform.SelectCol(nmID).From(notMatSub))).
+			Where(mName.Neq("none"), mID.NotInSub(deform.SelectCol(nmID).From(notMatSub))).
 			OrderBy(mID.Asc()).
 			All(ctx)
 		if err != nil || !reflect.DeepEqual(matIDs, []int64{1, 2}) {

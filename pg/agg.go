@@ -57,61 +57,61 @@ func CovarSamp[Y, X any](y deform.Expr[Y], x deform.Expr[X]) deform.AggExpr[floa
 	return deform.NewAggExpr[float64]("COVAR_SAMP", unwrapExpr(y), unwrapExpr(x))
 }
 
-func JSONAgg(expr ast.Node) deform.AggExpr[RawJSON] {
+func JSONAgg(expr deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSON_AGG", sanitizeASTNode(expr))
 }
 
-func JSONAggStrict(expr ast.Node) deform.AggExpr[RawJSON] {
+func JSONAggStrict(expr deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSON_AGG_STRICT", sanitizeASTNode(expr))
 }
 
-func JSONBAgg(expr ast.Node) deform.AggExpr[RawJSON] {
+func JSONBAgg(expr deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSONB_AGG", sanitizeASTNode(expr))
 }
 
-func JSONBAggStrict(expr ast.Node) deform.AggExpr[RawJSON] {
+func JSONBAggStrict(expr deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSONB_AGG_STRICT", sanitizeASTNode(expr))
 }
 
-func JSONObjectAgg(key, val ast.Node) deform.AggExpr[RawJSON] {
+func JSONObjectAgg(key, val deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSON_OBJECT_AGG", sanitizeASTNode(key), sanitizeASTNode(val))
 }
 
-func JSONObjectAggStrict(key, val ast.Node) deform.AggExpr[RawJSON] {
+func JSONObjectAggStrict(key, val deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSON_OBJECT_AGG_STRICT", sanitizeASTNode(key), sanitizeASTNode(val))
 }
 
-func JSONBObjectAgg(key, val ast.Node) deform.AggExpr[RawJSON] {
+func JSONBObjectAgg(key, val deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSONB_OBJECT_AGG", sanitizeASTNode(key), sanitizeASTNode(val))
 }
 
-func JSONBObjectAggStrict(key, val ast.Node) deform.AggExpr[RawJSON] {
+func JSONBObjectAggStrict(key, val deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSONB_OBJECT_AGG_STRICT", sanitizeASTNode(key), sanitizeASTNode(val))
 }
 
 // JSONArrayAgg emits PostgreSQL 17 SQL/JSON JSON_ARRAYAGG(expr).
-func JSONArrayAgg(expr ast.Node) deform.AggExpr[RawJSON] {
+func JSONArrayAgg(expr deform.Node) deform.AggExpr[RawJSON] {
 	return deform.NewAggExpr[RawJSON]("JSON_ARRAYAGG", sanitizeASTNode(expr))
 }
 
 // JSONObjectAggSQL emits PostgreSQL 17 SQL/JSON JSON_OBJECTAGG(key VALUE val).
-func JSONObjectAggSQL(key, val ast.Node) deform.AggExpr[RawJSON] {
+func JSONObjectAggSQL(key, val deform.Node) deform.AggExpr[RawJSON] {
 	ck, cv := sanitizeASTNode(key), sanitizeASTNode(val)
 	kv := &customASTNode{
 		kind:     "json_objectagg_kv",
 		children: []ast.Node{ck, cv},
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, ck); err != nil {
+			if err := appendOperand(w, ck); err != nil {
 				return err
 			}
 			w.WriteString(" VALUE ")
-			return deform.AppendNode(w, cv)
+			return appendNode(w, cv)
 		},
 	}
 	return deform.NewAggExpr[RawJSON]("JSON_OBJECTAGG", kv)
 }
 
-func RangeAgg[T any](expr ast.Node) deform.AggExpr[Multirange[T]] {
+func RangeAgg[T any](expr deform.Node) deform.AggExpr[Multirange[T]] {
 	return deform.NewAggExpr[Multirange[T]]("RANGE_AGG", sanitizeASTNode(expr))
 }
 
@@ -202,9 +202,17 @@ func Mode[V any]() ModeAgg[V] {
 	return ModeAgg[V]{}
 }
 
+func isNoOpCond(cond deform.BoolExpr) bool {
+	switch cond.(type) {
+	case deform.NoOpCond, *deform.NoOpCond:
+		return true
+	}
+	return false
+}
+
 // Filter attaches a FILTER (WHERE ...) predicate to MODE().
 func (m ModeAgg[V]) Filter(cond deform.BoolExpr) ModeAgg[V] {
-	if _, isNoOp := cond.(deform.NoOpCond); isNoOp {
+	if isNoOpCond(cond) {
 		return ModeAgg[V]{}
 	}
 	return ModeAgg[V]{filter: cond}
@@ -241,17 +249,15 @@ func (n *modeWithinNode) AppendSQL(w *ast.Writer) error {
 		}
 	}
 	w.WriteByte(')')
-	if n.filter != nil {
-		if _, isNoOp := n.filter.(deform.NoOpCond); !isNoOp {
-			if !w.Dialect().SupportsFilterClause() {
-				return deform.ErrUnsupportedByDialect
-			}
-			w.WriteString(" FILTER (WHERE ")
-			if err := deform.AppendNode(w, n.filter); err != nil {
-				return err
-			}
-			w.WriteByte(')')
+	if n.filter != nil && !isNoOpCond(n.filter) {
+		if !w.Dialect().SupportsFilterClause() {
+			return deform.ErrUnsupportedByDialect
 		}
+		w.WriteString(" FILTER (WHERE ")
+		if err := appendNode(w, n.filter); err != nil {
+			return err
+		}
+		w.WriteByte(')')
 	}
 	return nil
 }
@@ -288,22 +294,22 @@ func PercentileDiscArray[V any](fractions deform.Expr[Array[float64]]) deform.Ag
 }
 
 // RankWithin emits RANK(args...) for use with .WithinGroup(orders...).
-func RankWithin(args ...ast.Node) deform.AggExpr[int64] {
+func RankWithin(args ...deform.Node) deform.AggExpr[int64] {
 	return deform.NewAggExpr[int64]("RANK", args...)
 }
 
 // DenseRankWithin emits DENSE_RANK(args...) for use with .WithinGroup(orders...).
-func DenseRankWithin(args ...ast.Node) deform.AggExpr[int64] {
+func DenseRankWithin(args ...deform.Node) deform.AggExpr[int64] {
 	return deform.NewAggExpr[int64]("DENSE_RANK", args...)
 }
 
 // PercentRankWithin emits PERCENT_RANK(args...) for use with .WithinGroup(orders...).
-func PercentRankWithin(args ...ast.Node) deform.AggExpr[float64] {
+func PercentRankWithin(args ...deform.Node) deform.AggExpr[float64] {
 	return deform.NewAggExpr[float64]("PERCENT_RANK", args...)
 }
 
 // CumeDistWithin emits CUME_DIST(args...) for use with .WithinGroup(orders...).
-func CumeDistWithin(args ...ast.Node) deform.AggExpr[float64] {
+func CumeDistWithin(args ...deform.Node) deform.AggExpr[float64] {
 	return deform.NewAggExpr[float64]("CUME_DIST", args...)
 }
 
@@ -312,7 +318,7 @@ func CumeDistWithin(args ...ast.Node) deform.AggExpr[float64] {
 // ---------------------------------------------------------------------------
 
 // Grouping emits GROUPING(expr1, ...) returning the bitmask of ungrouped columns.
-func Grouping(exprs ...ast.Node) deform.ScalarExpr[int64] {
+func Grouping(exprs ...deform.Node) deform.ScalarExpr[int64] {
 	if len(exprs) == 0 {
 		return errorExpr[int64](fmt.Errorf("pg: GROUPING requires at least one expression"))
 	}
@@ -320,7 +326,7 @@ func Grouping(exprs ...ast.Node) deform.ScalarExpr[int64] {
 }
 
 // GroupingSets emits GROUPING SETS ((...), (...), ()) for SelectQuery.GroupBy.
-func GroupingSets(sets ...[]ast.Node) deform.ScalarExpr[any] {
+func GroupingSets(sets ...[]deform.Node) deform.ScalarExpr[any] {
 	if len(sets) == 0 {
 		return errorExpr[any](fmt.Errorf("pg: GroupingSets requires at least one set"))
 	}
@@ -357,7 +363,7 @@ func GroupingSets(sets ...[]ast.Node) deform.ScalarExpr[any] {
 					if j > 0 {
 						w.WriteString(", ")
 					}
-					if err := deform.AppendNode(w, expr); err != nil {
+					if err := appendNode(w, expr); err != nil {
 						return err
 					}
 				}
@@ -390,7 +396,7 @@ func groupingCallNode(kw string, exprs []ast.Node) deform.ScalarExpr[any] {
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				if err := deform.AppendNode(w, e); err != nil {
+				if err := appendNode(w, e); err != nil {
 					return err
 				}
 			}
@@ -401,11 +407,11 @@ func groupingCallNode(kw string, exprs []ast.Node) deform.ScalarExpr[any] {
 }
 
 // Rollup emits ROLLUP(expr1, ...) for SelectQuery.GroupBy.
-func Rollup(exprs ...ast.Node) deform.ScalarExpr[any] {
+func Rollup(exprs ...deform.Node) deform.ScalarExpr[any] {
 	return groupingCallNode("ROLLUP", exprs)
 }
 
 // Cube emits CUBE(expr1, ...) for SelectQuery.GroupBy.
-func Cube(exprs ...ast.Node) deform.ScalarExpr[any] {
+func Cube(exprs ...deform.Node) deform.ScalarExpr[any] {
 	return groupingCallNode("CUBE", exprs)
 }

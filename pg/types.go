@@ -19,6 +19,7 @@ import (
 
 	"github.com/ecospec/go-deform"
 	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/pgbridge"
 )
 
 // ---------------------------------------------------------------------------
@@ -62,11 +63,23 @@ func sanitizeASTNode(n ast.Node) ast.Node {
 	if n == nil {
 		return errorASTNode(errNilNode)
 	}
-	return deform.SanitizeNode(n)
+	return pgbridge.SanitizeNode(n)
 }
 
 func unwrapExpr[V any](e deform.Expr[V]) ast.Node {
-	return deform.UnwrapExprNode(e)
+	return pgbridge.UnwrapNode(e)
+}
+
+func appendNode(w *ast.Writer, n ast.Node) error {
+	return pgbridge.AppendNode(w, n)
+}
+
+func appendOperand(w *ast.Writer, n ast.Node) error {
+	return pgbridge.AppendOperand(w, n)
+}
+
+func tableSourceFromNode(name string, n ast.Node) deform.TableSource {
+	return pgbridge.TableSourceFromNode(name, n).(deform.TableSource)
 }
 
 func unwrapExprs[V any](exprs []deform.Expr[V]) []ast.Node {
@@ -78,12 +91,12 @@ func unwrapExprs[V any](exprs []deform.Expr[V]) []ast.Node {
 }
 
 func childContainsAggregate(n ast.Node, dialectName string) bool {
-	return deform.HasAggregateNode(n, dialectName)
+	return pgbridge.HasAggregateNode(n, dialectName)
 }
 
 func childrenContainAggregate(nodes []ast.Node, dialectName string) bool {
 	for _, n := range nodes {
-		if deform.HasAggregateNode(n, dialectName) {
+		if pgbridge.HasAggregateNode(n, dialectName) {
 			return true
 		}
 	}
@@ -98,7 +111,7 @@ func sameArgValue(a, b any) bool {
 }
 
 func sameOrderChild(a, b ast.Node) bool {
-	return deform.SameOrder(a, b)
+	return pgbridge.SameOrder(a, b)
 }
 
 func sameOrderSlice(a, b []ast.Node) bool {
@@ -133,7 +146,7 @@ func (n *funcASTNode) AppendSQL(w *ast.Writer) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		if err := deform.AppendNode(w, arg); err != nil {
+		if err := appendNode(w, arg); err != nil {
 			return err
 		}
 	}
@@ -184,13 +197,13 @@ func (n *opASTNode) AppendSQL(w *ast.Writer) error {
 	if n.err != nil {
 		return n.err
 	}
-	if err := deform.AppendOperand(w, n.lhs); err != nil {
+	if err := appendOperand(w, n.lhs); err != nil {
 		return err
 	}
 	w.WriteByte(' ')
 	w.WriteString(n.op)
 	w.WriteByte(' ')
-	return deform.AppendOperand(w, n.rhs)
+	return appendOperand(w, n.rhs)
 }
 
 func (n *opASTNode) AppendOperandSQL(w *ast.Writer) error {
@@ -247,7 +260,7 @@ func (n *prefixASTNode) AppendSQL(w *ast.Writer) error {
 		return errNilNode
 	}
 	w.WriteString(n.op)
-	return deform.AppendOperand(w, n.rhs)
+	return appendOperand(w, n.rhs)
 }
 
 func (n *prefixASTNode) AppendOperandSQL(w *ast.Writer) error {
@@ -289,7 +302,7 @@ func (n *postfixASTNode) AppendSQL(w *ast.Writer) error {
 	if n == nil {
 		return errNilNode
 	}
-	if err := deform.AppendOperand(w, n.lhs); err != nil {
+	if err := appendOperand(w, n.lhs); err != nil {
 		return err
 	}
 	w.WriteString(n.suffix)
@@ -535,229 +548,20 @@ func CustomType(name string) Type {
 }
 
 func validatePGType(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", fmt.Errorf("%w: empty type name", errInvalidType)
-	}
-	if strings.IndexByte(s, 0) >= 0 {
-		return "", fmt.Errorf("%w: NUL byte in type name", errInvalidType)
-	}
-	if strings.ContainsAny(s, "';\\`\n\r\t#$") || strings.Contains(s, "--") || strings.Contains(s, "/*") || strings.Contains(s, "*/") {
-		return "", fmt.Errorf("%w: disallowed token in %q", errInvalidType, raw)
-	}
-	// Strip trailing array bounds: [] or [N]
-	base := s
-	for strings.HasSuffix(base, "]") {
-		open := strings.LastIndexByte(base, '[')
-		if open < 0 {
-			return "", fmt.Errorf("%w: unmatched ']' in %q", errInvalidType, raw)
-		}
-		inner := base[open+1 : len(base)-1]
-		if inner != "" && !isAllDigits(inner) {
-			return "", fmt.Errorf("%w: invalid array bound %q in %q", errInvalidType, inner, raw)
-		}
-		base = strings.TrimSpace(base[:open])
-	}
-	if base == "" || strings.ContainsAny(base, "[]") {
-		return "", fmt.Errorf("%w: invalid base type in %q", errInvalidType, raw)
-	}
-	if !isValidPGBaseType(base) {
-		return "", fmt.Errorf("%w: unsupported or malformed type %q", errInvalidType, raw)
+	s, err := ast.ValidateSQLType(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errInvalidType, err)
 	}
 	return s, nil
 }
 
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isValidTypeParams(paramStr string, maxArgs int) bool {
-	if paramStr == "" {
-		return false
-	}
-	parts := strings.Split(paramStr, ",")
-	if len(parts) > maxArgs {
-		return false
-	}
-	for i, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return false
-		}
-		// Allow optional leading '-' only on numeric scale (second arg).
-		if i == 1 && strings.HasPrefix(p, "-") {
-			p = p[1:]
-		}
-		if !isAllDigits(p) {
-			return false
-		}
-	}
-	return true
-}
-
-func isValidUnquotedTypeIdent(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
-		isDigit := c >= '0' && c <= '9'
-		if !(isLetter || (i > 0 && isDigit)) {
-			return false
-		}
-	}
-	return true
-}
-
-func parseTypeIdentSegment(s string) (rest string, ok bool) {
-	if s == "" {
-		return "", false
-	}
-	if s[0] == '"' {
-		i := 1
-		for i < len(s) {
-			if s[i] == '"' {
-				if i+1 < len(s) && s[i+1] == '"' {
-					i += 2
-					continue
-				}
-				if i == 1 {
-					return "", false
-				}
-				return s[i+1:], true
-			}
-			i++
-		}
-		return "", false
-	}
-	i := 0
-	for i < len(s) && s[i] != '.' && s[i] != '(' && s[i] != ' ' {
-		i++
-	}
-	if !isValidUnquotedTypeIdent(s[:i]) {
-		return "", false
-	}
-	return s[i:], true
-}
-
-func collapseSpacesLower(s string) string {
-	fields := strings.Fields(strings.ToLower(s))
-	return strings.Join(fields, " ")
-}
-
-func isValidPGBaseType(base string) bool {
-	// Check multi-word standard SQL/PostgreSQL types (with optional precision/tz).
-	norm := collapseSpacesLower(base)
-	if norm == "double precision" {
-		return true
-	}
-	for _, prefix := range []string{"character varying", "character", "bit varying"} {
-		if norm == prefix {
-			return true
-		}
-		if strings.HasPrefix(norm, prefix+"(") || strings.HasPrefix(norm, prefix+" (") {
-			open := strings.IndexByte(norm, '(')
-			closeIdx := strings.LastIndexByte(norm, ')')
-			if closeIdx == len(norm)-1 && isValidTypeParams(norm[open+1:closeIdx], 1) {
-				return true
-			}
-			return false
-		}
-	}
-	for _, tzKw := range []string{"timestamptz", "timetz"} {
-		if norm == tzKw {
-			return true
-		}
-		if rest, ok := strings.CutPrefix(norm, tzKw); ok {
-			rest = strings.TrimSpace(rest)
-			if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
-				return isValidTypeParams(rest[1:len(rest)-1], 1)
-			}
-			if strings.HasPrefix(rest, "(") {
-				return false
-			}
-		}
-	}
-	for _, baseKw := range []string{"timestamp", "time"} {
-		if norm == baseKw {
-			return true
-		}
-		if rest, ok := strings.CutPrefix(norm, baseKw); ok && (rest[0] == '(' || rest[0] == ' ') {
-			rest = strings.TrimSpace(rest)
-			if strings.HasPrefix(rest, "(") {
-				closeIdx := strings.IndexByte(rest, ')')
-				if closeIdx < 0 || !isValidTypeParams(rest[1:closeIdx], 1) {
-					return false
-				}
-				rest = strings.TrimSpace(rest[closeIdx+1:])
-			}
-			return rest == "" || rest == "with time zone" || rest == "without time zone"
-		}
-	}
-	if norm == "interval" {
-		return true
-	}
-	if rest, ok := strings.CutPrefix(norm, "interval "); ok {
-		return isValidIntervalQualifier(rest)
-	}
-	if strings.HasPrefix(norm, "interval(") {
-		closeIdx := strings.IndexByte(norm, ')')
-		if closeIdx == len(norm)-1 && isValidTypeParams(norm[len("interval("):closeIdx], 1) {
-			return true
-		}
-		return false
-	}
-
-	// Single identifier or schema.ident with optional (p[, s]).
-	rest, ok := parseTypeIdentSegment(base)
-	if !ok {
-		return false
-	}
-	if strings.HasPrefix(rest, ".") {
-		rest, ok = parseTypeIdentSegment(rest[1:])
-		if !ok {
-			return false
-		}
-	}
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return true
-	}
-	if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
-		return isValidTypeParams(rest[1:len(rest)-1], 2)
-	}
-	return false
-}
-
-func isValidIntervalQualifier(q string) bool {
-	if open := strings.IndexByte(q, '('); open >= 0 {
-		closeIdx := strings.LastIndexByte(q, ')')
-		if closeIdx != len(q)-1 || !isValidTypeParams(q[open+1:closeIdx], 1) {
-			return false
-		}
-		field := strings.TrimSpace(q[:open])
-		return field == "second" || field == "day to second" || field == "hour to second" || field == "minute to second"
-	}
-	switch q {
-	case "year", "month", "day", "hour", "minute", "second",
-		"year to month", "day to hour", "day to minute", "day to second",
-		"hour to minute", "hour to second", "minute to second":
-		return true
-	}
-	return false
+func isValidUnquotedTypeIdent(s string) bool { return ast.IsValidUnquotedTypeIdent(s) }
+func parseTypeIdentSegment(s string) (string, bool) {
+	return ast.ParseTypeIdentSegment(s)
 }
 
 // Cast emits CAST(expr AS pgType).
-func Cast[Out any](expr ast.Node, pgType Type) deform.ScalarExpr[Out] {
+func Cast[Out any](expr deform.Node, pgType Type) deform.ScalarExpr[Out] {
 	cleanExpr := sanitizeASTNode(expr)
 	validType, err := validatePGType(string(pgType))
 	if err != nil {
@@ -770,7 +574,7 @@ func Cast[Out any](expr ast.Node, pgType Type) deform.ScalarExpr[Out] {
 		operandParen: false,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("CAST(")
-			if err := deform.AppendNode(w, cleanExpr); err != nil {
+			if err := appendNode(w, cleanExpr); err != nil {
 				return err
 			}
 			w.WriteString(" AS ")
@@ -782,7 +586,7 @@ func Cast[Out any](expr ast.Node, pgType Type) deform.ScalarExpr[Out] {
 }
 
 // CastColon emits (expr)::pgType using PostgreSQL cast operator syntax.
-func CastColon[Out any](expr ast.Node, pgType Type) deform.ScalarExpr[Out] {
+func CastColon[Out any](expr deform.Node, pgType Type) deform.ScalarExpr[Out] {
 	cleanExpr := sanitizeASTNode(expr)
 	validType, err := validatePGType(string(pgType))
 	if err != nil {
@@ -794,7 +598,7 @@ func CastColon[Out any](expr ast.Node, pgType Type) deform.ScalarExpr[Out] {
 		children:     []ast.Node{cleanExpr},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, cleanExpr); err != nil {
+			if err := appendOperand(w, cleanExpr); err != nil {
 				return err
 			}
 			w.WriteString("::")
@@ -3078,6 +2882,13 @@ func formatDriverValueForArray(v any) string {
 	case fmt.Stringer:
 		return quoteArrayTextElement(x.String())
 	default:
+		rv := reflect.ValueOf(v)
+		if rv.IsValid() && rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+			if rv.IsNil() {
+				return "NULL"
+			}
+			return quoteArrayTextElement(`\x` + hex.EncodeToString(rv.Bytes()))
+		}
 		return quoteArrayTextElement(fmt.Sprint(x))
 	}
 }
@@ -3336,8 +3147,11 @@ func (a *Array[T]) scanBinary(src []byte) error {
 	ndim := int(int32(binary.BigEndian.Uint32(src[0:4])))
 	_ = int32(binary.BigEndian.Uint32(src[4:8])) // hasNull
 	elemOID := binary.BigEndian.Uint32(src[8:12])
-	if ndim < 0 || ndim > 6 {
+	if ndim < 0 {
 		return fmt.Errorf("pg: invalid binary array dimensions %d", ndim)
+	}
+	if ndim > 1 {
+		return fmt.Errorf("pg: nested multidimensional array (ndim=%d) not supported by 1D Array[T]", ndim)
 	}
 	if ndim == 0 {
 		if len(src) != 12 {
@@ -3456,6 +3270,9 @@ func decodeBinaryArrayElem[T any](elemOID uint32, b []byte, dst *T) error {
 			return fmt.Errorf("invalid binary timestamp length %d", len(b))
 		}
 		usec := int64(binary.BigEndian.Uint64(b))
+		if usec == math.MaxInt64 || usec == math.MinInt64 {
+			return fmt.Errorf("pg: binary timestamp infinity/-infinity is not supported by time.Time")
+		}
 		val = pgMicrosToTime(usec)
 	case oidDate, oidInterval, oidNumeric, oidUUID, oidInet, oidCIDR, oidMacaddr, oidMacaddr8,
 		oidXML, oidTime, oidTimetz, oidBit, oidVarbit, oidPoint, oidLine, oidLseg, oidBox,
@@ -3476,9 +3293,12 @@ func scanValueInto[T any](dst *T, val any) error {
 		if sc, ok := any(dst).(sql.Scanner); ok {
 			return sc.Scan(nil)
 		}
-		var zero T
-		*dst = zero
-		return nil
+		rv := reflect.ValueOf(dst).Elem()
+		if rv.Kind() == reflect.Pointer {
+			rv.SetZero()
+			return nil
+		}
+		return fmt.Errorf("pg: cannot scan NULL array element into non-pointer %T", *dst)
 	}
 	// If T is a pointer type (e.g. *string, *int64), allocate when non-nil.
 	rv := reflect.ValueOf(dst).Elem()
@@ -3545,6 +3365,9 @@ func scanReflectInto(dstPtr any, val any) error {
 		if err != nil {
 			return err
 		}
+		if n < math.MinInt || n > math.MaxInt {
+			return fmt.Errorf("pg: value %d overflows int", n)
+		}
 		*d = int(n)
 		return nil
 	case *int16:
@@ -3552,12 +3375,18 @@ func scanReflectInto(dstPtr any, val any) error {
 		if err != nil {
 			return err
 		}
+		if n < math.MinInt16 || n > math.MaxInt16 {
+			return fmt.Errorf("pg: value %d overflows int16", n)
+		}
 		*d = int16(n)
 		return nil
 	case *int32:
 		n, err := toInt64(val)
 		if err != nil {
 			return err
+		}
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return fmt.Errorf("pg: value %d overflows int32", n)
 		}
 		*d = int32(n)
 		return nil
@@ -3573,15 +3402,34 @@ func scanReflectInto(dstPtr any, val any) error {
 		if err != nil {
 			return err
 		}
+		if n < 0 || n > math.MaxUint32 {
+			return fmt.Errorf("pg: value %d overflows uint32", n)
+		}
 		*d = uint32(n)
 		return nil
 	case *uint64:
-		n, err := toInt64(val)
-		if err != nil {
-			return err
+		switch v := val.(type) {
+		case uint64:
+			*d = v
+			return nil
+		case string:
+			u, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return err
+			}
+			*d = u
+			return nil
+		default:
+			n, err := toInt64(val)
+			if err != nil {
+				return err
+			}
+			if n < 0 {
+				return fmt.Errorf("pg: negative value %d overflows uint64", n)
+			}
+			*d = uint64(n)
+			return nil
 		}
-		*d = uint64(n)
-		return nil
 	case *float32:
 		f, err := toFloat64(val)
 		if err != nil {
@@ -4300,6 +4148,9 @@ func splitMultirangeElements(inner string) ([]string, error) {
 			c := inner[i]
 			if inQuote {
 				if c == '\\' {
+					if i+1 >= len(inner) {
+						return nil, fmt.Errorf("unterminated escape in multirange")
+					}
 					i += 2
 					continue
 				}
@@ -4324,6 +4175,9 @@ func splitMultirangeElements(inner string) ([]string, error) {
 				}
 			}
 			i++
+		}
+		if inQuote {
+			return nil, fmt.Errorf("unterminated quote in multirange")
 		}
 		parts = append(parts, strings.TrimSpace(inner[start:i]))
 	next:

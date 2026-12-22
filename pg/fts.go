@@ -47,7 +47,7 @@ func ToTSVector(doc deform.Expr[string]) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("TO_TSVECTOR", unwrapExpr(doc))
 }
 
-func ToTSVectorCfg(cfg ast.Node, doc deform.Expr[string]) deform.ScalarExpr[TSVector] {
+func ToTSVectorCfg(cfg deform.Node, doc deform.Expr[string]) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("TO_TSVECTOR", sanitizeASTNode(cfg), unwrapExpr(doc))
 }
 
@@ -55,7 +55,7 @@ func ToTSQuery(q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("TO_TSQUERY", unwrapExpr(q))
 }
 
-func ToTSQueryCfg(cfg ast.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
+func ToTSQueryCfg(cfg deform.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("TO_TSQUERY", sanitizeASTNode(cfg), unwrapExpr(q))
 }
 
@@ -63,7 +63,7 @@ func PlaintoTSQuery(q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("PLAINTO_TSQUERY", unwrapExpr(q))
 }
 
-func PlaintoTSQueryCfg(cfg ast.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
+func PlaintoTSQueryCfg(cfg deform.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("PLAINTO_TSQUERY", sanitizeASTNode(cfg), unwrapExpr(q))
 }
 
@@ -71,7 +71,7 @@ func PhrasetoTSQuery(q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("PHRASETO_TSQUERY", unwrapExpr(q))
 }
 
-func PhrasetoTSQueryCfg(cfg ast.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
+func PhrasetoTSQueryCfg(cfg deform.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("PHRASETO_TSQUERY", sanitizeASTNode(cfg), unwrapExpr(q))
 }
 
@@ -79,7 +79,7 @@ func WebsearchToTSQuery(q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("WEBSEARCH_TO_TSQUERY", unwrapExpr(q))
 }
 
-func WebsearchToTSQueryCfg(cfg ast.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
+func WebsearchToTSQueryCfg(cfg deform.Node, q deform.Expr[string]) deform.ScalarExpr[TSQuery] {
 	return funcExpr[TSQuery]("WEBSEARCH_TO_TSQUERY", sanitizeASTNode(cfg), unwrapExpr(q))
 }
 
@@ -113,7 +113,7 @@ func StripTSVector(vec deform.Expr[TSVector]) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("STRIP", unwrapExpr(vec))
 }
 
-func TSDelete(vec deform.Expr[TSVector], lexeme ast.Node) deform.ScalarExpr[TSVector] {
+func TSDelete(vec deform.Expr[TSVector], lexeme deform.Node) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("TS_DELETE", unwrapExpr(vec), sanitizeASTNode(lexeme))
 }
 
@@ -121,7 +121,7 @@ func TSFilter(vec deform.Expr[TSVector], weights deform.Expr[Array[string]]) def
 	return funcExpr[TSVector]("TS_FILTER", unwrapExpr(vec), unwrapExpr(weights))
 }
 
-func TSHeadline(doc deform.Expr[string], q deform.Expr[TSQuery], opts ...ast.Node) deform.ScalarExpr[string] {
+func TSHeadline(doc deform.Expr[string], q deform.Expr[TSQuery], opts ...deform.Node) deform.ScalarExpr[string] {
 	if len(opts) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: TSHeadline accepts at most 1 options argument"))
 	}
@@ -132,7 +132,7 @@ func TSHeadline(doc deform.Expr[string], q deform.Expr[TSQuery], opts ...ast.Nod
 	return funcExpr[string]("TS_HEADLINE", args...)
 }
 
-func TSHeadlineCfg(cfg ast.Node, doc deform.Expr[string], q deform.Expr[TSQuery], opts ...ast.Node) deform.ScalarExpr[string] {
+func TSHeadlineCfg(cfg deform.Node, doc deform.Expr[string], q deform.Expr[TSQuery], opts ...deform.Node) deform.ScalarExpr[string] {
 	if len(opts) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: TSHeadlineCfg accepts at most 1 options argument"))
 	}
@@ -143,7 +143,7 @@ func TSHeadlineCfg(cfg ast.Node, doc deform.Expr[string], q deform.Expr[TSQuery]
 	return funcExpr[string]("TS_HEADLINE", args...)
 }
 
-func TSRank(vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...ast.Node) deform.ScalarExpr[float64] {
+func TSRank(vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...deform.Node) deform.ScalarExpr[float64] {
 	if len(extra) > 1 {
 		return errorExpr[float64](fmt.Errorf("pg: TSRank accepts at most 1 normalization argument"))
 	}
@@ -154,7 +154,7 @@ func TSRank(vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...ast.Node
 	return funcExpr[float64]("TS_RANK", args...)
 }
 
-func TSRankWeights(weights deform.Expr[Array[float32]], vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...ast.Node) deform.ScalarExpr[float64] {
+func TSRankWeights(weights deform.Expr[Array[float32]], vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...deform.Node) deform.ScalarExpr[float64] {
 	if len(extra) > 1 {
 		return errorExpr[float64](fmt.Errorf("pg: TSRankWeights accepts at most 1 normalization argument"))
 	}
@@ -165,7 +165,7 @@ func TSRankWeights(weights deform.Expr[Array[float32]], vec deform.Expr[TSVector
 	return funcExpr[float64]("TS_RANK", args...)
 }
 
-func TSRankCD(vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...ast.Node) deform.ScalarExpr[float64] {
+func TSRankCD(vec deform.Expr[TSVector], q deform.Expr[TSQuery], extra ...deform.Node) deform.ScalarExpr[float64] {
 	if len(extra) > 1 {
 		return errorExpr[float64](fmt.Errorf("pg: TSRankCD accepts at most 1 normalization argument"))
 	}
@@ -192,19 +192,19 @@ func GetCurrentTSConfig() deform.ScalarExpr[string] {
 	return funcExpr[string]("GET_CURRENT_TS_CONFIG")
 }
 
-func JSONToTSVector(doc ast.Node, filter ast.Node) deform.ScalarExpr[TSVector] {
+func JSONToTSVector(doc deform.Node, filter deform.Node) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("JSON_TO_TSVECTOR", sanitizeASTNode(doc), sanitizeASTNode(filter))
 }
 
-func JSONToTSVectorCfg(cfg, doc ast.Node, filter ast.Node) deform.ScalarExpr[TSVector] {
+func JSONToTSVectorCfg(cfg, doc deform.Node, filter deform.Node) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("JSON_TO_TSVECTOR", sanitizeASTNode(cfg), sanitizeASTNode(doc), sanitizeASTNode(filter))
 }
 
-func JSONBToTSVector(doc ast.Node, filter ast.Node) deform.ScalarExpr[TSVector] {
+func JSONBToTSVector(doc deform.Node, filter deform.Node) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("JSONB_TO_TSVECTOR", sanitizeASTNode(doc), sanitizeASTNode(filter))
 }
 
-func JSONBToTSVectorCfg(cfg, doc ast.Node, filter ast.Node) deform.ScalarExpr[TSVector] {
+func JSONBToTSVectorCfg(cfg, doc deform.Node, filter deform.Node) deform.ScalarExpr[TSVector] {
 	return funcExpr[TSVector]("JSONB_TO_TSVECTOR", sanitizeASTNode(cfg), sanitizeASTNode(doc), sanitizeASTNode(filter))
 }
 

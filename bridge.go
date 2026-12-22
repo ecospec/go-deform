@@ -1,12 +1,153 @@
 package deform
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"unique"
 
 	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/pgbridge"
 )
+
+func init() {
+	pgbridge.Register(pgbridge.Hooks{
+		InspectClient:       inspectClientBridge,
+		ExecOnClient:        execOnClientBridge,
+		ColSQLType:          colSQLTypeBridge,
+		AppendNode:          appendNode,
+		AppendOperand:       appendOperand,
+		SanitizeNode:        sanitizeNode,
+		UnwrapNode:          unwrapAnyExprBridge,
+		UnwrapBoolNode:      unwrapAnyBoolBridge,
+		HasAggregateNode:    hasAggregateNode,
+		SameOrder:           sameOrderNode,
+		TableSourceFromNode: func(name string, n ast.Node) any { return tableSourceFromNode(name, n) },
+	})
+}
+
+func inspectClientBridge(client any) (string, string, error) {
+	c, ok := client.(*Client)
+	if !ok || c == nil {
+		return "", "", nil
+	}
+	if c.err != nil {
+		return "", "", c.err
+	}
+	if c.dialect == nil {
+		return "", "", fmt.Errorf("deform: query has no dialect configured")
+	}
+	return c.dialect.Name(), c.schemaOverride, nil
+}
+
+func execOnClientBridge(ctx context.Context, client any, op, table, query string, args []any) (int64, int64, error, error) {
+	if ctx == nil {
+		return 0, 0, nil, errNilContext
+	}
+	c, ok := client.(*Client)
+	if !ok || c == nil {
+		return 0, 0, nil, ErrNoExecutor
+	}
+	exec, root, inTx, err := c.resolveExec(ctx, accessWrite)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if err := root.acquire(); err != nil {
+		return 0, 0, nil, err
+	}
+	defer root.release()
+	callCtx := ctx
+	var after func(HookResult)
+	if len(c.hooks) > 0 {
+		dialectName := ""
+		if c.dialect != nil {
+			dialectName = c.dialect.Name()
+		}
+		info := &HookInfo{
+			Operation: OperationKind(op),
+			Dialect:   dialectName,
+			Schema:    c.schemaOverride,
+			Table:     table,
+			SQL:       query,
+			Args:      args,
+			InTx:      inTx,
+		}
+		callCtx, after = runHooks(ctx, c.hooks, info)
+	}
+	preCanceled := callCtx != nil && callCtx.Err() != nil
+	res, err := exec.ExecContext(callCtx, query, args...)
+	if err != nil {
+		root.observeExecErr(callCtx, err, preCanceled)
+	}
+	var rowsAffected, lastID int64
+	var lastIDErr error
+	if err == nil {
+		if res == nil {
+			err = fmt.Errorf("deform: executor returned a nil result")
+		} else {
+			rowsAffected, err = res.RowsAffected()
+			if err == nil {
+				lastID, lastIDErr = res.LastInsertId()
+			}
+		}
+	}
+	if after != nil {
+		after(HookResult{Rows: rowsAffected, Err: err})
+	}
+	return rowsAffected, lastID, lastIDErr, err
+}
+
+func colSQLTypeBridge(col any) string {
+	if col == nil {
+		return ""
+	}
+	if cr, ok := col.(ColumnRef); ok {
+		if m := colMeta(cr); m != nil && m.override == nil {
+			return m.sqlType
+		}
+	}
+	if u, ok := col.(nodeUnwrapper); ok {
+		if m, ok := u.unwrapNode().(*columnMeta); ok && m != nil && m.override == nil {
+			return m.sqlType
+		}
+	}
+	return ""
+}
+
+func unwrapAnyExprBridge(v any) ast.Node {
+	if v == nil || isNilUnknown(v) {
+		return errorNode{err: errNilExpr}
+	}
+	if u, ok := v.(nodeUnwrapper); ok {
+		inner := u.unwrapNode()
+		if inner == nil {
+			return errorNode{err: errNilExpr}
+		}
+		if cm, ok := inner.(*columnMeta); ok && cm == nil {
+			return errorNode{err: errUninitializedCol}
+		}
+		return inner
+	}
+	if n, ok := v.(ast.Node); ok {
+		return sanitizeNode(n)
+	}
+	return errorNode{err: errNilExpr}
+}
+
+func unwrapAnyBoolBridge(b any) ast.Node {
+	be, ok := b.(BoolExpr)
+	if !ok || be == nil || isNilUnknown(be) {
+		return errorNode{err: errNilExpr}
+	}
+	if u, ok := be.(nodeUnwrapper); ok {
+		inner := u.unwrapNode()
+		if inner == nil {
+			return errorNode{err: errNilExpr}
+		}
+		return inner
+	}
+	return be
+}
 
 type boolNodeWrapper struct{ node ast.Node }
 
@@ -19,13 +160,13 @@ func (b boolNodeWrapper) appendOperandSQL(w *ast.Writer) error {
 }
 func (b boolNodeWrapper) unwrapNode() ast.Node { return b.node }
 
-// ExprFromNode wraps an ast.Node as a typed ScalarExpr[V].
-func ExprFromNode[V any](n ast.Node) ScalarExpr[V] {
+// ExprFromNode wraps a Node as a typed ScalarExpr[V].
+func ExprFromNode[V any](n Node) ScalarExpr[V] {
 	return ScalarExpr[V]{node: sanitizeNode(n)}
 }
 
-// BoolFromNode wraps an ast.Node as a BoolExpr.
-func BoolFromNode(n ast.Node) BoolExpr {
+// BoolFromNode wraps a Node as a BoolExpr.
+func BoolFromNode(n Node) BoolExpr {
 	if n == nil || isNilUnknown(n) {
 		return boolNodeWrapper{node: errorNode{err: errNilExpr}}
 	}
@@ -38,7 +179,7 @@ func BoolFromNode(n ast.Node) BoolExpr {
 // NewAggExpr constructs a typed AggExpr[V] backed by *aggregateNode so
 // .Filter(), .Distinct(), .OrderBy(), .WithinGroup(), .Over(), and .OverNamed()
 // work identically for all aggregate functions.
-func NewAggExpr[V any](name string, args ...ast.Node) AggExpr[V] {
+func NewAggExpr[V any](name string, args ...Node) AggExpr[V] {
 	if err := validateSubIdent(name, "aggregate name"); err != nil {
 		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &aggregateNode{name: name, err: err}}}
 	}
@@ -65,13 +206,13 @@ func NewAggExpr[V any](name string, args ...ast.Node) AggExpr[V] {
 	}}}
 }
 
-// WindowFuncFromNode wraps an ast.Node as a WindowFuncExpr[V] requiring .Over or .OverNamed.
-func WindowFuncFromNode[V any](n ast.Node) WindowFuncExpr[V] {
+// WindowFuncFromNode wraps a Node as a WindowFuncExpr[V] requiring .Over or .OverNamed.
+func WindowFuncFromNode[V any](n Node) WindowFuncExpr[V] {
 	return WindowFuncExpr[V]{node: sanitizeNode(n)}
 }
 
-// OrderFromNode constructs an OrderExpr from an arbitrary ast.Node, direction, and NULL placement.
-func OrderFromNode(n ast.Node, dir, nulls string) OrderExpr {
+// OrderFromNode constructs an OrderExpr from an arbitrary Node, direction, and NULL placement.
+func OrderFromNode(n Node, dir, nulls string) OrderExpr {
 	normDir := ""
 	switch strings.ToUpper(strings.TrimSpace(dir)) {
 	case "":
@@ -132,15 +273,13 @@ func (s *nodeTableSource) AppendTableSQL(w *ast.Writer) error {
 	return appendNode(w, s.node)
 }
 
-// TableSourceFromNode wraps a self-aliased table-valued AST node (such as VALUES,
-// UNNEST, ROWS FROM, or JSON_TABLE) as a TableSource with registered table identity.
-func TableSourceFromNode(name string, n ast.Node) TableSource {
+func tableSourceFromNode(name string, n ast.Node) TableSource {
 	err := validateSubIdent(name, "table source name")
 	if err == nil && (n == nil || isNilUnknown(n)) {
 		err = errNilExpr
 	}
 	return &nodeTableSource{
-		Meta: namedQueryMeta(name),
+		Meta: namedQueryMetaShared(name),
 		node: sanitizeNode(n),
 		err:  err,
 	}
@@ -151,7 +290,7 @@ func bindColumnMeta(tableName, colName string) columnMeta {
 	if err == nil {
 		err = validateSubIdent(colName, "column name")
 	}
-	meta := namedQueryMeta(tableName)
+	meta := namedQueryMetaShared(tableName)
 	info := columnMeta{
 		ident:          meta.TableAST(),
 		handle:         meta.TableHandle(),
@@ -179,51 +318,6 @@ func BindNullCol[V any](tableName, colName string) NullCol[V] {
 	return out
 }
 
-// UnwrapExprNode extracts the underlying ast.Node from a typed Expr[V].
-func UnwrapExprNode[V any](e Expr[V]) ast.Node {
-	return unwrapExprNode(e)
-}
-
-// UnwrapBoolNode extracts the underlying ast.Node from a BoolExpr.
-func UnwrapBoolNode(b BoolExpr) ast.Node {
-	if b == nil || isNilUnknown(b) {
-		return errorNode{err: errNilExpr}
-	}
-	if u, ok := b.(nodeUnwrapper); ok {
-		inner := u.unwrapNode()
-		if inner == nil {
-			return errorNode{err: errNilExpr}
-		}
-		return inner
-	}
-	return b
-}
-
-// AppendNode writes n to w, guarding against nil AST nodes.
-func AppendNode(w *ast.Writer, n ast.Node) error {
-	return appendNode(w, n)
-}
-
-// AppendOperand writes n as an expression operand, applying parenthesization
-// when n implements ast.OperandNode or internal operandNode.
-func AppendOperand(w *ast.Writer, n ast.Node) error {
-	return appendOperand(w, n)
-}
-
-// SanitizeNode normalizes nil, typed-nil, and wrapper AST nodes into safe nodes.
-func SanitizeNode(n ast.Node) ast.Node {
-	return sanitizeNode(n)
-}
-
-// RegisterTableMeta creates a named query Meta with SchemaExplicit set.
-func RegisterTableMeta(name string) Meta {
-	m := namedQueryMeta(name)
-	if err := validateSubIdent(name, "table name"); err != nil {
-		m.meta.err = err
-	}
-	return m
-}
-
 // ColMetaName returns the database column name for col when valid and unoverridden.
 func ColMetaName(col ColumnRef) (string, bool) {
 	m := colMeta(col)
@@ -231,14 +325,4 @@ func ColMetaName(col ColumnRef) (string, bool) {
 		return "", false
 	}
 	return m.name, true
-}
-
-// HasAggregateNode reports whether n contains an unwindowed aggregate under dialectName.
-func HasAggregateNode(n ast.Node, dialectName string) bool {
-	return hasAggregateNode(n, dialectName)
-}
-
-// SameOrder reports structural equality for compound ORDER BY rewriting.
-func SameOrder(a, b ast.Node) bool {
-	return sameOrderNode(a, b)
 }

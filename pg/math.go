@@ -2,7 +2,6 @@ package pg
 
 import (
 	"github.com/ecospec/go-deform"
-	"github.com/ecospec/go-deform/internal/ast"
 )
 
 func Abs[V any](x deform.Expr[V]) deform.ScalarExpr[V] {
@@ -152,7 +151,7 @@ func WidthBucket[V, B, C any](operand deform.Expr[V], b1, b2 deform.Expr[B], cou
 	return funcExpr[int64]("WIDTH_BUCKET", unwrapExpr(operand), unwrapExpr(b1), unwrapExpr(b2), unwrapExpr(count))
 }
 
-func WidthBucketThresholds[V any](operand deform.Expr[V], thresholds ast.Node) deform.ScalarExpr[int64] {
+func WidthBucketThresholds[V any](operand deform.Expr[V], thresholds deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("WIDTH_BUCKET", unwrapExpr(operand), sanitizeASTNode(thresholds))
 }
 

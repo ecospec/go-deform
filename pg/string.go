@@ -44,21 +44,21 @@ func Chr[N any](code deform.Expr[N]) deform.ScalarExpr[string] {
 	return funcExpr[string]("CHR", unwrapExpr(code))
 }
 
-func Concat(args ...ast.Node) deform.ScalarExpr[string] {
+func Concat(args ...deform.Node) deform.ScalarExpr[string] {
 	if len(args) == 0 {
 		return errorExpr[string](fmt.Errorf("pg: Concat requires at least one argument"))
 	}
 	return funcExpr[string]("CONCAT", args...)
 }
 
-func ConcatWS(sep deform.Expr[string], args ...ast.Node) deform.ScalarExpr[string] {
+func ConcatWS(sep deform.Expr[string], args ...deform.Node) deform.ScalarExpr[string] {
 	all := make([]ast.Node, 1+len(args))
 	all[0] = unwrapExpr(sep)
 	copy(all[1:], args)
 	return funcExpr[string]("CONCAT_WS", all...)
 }
 
-func Format(fmtStr deform.Expr[string], args ...ast.Node) deform.ScalarExpr[string] {
+func Format(fmtStr deform.Expr[string], args ...deform.Node) deform.ScalarExpr[string] {
 	all := make([]ast.Node, 1+len(args))
 	all[0] = unwrapExpr(fmtStr)
 	copy(all[1:], args)
@@ -154,7 +154,7 @@ func OctetLength(s deform.Expr[string]) deform.ScalarExpr[int64] {
 }
 
 // Overlay emits OVERLAY(s PLACING placing FROM from [FOR count]).
-func Overlay(s, placing deform.Expr[string], from ast.Node, count ...ast.Node) deform.ScalarExpr[string] {
+func Overlay(s, placing deform.Expr[string], from deform.Node, count ...deform.Node) deform.ScalarExpr[string] {
 	if len(count) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: Overlay accepts at most 1 count argument"))
 	}
@@ -170,20 +170,20 @@ func Overlay(s, placing deform.Expr[string], from ast.Node, count ...ast.Node) d
 		children: children,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("OVERLAY(")
-			if err := deform.AppendNode(w, cs); err != nil {
+			if err := appendNode(w, cs); err != nil {
 				return err
 			}
 			w.WriteString(" PLACING ")
-			if err := deform.AppendNode(w, cp); err != nil {
+			if err := appendNode(w, cp); err != nil {
 				return err
 			}
 			w.WriteString(" FROM ")
-			if err := deform.AppendNode(w, cf); err != nil {
+			if err := appendNode(w, cf); err != nil {
 				return err
 			}
 			if ccnt != nil {
 				w.WriteString(" FOR ")
-				if err := deform.AppendNode(w, ccnt); err != nil {
+				if err := appendNode(w, ccnt); err != nil {
 					return err
 				}
 			}
@@ -212,11 +212,11 @@ func Position(substr, s deform.Expr[string]) deform.ScalarExpr[int64] {
 		children: []ast.Node{csub, cs},
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("POSITION(")
-			if err := deform.AppendNode(w, csub); err != nil {
+			if err := appendNode(w, csub); err != nil {
 				return err
 			}
 			w.WriteString(" IN ")
-			if err := deform.AppendNode(w, cs); err != nil {
+			if err := appendNode(w, cs); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -233,11 +233,11 @@ func QuoteLiteral(s deform.Expr[string]) deform.ScalarExpr[string] {
 	return funcExpr[string]("QUOTE_LITERAL", unwrapExpr(s))
 }
 
-func QuoteNullable(s ast.Node) deform.ScalarExpr[string] {
+func QuoteNullable(s deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("QUOTE_NULLABLE", sanitizeASTNode(s))
 }
 
-func RegexpCount(s, pattern deform.Expr[string], opts ...ast.Node) deform.ScalarExpr[int64] {
+func RegexpCount(s, pattern deform.Expr[string], opts ...deform.Node) deform.ScalarExpr[int64] {
 	args := make([]ast.Node, 2+len(opts))
 	args[0] = unwrapExpr(s)
 	args[1] = unwrapExpr(pattern)
@@ -245,7 +245,7 @@ func RegexpCount(s, pattern deform.Expr[string], opts ...ast.Node) deform.Scalar
 	return funcExpr[int64]("REGEXP_COUNT", args...)
 }
 
-func RegexpInstr(s, pattern deform.Expr[string], opts ...ast.Node) deform.ScalarExpr[int64] {
+func RegexpInstr(s, pattern deform.Expr[string], opts ...deform.Node) deform.ScalarExpr[int64] {
 	args := make([]ast.Node, 2+len(opts))
 	args[0] = unwrapExpr(s)
 	args[1] = unwrapExpr(pattern)
@@ -286,7 +286,7 @@ func RegexpMatches(s, pattern deform.Expr[string], flags ...deform.Expr[string])
 	return funcExpr[Array[string]]("REGEXP_MATCHES", args...)
 }
 
-func RegexpReplace(s, pattern, replacement deform.Expr[string], opts ...ast.Node) deform.ScalarExpr[string] {
+func RegexpReplace(s, pattern, replacement deform.Expr[string], opts ...deform.Node) deform.ScalarExpr[string] {
 	args := make([]ast.Node, 3+len(opts))
 	args[0] = unwrapExpr(s)
 	args[1] = unwrapExpr(pattern)
@@ -317,7 +317,7 @@ func RegexpSplitToTable(s, pattern deform.Expr[string], flags ...deform.Expr[str
 	return funcExpr[string]("REGEXP_SPLIT_TO_TABLE", args...)
 }
 
-func RegexpSubstr(s, pattern deform.Expr[string], opts ...ast.Node) deform.ScalarExpr[string] {
+func RegexpSubstr(s, pattern deform.Expr[string], opts ...deform.Node) deform.ScalarExpr[string] {
 	args := make([]ast.Node, 2+len(opts))
 	args[0] = unwrapExpr(s)
 	args[1] = unwrapExpr(pattern)
@@ -375,7 +375,7 @@ func Strpos(s, substr deform.Expr[string]) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("STRPOS", unwrapExpr(s), unwrapExpr(substr))
 }
 
-func Substr(s deform.Expr[string], start ast.Node, count ...ast.Node) deform.ScalarExpr[string] {
+func Substr(s deform.Expr[string], start deform.Node, count ...deform.Node) deform.ScalarExpr[string] {
 	if len(count) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: Substr accepts at most 1 count argument"))
 	}
@@ -387,7 +387,7 @@ func Substr(s deform.Expr[string], start ast.Node, count ...ast.Node) deform.Sca
 }
 
 // Substring emits SUBSTRING(s FROM start [FOR count]).
-func Substring(s deform.Expr[string], start ast.Node, count ...ast.Node) deform.ScalarExpr[string] {
+func Substring(s deform.Expr[string], start deform.Node, count ...deform.Node) deform.ScalarExpr[string] {
 	if len(count) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: Substring accepts at most 1 count argument"))
 	}
@@ -403,16 +403,16 @@ func Substring(s deform.Expr[string], start ast.Node, count ...ast.Node) deform.
 		children: children,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("SUBSTRING(")
-			if err := deform.AppendNode(w, cs); err != nil {
+			if err := appendNode(w, cs); err != nil {
 				return err
 			}
 			w.WriteString(" FROM ")
-			if err := deform.AppendNode(w, cstart); err != nil {
+			if err := appendNode(w, cstart); err != nil {
 				return err
 			}
 			if ccnt != nil {
 				w.WriteString(" FOR ")
-				if err := deform.AppendNode(w, ccnt); err != nil {
+				if err := appendNode(w, ccnt); err != nil {
 					return err
 				}
 			}
@@ -439,11 +439,11 @@ func SubstringSimilar(s, pattern deform.Expr[string], escape string) deform.Scal
 		children: []ast.Node{cs, cp},
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("SUBSTRING(")
-			if err := deform.AppendNode(w, cs); err != nil {
+			if err := appendNode(w, cs); err != nil {
 				return err
 			}
 			w.WriteString(" SIMILAR ")
-			if err := deform.AppendNode(w, cp); err != nil {
+			if err := appendNode(w, cp); err != nil {
 				return err
 			}
 			w.WriteString(" ESCAPE ")
@@ -507,7 +507,7 @@ func Trim(mode string, chars deform.Expr[string], expr deform.Expr[string]) defo
 				if hasPrefix {
 					w.WriteByte(' ')
 				}
-				if err := deform.AppendNode(w, cchars); err != nil {
+				if err := appendNode(w, cchars); err != nil {
 					return err
 				}
 				hasPrefix = true
@@ -515,7 +515,7 @@ func Trim(mode string, chars deform.Expr[string], expr deform.Expr[string]) defo
 			if hasPrefix {
 				w.WriteString(" FROM ")
 			}
-			if err := deform.AppendNode(w, ce); err != nil {
+			if err := appendNode(w, ce); err != nil {
 				return err
 			}
 			w.WriteByte(')')

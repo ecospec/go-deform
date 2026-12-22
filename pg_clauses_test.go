@@ -14,6 +14,7 @@ import (
 	"github.com/ecospec/go-deform/dialect/postgres"
 	"github.com/ecospec/go-deform/dialect/sqlite"
 	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/pgbridge"
 )
 
 var pgItems = deform.NewTable(struct {
@@ -124,7 +125,7 @@ func TestBridgeHelpers(t *testing.T) {
 		w.WriteString(`(VALUES (1, 'a')) AS "v"("id", "label")`)
 		return nil
 	})
-	vSrc := deform.TableSourceFromNode("v", srcNode)
+	vSrc := pgbridge.TableSourceFromNode("v", srcNode).(deform.TableSource)
 	vID := deform.BindCol[int64]("v", "id")
 	vLabel := deform.BindNullCol[string]("v", "label")
 
@@ -149,16 +150,16 @@ func TestBridgeHelpers(t *testing.T) {
 	if _, _, err := pg.SelectCol(deform.BindNullCol[string]("v", "bad\x00")).From(vSrc).ToSQL(); err == nil {
 		t.Fatal("expected NUL colName error in BindNullCol")
 	}
-	if _, _, err := pg.SelectCol(vID).From(deform.TableSourceFromNode("", srcNode)).ToSQL(); err == nil {
+	if _, _, err := pg.SelectCol(vID).From(pgbridge.TableSourceFromNode("", srcNode).(deform.TableSource)).ToSQL(); err == nil {
 		t.Fatal("expected empty name error in TableSourceFromNode")
 	}
-	if _, _, err := pg.SelectCol(vID).From(deform.TableSourceFromNode("v", nil)).ToSQL(); err == nil {
+	if _, _, err := pg.SelectCol(vID).From(pgbridge.TableSourceFromNode("v", nil).(deform.TableSource)).ToSQL(); err == nil {
 		t.Fatal("expected nil node error in TableSourceFromNode")
 	}
 
 	// OrderFromNode normalization & validation
-	o1 := deform.OrderFromNode(deform.UnwrapExprNode(pgItems.Price), "DESC", "NULLS LAST")
-	o2 := deform.OrderFromNode(deform.UnwrapExprNode(pgItems.ID), "asc", "nulls first")
+	o1 := deform.OrderFromNode(pgbridge.UnwrapNode(pgItems.Price), "DESC", "NULLS LAST")
+	o2 := deform.OrderFromNode(pgbridge.UnwrapNode(pgItems.ID), "asc", "nulls first")
 	ordSQL, _, err := pg.SelectCol(pgItems.ID).From(pgItems).OrderBy(o1, o2).ToSQL()
 	if err != nil {
 		t.Fatalf("OrderFromNode ToSQL failed: %v", err)
@@ -187,25 +188,25 @@ func TestBridgeHelpers(t *testing.T) {
 	}
 
 	// HasAggregateNode and SameOrder bridges
-	if !deform.HasAggregateNode(deform.Count(pgItems.ID), "postgresql") {
+	if !pgbridge.HasAggregateNode(deform.Count(pgItems.ID), "postgresql") {
 		t.Fatal("expected HasAggregateNode(Count) to be true")
 	}
-	if deform.HasAggregateNode(pgItems.ID, "postgresql") {
+	if pgbridge.HasAggregateNode(pgItems.ID, "postgresql") {
 		t.Fatal("expected HasAggregateNode(Col) to be false")
 	}
-	if deform.HasAggregateNode(deform.Count(pgItems.ID).Over(deform.Window()), "postgresql") {
+	if pgbridge.HasAggregateNode(deform.Count(pgItems.ID).Over(deform.Window()), "postgresql") {
 		t.Fatal("expected HasAggregateNode(Count.Over) to be false")
 	}
-	if !deform.SameOrder(pgItems.Price.Add(1), pgItems.Price.Add(1)) {
+	if !pgbridge.SameOrder(pgItems.Price.Add(1), pgItems.Price.Add(1)) {
 		t.Fatal("expected SameOrder on identical arith expressions to be true")
 	}
-	if deform.SameOrder(pgItems.Price.Add(1), pgItems.Price.Add(2)) {
+	if pgbridge.SameOrder(pgItems.Price.Add(1), pgItems.Price.Add(2)) {
 		t.Fatal("expected SameOrder on different arith expressions to be false")
 	}
-	if !deform.SameOrder(deform.Val("abc"), deform.Val("abc")) || deform.SameOrder(deform.Val("abc"), deform.Val("xyz")) {
+	if !pgbridge.SameOrder(deform.Val("abc"), deform.Val("abc")) || pgbridge.SameOrder(deform.Val("abc"), deform.Val("xyz")) {
 		t.Fatal("unexpected SameOrder result on Val")
 	}
-	if !deform.SameOrder(pgItems.ID, pgItems.ID) || deform.SameOrder(pgItems.ID, pgItems.Price) {
+	if !pgbridge.SameOrder(pgItems.ID, pgItems.ID) || pgbridge.SameOrder(pgItems.ID, pgItems.Price) {
 		t.Fatal("unexpected SameOrder result on Col")
 	}
 }
@@ -215,8 +216,8 @@ func TestAggregatesAndWindowExtensions(t *testing.T) {
 
 	// Multi-arg aggregate with Distinct, OrderBy, Filter
 	strAgg := deform.NewAggExpr[string]("STRING_AGG",
-		deform.UnwrapExprNode(pgItems.Name),
-		deform.UnwrapExprNode(deform.Val(",")),
+		pgItems.Name,
+		deform.Val(","),
 	)
 	base := strAgg
 	ordered := base.OrderBy(pgItems.Name.Desc())
@@ -243,7 +244,7 @@ func TestAggregatesAndWindowExtensions(t *testing.T) {
 	}
 
 	// WithinGroup
-	pct := deform.NewAggExpr[float64]("PERCENTILE_CONT", deform.UnwrapExprNode(deform.Val(0.5)))
+	pct := deform.NewAggExpr[float64]("PERCENTILE_CONT", deform.Val(0.5))
 	median := pct.WithinGroup(pgItems.Price.Asc())
 	sqlMed, argsMed, err := pg.SelectCol(median).From(pgItems).ToSQL()
 	if err != nil {
@@ -398,7 +399,7 @@ func TestOnlyAndTableSample(t *testing.T) {
 	sub := deform.NewSub("s")
 	sID := sub.Col(pgItems.ID)
 	subQ := sub.From(pgItems)
-	badSources := []deform.TableSource{nil, subQ, deform.TableSourceFromNode("x", pgItems.ID), deform.TableSample(pgItems, deform.SampleSystem, 10)}
+	badSources := []deform.TableSource{nil, subQ, pgbridge.TableSourceFromNode("x", pgItems.ID).(deform.TableSource), deform.TableSample(pgItems, deform.SampleSystem, 10)}
 	for _, src := range badSources {
 		if _, _, err := pg.SelectCol(sID).From(deform.Only(src)).ToSQL(); err == nil {
 			t.Fatalf("expected Only to reject %T", src)
@@ -995,10 +996,10 @@ func TestSetLinksOver16AndSameOrderPanicSafety(t *testing.T) {
 	oA := pgItems.Price.Asc().Using("<").NullsFirst()
 	oB := pgItems.Price.Asc().Using("<").NullsFirst()
 	oC := pgItems.Price.Desc().NullsLast()
-	if !deform.SameOrder(oA, oB) {
+	if !pgbridge.SameOrder(oA, oB) {
 		t.Fatal("expected SameOrder(OrderExpr, OrderExpr) to be true")
 	}
-	if deform.SameOrder(oA, oC) {
+	if pgbridge.SameOrder(oA, oC) {
 		t.Fatal("expected SameOrder on different OrderExpr to be false")
 	}
 
@@ -1006,10 +1007,10 @@ func TestSetLinksOver16AndSameOrderPanicSafety(t *testing.T) {
 	wrap1 := deform.Val([2]any{[]string{"a"}, 1})
 	wrap2 := deform.Val([2]any{[]string{"a"}, 1})
 	wrap3 := deform.Val([2]any{[]string{"b"}, 1})
-	if !deform.SameOrder(wrap1, wrap2) {
+	if !pgbridge.SameOrder(wrap1, wrap2) {
 		t.Fatal("expected SameOrder on equal [2]any{[]string} to be true")
 	}
-	if deform.SameOrder(wrap1, wrap3) {
+	if pgbridge.SameOrder(wrap1, wrap3) {
 		t.Fatal("expected SameOrder on unequal [2]any{[]string} to be false")
 	}
 }

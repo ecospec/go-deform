@@ -112,7 +112,7 @@ var validExtractFields = map[string]struct{}{
 	"YEAR":            {},
 }
 
-func Extract(field string, expr ast.Node) deform.ScalarExpr[float64] {
+func Extract(field string, expr deform.Node) deform.ScalarExpr[float64] {
 	upper := strings.ToUpper(strings.TrimSpace(field))
 	if _, ok := validExtractFields[upper]; !ok {
 		return errorExpr[float64](fmt.Errorf("pg: invalid EXTRACT temporal field %q", field))
@@ -126,7 +126,7 @@ func Extract(field string, expr ast.Node) deform.ScalarExpr[float64] {
 			w.WriteString("EXTRACT(")
 			w.WriteString(upper)
 			w.WriteString(" FROM ")
-			if err := deform.AppendNode(w, ce); err != nil {
+			if err := appendNode(w, ce); err != nil {
 				return err
 			}
 			w.WriteByte(')')
@@ -135,7 +135,7 @@ func Extract(field string, expr ast.Node) deform.ScalarExpr[float64] {
 	})
 }
 
-func DateTrunc(field string, expr ast.Node, tz ...string) deform.ScalarExpr[time.Time] {
+func DateTrunc(field string, expr deform.Node, tz ...string) deform.ScalarExpr[time.Time] {
 	if len(tz) > 1 {
 		return errorExpr[time.Time](fmt.Errorf("pg: DateTrunc accepts at most 1 timezone argument"))
 	}
@@ -146,15 +146,15 @@ func DateTrunc(field string, expr ast.Node, tz ...string) deform.ScalarExpr[time
 	return funcExpr[time.Time]("DATE_TRUNC", args...)
 }
 
-func DatePart(field string, expr ast.Node) deform.ScalarExpr[float64] {
+func DatePart(field string, expr deform.Node) deform.ScalarExpr[float64] {
 	return funcExpr[float64]("DATE_PART", valNode(field), sanitizeASTNode(expr))
 }
 
-func DateBin(stride deform.Expr[Interval], source, origin ast.Node) deform.ScalarExpr[time.Time] {
+func DateBin(stride deform.Expr[Interval], source, origin deform.Node) deform.ScalarExpr[time.Time] {
 	return funcExpr[time.Time]("DATE_BIN", unwrapExpr(stride), sanitizeASTNode(source), sanitizeASTNode(origin))
 }
 
-func DateAdd(ts, interval ast.Node, tz ...string) deform.ScalarExpr[time.Time] {
+func DateAdd(ts, interval deform.Node, tz ...string) deform.ScalarExpr[time.Time] {
 	if len(tz) > 1 {
 		return errorExpr[time.Time](fmt.Errorf("pg: DateAdd accepts at most 1 timezone argument"))
 	}
@@ -165,7 +165,7 @@ func DateAdd(ts, interval ast.Node, tz ...string) deform.ScalarExpr[time.Time] {
 	return funcExpr[time.Time]("DATE_ADD", args...)
 }
 
-func DateSubtract(ts, interval ast.Node, tz ...string) deform.ScalarExpr[time.Time] {
+func DateSubtract(ts, interval deform.Node, tz ...string) deform.ScalarExpr[time.Time] {
 	if len(tz) > 1 {
 		return errorExpr[time.Time](fmt.Errorf("pg: DateSubtract accepts at most 1 timezone argument"))
 	}
@@ -176,7 +176,7 @@ func DateSubtract(ts, interval ast.Node, tz ...string) deform.ScalarExpr[time.Ti
 	return funcExpr[time.Time]("DATE_SUBTRACT", args...)
 }
 
-func Age(ts1 ast.Node, ts2 ...ast.Node) deform.ScalarExpr[Interval] {
+func Age(ts1 deform.Node, ts2 ...deform.Node) deform.ScalarExpr[Interval] {
 	if len(ts2) > 1 {
 		return errorExpr[Interval](fmt.Errorf("pg: Age accepts at most 2 arguments"))
 	}
@@ -189,7 +189,7 @@ func Age(ts1 ast.Node, ts2 ...ast.Node) deform.ScalarExpr[Interval] {
 
 // Interval & Validity Helpers
 
-func IsFinite(expr ast.Node) deform.BoolExpr {
+func IsFinite(expr deform.Node) deform.BoolExpr {
 	return funcBool("ISFINITE", sanitizeASTNode(expr))
 }
 
@@ -215,7 +215,7 @@ func MakeTime[H, M, S any](hour deform.Expr[H], min deform.Expr[M], sec deform.E
 	return funcExpr[Time]("MAKE_TIME", unwrapExpr(hour), unwrapExpr(min), unwrapExpr(sec))
 }
 
-func MakeTimestamp(year, month, day, hour, min, sec ast.Node) deform.ScalarExpr[time.Time] {
+func MakeTimestamp(year, month, day, hour, min, sec deform.Node) deform.ScalarExpr[time.Time] {
 	return funcExpr[time.Time](
 		"MAKE_TIMESTAMP",
 		sanitizeASTNode(year), sanitizeASTNode(month), sanitizeASTNode(day),
@@ -223,7 +223,7 @@ func MakeTimestamp(year, month, day, hour, min, sec ast.Node) deform.ScalarExpr[
 	)
 }
 
-func MakeTimestampTZ(year, month, day, hour, min, sec ast.Node, tz ...deform.Expr[string]) deform.ScalarExpr[time.Time] {
+func MakeTimestampTZ(year, month, day, hour, min, sec deform.Node, tz ...deform.Expr[string]) deform.ScalarExpr[time.Time] {
 	if len(tz) > 1 {
 		return errorExpr[time.Time](fmt.Errorf("pg: MakeTimestampTZ accepts at most 1 timezone argument"))
 	}
@@ -281,7 +281,7 @@ func MakeInterval(args ...IntervalArg) deform.ScalarExpr[Interval] {
 				}
 				w.WriteString(names[i])
 				w.WriteString(" => ")
-				if err := deform.AppendNode(w, children[i]); err != nil {
+				if err := appendNode(w, children[i]); err != nil {
 					return err
 				}
 			}
@@ -291,7 +291,7 @@ func MakeInterval(args ...IntervalArg) deform.ScalarExpr[Interval] {
 	})
 }
 
-func MakeIntervalPositional(years, months, weeks, days, hours, mins, secs ast.Node) deform.ScalarExpr[Interval] {
+func MakeIntervalPositional(years, months, weeks, days, hours, mins, secs deform.Node) deform.ScalarExpr[Interval] {
 	return funcExpr[Interval](
 		"MAKE_INTERVAL",
 		sanitizeASTNode(years), sanitizeASTNode(months), sanitizeASTNode(weeks),

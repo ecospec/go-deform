@@ -24,24 +24,24 @@ var opsTable = deform.NewTable(struct {
 func TestComparisonAndTruthOperators(t *testing.T) {
 	b := deform.NewBuilder(postgres.New())
 
-	sub := b.SelectCol(opsTable.ID).From(opsTable).Where(pg.Gt(opsTable.Score, 10))
-	cond := pg.And(
-		pg.Eq(opsTable.ID, 1),
-		pg.Ne(opsTable.Score, 2),
-		pg.Gte(opsTable.Score, 3),
-		pg.Lt(opsTable.Score, 100),
-		pg.Lte(opsTable.Score, 99),
-		pg.IsNotNull(opsTable.Note),
+	sub := b.SelectCol(opsTable.ID).From(opsTable).Where(opsTable.Score.Gt(10))
+	cond := deform.And(
+		opsTable.ID.Eq(1),
+		opsTable.Score.Neq(2),
+		opsTable.Score.Gte(3),
+		opsTable.Score.Lt(100),
+		opsTable.Score.Lte(99),
+		opsTable.Note.IsNotNull(),
 		pg.IsTrue(opsTable.Flag),
 		pg.IsNotFalse(opsTable.Flag),
 		pg.IsNotUnknown(opsTable.Flag),
 		pg.IsDistinctFromExpr(opsTable.Title, opsTable.Note),
 		pg.IsNotDistinctFromExpr(opsTable.ID, opsTable.Score),
-		pg.InArray(opsTable.ID, []int64{1, 2}),
-		pg.NotInArray(opsTable.Score, []int64{9, 10}),
-		pg.Between(opsTable.Score, 5, 50),
+		pg.EqAny(opsTable.ID, []int64{1, 2}),
+		pg.NeqAll(opsTable.Score, []int64{9, 10}),
+		opsTable.Score.Between(5, 50),
 		pg.NotBetweenSymmetric(opsTable.Score, 200, 100),
-		pg.Exists(sub),
+		deform.Exists(sub),
 	)
 
 	sqlStr, args, err := b.SelectCol(opsTable.ID).From(opsTable).Where(cond).ToSQL()
@@ -56,35 +56,35 @@ func TestComparisonAndTruthOperators(t *testing.T) {
 		`"events"."flag" IS NOT UNKNOWN`,
 		`"events"."title" IS DISTINCT FROM "events"."note"`,
 		`"events"."id" IS NOT DISTINCT FROM "events"."score"`,
-		`"events"."id" IN ($6, $7)`,
-		`"events"."score" NOT IN ($8, $9)`,
-		`"events"."score" BETWEEN $10 AND $11`,
-		`"events"."score" NOT BETWEEN SYMMETRIC $12 AND $13`,
+		`"events"."id" = ANY($6)`,
+		`"events"."score" <> ALL($7)`,
+		`"events"."score" BETWEEN $8 AND $9`,
+		`"events"."score" NOT BETWEEN SYMMETRIC $10 AND $11`,
 		`EXISTS (SELECT`,
 	} {
 		if !strings.Contains(sqlStr, needle) {
 			t.Fatalf("expected %q in SQL: %s", needle, sqlStr)
 		}
 	}
-	if len(args) != 14 {
-		t.Fatalf("expected 14 args, got %d: %v", len(args), args)
+	if len(args) != 12 {
+		t.Fatalf("expected 12 args, got %d: %v", len(args), args)
 	}
 
-	// Empty InArray / NotInArray match deform vacuous truth
+	// Empty EqAny / NeqAll avoid SQL three-valued logic traps
 	sqlEmpty, _, err := b.SelectCol(opsTable.ID).From(opsTable).
-		Where(pg.Or(pg.InArray(opsTable.ID, nil), pg.NotInArray(opsTable.ID, []int64{}))).ToSQL()
-	if err != nil || !strings.Contains(sqlEmpty, "(1 = 0 OR 1 = 1)") {
-		t.Fatalf("empty InArray/NotInArray = %q, err=%v", sqlEmpty, err)
+		Where(deform.Or(pg.EqAny(opsTable.ID, nil), pg.NeqAll(opsTable.ID, []int64{}))).ToSQL()
+	if err != nil || !strings.Contains(sqlEmpty, "(FALSE OR TRUE)") {
+		t.Fatalf("empty EqAny/NeqAll = %q, err=%v", sqlEmpty, err)
 	}
 }
 
 func TestPatternMatchingAndValidation(t *testing.T) {
 	b := deform.NewBuilder(postgres.New())
 
-	cond := pg.And(
-		pg.Like(opsTable.Title, "a%"),
-		pg.NotLike(opsTable.Title, "b%"),
-		pg.ILike(opsTable.Title, "%c%"),
+	cond := deform.And(
+		opsTable.Title.Like("a%"),
+		opsTable.Title.NotLike("b%"),
+		opsTable.Title.ILike("%c%"),
 		pg.NotILike(opsTable.Title, "%d%"),
 		pg.SimilarTo(opsTable.Title, "(foo|bar)%"),
 		pg.NotSimilarTo(opsTable.Title, "%baz"),
@@ -127,15 +127,14 @@ func TestPatternMatchingAndValidation(t *testing.T) {
 func TestArithmeticBitwiseCollateTemporalRow(t *testing.T) {
 	b := deform.NewBuilder(postgres.New())
 
-	arith := pg.Add(
-		pg.Mul(opsTable.ID, opsTable.Score),
-		pg.Sub(pg.Div(opsTable.Score, deform.Val(int64(2))), pg.Mod(opsTable.Score, deform.Val(int64(3)))),
+	arith := opsTable.ID.MulExpr(opsTable.Score).AddExpr(
+		opsTable.Score.Div(2).SubExpr(pg.Mod(opsTable.Score, deform.Val(int64(3)))),
 	)
 	bitwise := pg.ShiftLeft(pg.BitXor(pg.BitAnd(opsTable.ID, opsTable.Score), pg.BitNot(opsTable.ID)), deform.Val(int32(1)))
 	strExpr := pg.Collate(pg.ConcatOp(opsTable.Title, deform.Val("!")), "C")
 	tzExpr := pg.AtTimeZone(opsTable.CreatedAt, "UTC")
 	ovExpr := pg.Overlaps(opsTable.CreatedAt, opsTable.UpdatedAt, deform.Val(time.Unix(0, 0)), deform.Val(time.Unix(10, 0)))
-	rowPred := pg.And(
+	rowPred := deform.And(
 		pg.RowEq(pg.Row(opsTable.ID, opsTable.Title), pg.Row(deform.Val(int64(1)), deform.Val("a"))),
 		pg.RowNe(pg.Row(opsTable.ID, opsTable.Score), pg.Row(deform.Val(int64(2)), deform.Val(int64(3)))),
 		pg.RowLt(pg.Row(opsTable.ID, opsTable.Score), pg.Row(deform.Val(int64(5)), deform.Val(int64(6)))),
@@ -152,7 +151,7 @@ func TestArithmeticBitwiseCollateTemporalRow(t *testing.T) {
 		r.Get(strExpr)
 		r.Get(tzExpr)
 		return struct{}{}
-	}).From(opsTable).Where(pg.And(ovExpr, rowPred)).ToSQL()
+	}).From(opsTable).Where(deform.And(ovExpr, rowPred)).ToSQL()
 	if err != nil {
 		t.Fatalf("ToSQL failed: %v", err)
 	}
@@ -190,7 +189,7 @@ func TestSafeOpValidationAndSQL(t *testing.T) {
 		pg.SafeOp[int64]("OPERATOR(pg_catalog.+)", opsTable.ID, opsTable.Score),
 		pg.SafeOp[int64](`OPERATOR("public".###)`, opsTable.ID, deform.Val(int64(7))),
 		pg.SQL[string]("COALESCE(?, ?)", opsTable.Note, "none"),
-	).From(opsTable).Where(pg.And(
+	).From(opsTable).Where(deform.And(
 		pg.SafeBoolOp("@>", opsTable.Title, deform.Val("x")),
 		pg.SQLCond("? > ?", opsTable.Score, 0),
 	)).ToSQL()
@@ -240,7 +239,7 @@ func TestOldNewReturningHelpers(t *testing.T) {
 		NewScore int64
 		OldNote  *string
 	}
-	q := b.Update(opsTable).Set(opsTable.Score, 99).Where(pg.Eq(opsTable.ID, 1)).
+	q := b.Update(opsTable).Set(opsTable.Score, 99).Where(opsTable.ID.Eq(1)).
 		Returning(func(r *deform.Row) diffRow {
 			return diffRow{
 				OldScore: r.Get(pg.Old(opsTable.Score)),
@@ -258,7 +257,7 @@ func TestOldNewReturningHelpers(t *testing.T) {
 	}
 
 	// NewAlias check
-	q2 := b.Update(opsTable).Set(opsTable.Score, 100).Where(pg.Eq(opsTable.ID, 1)).
+	q2 := b.Update(opsTable).Set(opsTable.Score, 100).Where(opsTable.ID.Eq(1)).
 		ReturningWith(func(r *deform.Row) int64 {
 			return r.Get(pg.NewAlias("curr", opsTable.Score))
 		}, "prev", "curr")
@@ -274,8 +273,8 @@ func TestOldNewReturningHelpers(t *testing.T) {
 func TestOps_AggregateAwareAndSameOrderNode(t *testing.T) {
 	b := deform.NewBuilder(postgres.New())
 
-	// AggregateAware: pg.Add(deform.Count(opsTable.ID), deform.Val(int64(1))) must trigger Count() subquery wrap
-	aggPlus := pg.Add(deform.Count(opsTable.ID), deform.Val(int64(1)))
+	// AggregateAware: pg.Mod(deform.Count(opsTable.ID), deform.Val(int64(2))) must trigger Count() subquery wrap
+	aggPlus := pg.Mod(deform.Count(opsTable.ID), deform.Val(int64(2)))
 	cntSQL, _, err := b.SelectCol(aggPlus).From(opsTable).ToCountSQL()
 	if err != nil {
 		t.Fatalf("ToCountSQL failed: %v", err)
@@ -285,10 +284,10 @@ func TestOps_AggregateAwareAndSameOrderNode(t *testing.T) {
 	}
 
 	// SameOrderNode: UNION compound ORDER BY rewrites matching pg expression to alias
-	ordExpr := pg.Add(opsTable.Score, deform.Val(int64(10)))
+	ordExpr := pg.Mod(opsTable.Score, deform.Val(int64(10)))
 	u1 := b.SelectCol(ordExpr.As("adj_score")).From(opsTable)
 	u2 := b.SelectCol(opsTable.ID.As("adj_score")).From(opsTable)
-	uSQL, _, err := u1.Union(u2).OrderBy(pg.Add(opsTable.Score, deform.Val(int64(10))).Desc()).ToSQL()
+	uSQL, _, err := u1.Union(u2).OrderBy(pg.Mod(opsTable.Score, deform.Val(int64(10))).Desc()).ToSQL()
 	if err != nil {
 		t.Fatalf("Union OrderBy ToSQL failed: %v", err)
 	}

@@ -15,15 +15,15 @@ import (
 // Classic PostgreSQL JSON / JSONB Functions
 // ---------------------------------------------------------------------------
 
-func ToJSON(val ast.Node) deform.ScalarExpr[RawJSON] {
+func ToJSON(val deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("TO_JSON", sanitizeASTNode(val))
 }
 
-func ToJSONB(val ast.Node) deform.ScalarExpr[RawJSON] {
+func ToJSONB(val deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("TO_JSONB", sanitizeASTNode(val))
 }
 
-func ArrayToJSON(arr ast.Node, prettyBool ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
+func ArrayToJSON(arr deform.Node, prettyBool ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
 	if len(prettyBool) > 1 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: ArrayToJSON accepts at most 1 pretty_bool argument"))
 	}
@@ -34,7 +34,7 @@ func ArrayToJSON(arr ast.Node, prettyBool ...deform.Expr[bool]) deform.ScalarExp
 	return funcExpr[RawJSON]("ARRAY_TO_JSON", args...)
 }
 
-func RowToJSON(record ast.Node, prettyBool ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
+func RowToJSON(record deform.Node, prettyBool ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
 	if len(prettyBool) > 1 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: RowToJSON accepts at most 1 pretty_bool argument"))
 	}
@@ -45,22 +45,22 @@ func RowToJSON(record ast.Node, prettyBool ...deform.Expr[bool]) deform.ScalarEx
 	return funcExpr[RawJSON]("ROW_TO_JSON", args...)
 }
 
-func JSONBuildArray(args ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBuildArray(args ...deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("JSON_BUILD_ARRAY", args...)
 }
 
-func JSONBBuildArray(args ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBBuildArray(args ...deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("JSONB_BUILD_ARRAY", args...)
 }
 
-func JSONBuildObject(args ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBuildObject(args ...deform.Node) deform.ScalarExpr[RawJSON] {
 	if len(args)%2 != 0 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBuildObject requires an even number of key/value arguments, got %d", len(args)))
 	}
 	return funcExpr[RawJSON]("JSON_BUILD_OBJECT", args...)
 }
 
-func JSONBBuildObject(args ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBBuildObject(args ...deform.Node) deform.ScalarExpr[RawJSON] {
 	if len(args)%2 != 0 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBBuildObject requires an even number of key/value arguments, got %d", len(args)))
 	}
@@ -68,7 +68,7 @@ func JSONBBuildObject(args ...ast.Node) deform.ScalarExpr[RawJSON] {
 }
 
 // JSONObjectFromArray emits classic PostgreSQL JSON_OBJECT(text[]) or JSON_OBJECT(keys, values).
-func JSONObjectFromArray(args ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONObjectFromArray(args ...deform.Node) deform.ScalarExpr[RawJSON] {
 	if len(args) < 1 || len(args) > 2 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONObjectFromArray requires 1 or 2 arguments, got %d", len(args)))
 	}
@@ -76,30 +76,30 @@ func JSONObjectFromArray(args ...ast.Node) deform.ScalarExpr[RawJSON] {
 }
 
 // JSONBObject emits classic PostgreSQL JSONB_OBJECT(text[]) or JSONB_OBJECT(keys, values).
-func JSONBObject(args ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBObject(args ...deform.Node) deform.ScalarExpr[RawJSON] {
 	if len(args) < 1 || len(args) > 2 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBObject requires 1 or 2 arguments, got %d", len(args)))
 	}
 	return funcExpr[RawJSON]("JSONB_OBJECT", args...)
 }
 
-func JSONArrayLength(doc ast.Node) deform.ScalarExpr[int64] {
+func JSONArrayLength(doc deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("JSON_ARRAY_LENGTH", sanitizeASTNode(doc))
 }
 
-func JSONBArrayLength(doc ast.Node) deform.ScalarExpr[int64] {
+func JSONBArrayLength(doc deform.Node) deform.ScalarExpr[int64] {
 	return funcExpr[int64]("JSONB_ARRAY_LENGTH", sanitizeASTNode(doc))
 }
 
-func JSONTypeof(doc ast.Node) deform.ScalarExpr[string] {
+func JSONTypeof(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSON_TYPEOF", sanitizeASTNode(doc))
 }
 
-func JSONBTypeof(doc ast.Node) deform.ScalarExpr[string] {
+func JSONBTypeof(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSONB_TYPEOF", sanitizeASTNode(doc))
 }
 
-func JSONStripNulls(doc ast.Node, stripInArrays ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
+func JSONStripNulls(doc deform.Node, stripInArrays ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
 	if len(stripInArrays) > 1 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONStripNulls accepts at most 1 strip_in_arrays argument"))
 	}
@@ -110,7 +110,7 @@ func JSONStripNulls(doc ast.Node, stripInArrays ...deform.Expr[bool]) deform.Sca
 	return funcExpr[RawJSON]("JSON_STRIP_NULLS", args...)
 }
 
-func JSONBStripNulls(doc ast.Node, stripInArrays ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
+func JSONBStripNulls(doc deform.Node, stripInArrays ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
 	if len(stripInArrays) > 1 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBStripNulls accepts at most 1 strip_in_arrays argument"))
 	}
@@ -121,7 +121,7 @@ func JSONBStripNulls(doc ast.Node, stripInArrays ...deform.Expr[bool]) deform.Sc
 	return funcExpr[RawJSON]("JSONB_STRIP_NULLS", args...)
 }
 
-func JSONBSet(target, path, newVal ast.Node, createIfMissing ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
+func JSONBSet(target, path, newVal deform.Node, createIfMissing ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
 	if len(createIfMissing) > 1 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBSet accepts at most 1 create_if_missing argument"))
 	}
@@ -132,7 +132,7 @@ func JSONBSet(target, path, newVal ast.Node, createIfMissing ...deform.Expr[bool
 	return funcExpr[RawJSON]("JSONB_SET", args...)
 }
 
-func JSONBSetLax(target, path, newVal ast.Node, opts ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBSetLax(target, path, newVal deform.Node, opts ...deform.Node) deform.ScalarExpr[RawJSON] {
 	if len(opts) > 2 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBSetLax accepts at most 2 optional arguments"))
 	}
@@ -141,7 +141,7 @@ func JSONBSetLax(target, path, newVal ast.Node, opts ...ast.Node) deform.ScalarE
 	return funcExpr[RawJSON]("JSONB_SET_LAX", args...)
 }
 
-func JSONBInsert(target, path, newVal ast.Node, insertAfter ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
+func JSONBInsert(target, path, newVal deform.Node, insertAfter ...deform.Expr[bool]) deform.ScalarExpr[RawJSON] {
 	if len(insertAfter) > 1 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONBInsert accepts at most 1 insert_after argument"))
 	}
@@ -152,11 +152,11 @@ func JSONBInsert(target, path, newVal ast.Node, insertAfter ...deform.Expr[bool]
 	return funcExpr[RawJSON]("JSONB_INSERT", args...)
 }
 
-func JSONBPretty(doc ast.Node) deform.ScalarExpr[string] {
+func JSONBPretty(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSONB_PRETTY", sanitizeASTNode(doc))
 }
 
-func JSONExtractPath(target ast.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[RawJSON] {
+func JSONExtractPath(target deform.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[RawJSON] {
 	args := make([]ast.Node, 1+len(pathElems))
 	args[0] = sanitizeASTNode(target)
 	for i, p := range pathElems {
@@ -165,7 +165,7 @@ func JSONExtractPath(target ast.Node, pathElems ...deform.Expr[string]) deform.S
 	return funcExpr[RawJSON]("JSON_EXTRACT_PATH", args...)
 }
 
-func JSONBExtractPath(target ast.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[RawJSON] {
+func JSONBExtractPath(target deform.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[RawJSON] {
 	args := make([]ast.Node, 1+len(pathElems))
 	args[0] = sanitizeASTNode(target)
 	for i, p := range pathElems {
@@ -174,7 +174,7 @@ func JSONBExtractPath(target ast.Node, pathElems ...deform.Expr[string]) deform.
 	return funcExpr[RawJSON]("JSONB_EXTRACT_PATH", args...)
 }
 
-func JSONExtractPathText(target ast.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[string] {
+func JSONExtractPathText(target deform.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[string] {
 	args := make([]ast.Node, 1+len(pathElems))
 	args[0] = sanitizeASTNode(target)
 	for i, p := range pathElems {
@@ -183,7 +183,7 @@ func JSONExtractPathText(target ast.Node, pathElems ...deform.Expr[string]) defo
 	return funcExpr[string]("JSON_EXTRACT_PATH_TEXT", args...)
 }
 
-func JSONBExtractPathText(target ast.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[string] {
+func JSONBExtractPathText(target deform.Node, pathElems ...deform.Expr[string]) deform.ScalarExpr[string] {
 	args := make([]ast.Node, 1+len(pathElems))
 	args[0] = sanitizeASTNode(target)
 	for i, p := range pathElems {
@@ -205,7 +205,7 @@ func jsonbPathArgs(name string, target, path ast.Node, extra []ast.Node) ([]ast.
 	return args, nil
 }
 
-func JSONBPathExists(target, path ast.Node, extra ...ast.Node) deform.BoolExpr {
+func JSONBPathExists(target, path deform.Node, extra ...deform.Node) deform.BoolExpr {
 	args, err := jsonbPathArgs("JSONBPathExists", target, path, extra)
 	if err != nil {
 		return errorBool(err)
@@ -213,7 +213,7 @@ func JSONBPathExists(target, path ast.Node, extra ...ast.Node) deform.BoolExpr {
 	return funcBool("JSONB_PATH_EXISTS", args...)
 }
 
-func JSONBPathMatch(target, path ast.Node, extra ...ast.Node) deform.BoolExpr {
+func JSONBPathMatch(target, path deform.Node, extra ...deform.Node) deform.BoolExpr {
 	args, err := jsonbPathArgs("JSONBPathMatch", target, path, extra)
 	if err != nil {
 		return errorBool(err)
@@ -221,7 +221,7 @@ func JSONBPathMatch(target, path ast.Node, extra ...ast.Node) deform.BoolExpr {
 	return funcBool("JSONB_PATH_MATCH", args...)
 }
 
-func JSONBPathQuery(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBPathQuery(target, path deform.Node, extra ...deform.Node) deform.ScalarExpr[RawJSON] {
 	args, err := jsonbPathArgs("JSONBPathQuery", target, path, extra)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -229,7 +229,7 @@ func JSONBPathQuery(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[
 	return funcExpr[RawJSON]("JSONB_PATH_QUERY", args...)
 }
 
-func JSONBPathQueryArray(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBPathQueryArray(target, path deform.Node, extra ...deform.Node) deform.ScalarExpr[RawJSON] {
 	args, err := jsonbPathArgs("JSONBPathQueryArray", target, path, extra)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -237,7 +237,7 @@ func JSONBPathQueryArray(target, path ast.Node, extra ...ast.Node) deform.Scalar
 	return funcExpr[RawJSON]("JSONB_PATH_QUERY_ARRAY", args...)
 }
 
-func JSONBPathQueryFirst(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBPathQueryFirst(target, path deform.Node, extra ...deform.Node) deform.ScalarExpr[RawJSON] {
 	args, err := jsonbPathArgs("JSONBPathQueryFirst", target, path, extra)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -245,7 +245,7 @@ func JSONBPathQueryFirst(target, path ast.Node, extra ...ast.Node) deform.Scalar
 	return funcExpr[RawJSON]("JSONB_PATH_QUERY_FIRST", args...)
 }
 
-func JSONBPathExistsTZ(target, path ast.Node, extra ...ast.Node) deform.BoolExpr {
+func JSONBPathExistsTZ(target, path deform.Node, extra ...deform.Node) deform.BoolExpr {
 	args, err := jsonbPathArgs("JSONBPathExistsTZ", target, path, extra)
 	if err != nil {
 		return errorBool(err)
@@ -253,7 +253,7 @@ func JSONBPathExistsTZ(target, path ast.Node, extra ...ast.Node) deform.BoolExpr
 	return funcBool("JSONB_PATH_EXISTS_TZ", args...)
 }
 
-func JSONBPathMatchTZ(target, path ast.Node, extra ...ast.Node) deform.BoolExpr {
+func JSONBPathMatchTZ(target, path deform.Node, extra ...deform.Node) deform.BoolExpr {
 	args, err := jsonbPathArgs("JSONBPathMatchTZ", target, path, extra)
 	if err != nil {
 		return errorBool(err)
@@ -261,7 +261,7 @@ func JSONBPathMatchTZ(target, path ast.Node, extra ...ast.Node) deform.BoolExpr 
 	return funcBool("JSONB_PATH_MATCH_TZ", args...)
 }
 
-func JSONBPathQueryTZ(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBPathQueryTZ(target, path deform.Node, extra ...deform.Node) deform.ScalarExpr[RawJSON] {
 	args, err := jsonbPathArgs("JSONBPathQueryTZ", target, path, extra)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -269,7 +269,7 @@ func JSONBPathQueryTZ(target, path ast.Node, extra ...ast.Node) deform.ScalarExp
 	return funcExpr[RawJSON]("JSONB_PATH_QUERY_TZ", args...)
 }
 
-func JSONBPathQueryArrayTZ(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBPathQueryArrayTZ(target, path deform.Node, extra ...deform.Node) deform.ScalarExpr[RawJSON] {
 	args, err := jsonbPathArgs("JSONBPathQueryArrayTZ", target, path, extra)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -277,7 +277,7 @@ func JSONBPathQueryArrayTZ(target, path ast.Node, extra ...ast.Node) deform.Scal
 	return funcExpr[RawJSON]("JSONB_PATH_QUERY_ARRAY_TZ", args...)
 }
 
-func JSONBPathQueryFirstTZ(target, path ast.Node, extra ...ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBPathQueryFirstTZ(target, path deform.Node, extra ...deform.Node) deform.ScalarExpr[RawJSON] {
 	args, err := jsonbPathArgs("JSONBPathQueryFirstTZ", target, path, extra)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -286,12 +286,12 @@ func JSONBPathQueryFirstTZ(target, path ast.Node, extra ...ast.Node) deform.Scal
 }
 
 // JSONScalar emits JSON_SCALAR(val) (PostgreSQL 16+).
-func JSONScalar(val ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONScalar(val deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("JSON_SCALAR", sanitizeASTNode(val))
 }
 
 // JSONSerialize emits JSON_SERIALIZE(val [RETURNING pgType]) (PostgreSQL 16+).
-func JSONSerialize(val ast.Node, returning ...Type) deform.ScalarExpr[string] {
+func JSONSerialize(val deform.Node, returning ...Type) deform.ScalarExpr[string] {
 	if len(returning) > 1 {
 		return errorExpr[string](fmt.Errorf("pg: JSONSerialize accepts at most 1 returning type"))
 	}
@@ -309,7 +309,7 @@ func JSONSerialize(val ast.Node, returning ...Type) deform.ScalarExpr[string] {
 		children: []ast.Node{cv},
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("JSON_SERIALIZE(")
-			if err := deform.AppendNode(w, cv); err != nil {
+			if err := appendNode(w, cv); err != nil {
 				return err
 			}
 			w.WriteString(" RETURNING ")
@@ -322,59 +322,59 @@ func JSONSerialize(val ast.Node, returning ...Type) deform.ScalarExpr[string] {
 
 // Set-returning JSON/JSONB functions
 
-func JSONEach(doc ast.Node) ast.Node {
+func JSONEach(doc deform.Node) deform.Node {
 	return funcNode("JSON_EACH", sanitizeASTNode(doc))
 }
 
-func JSONBEach(doc ast.Node) ast.Node {
+func JSONBEach(doc deform.Node) deform.Node {
 	return funcNode("JSONB_EACH", sanitizeASTNode(doc))
 }
 
-func JSONEachText(doc ast.Node) ast.Node {
+func JSONEachText(doc deform.Node) deform.Node {
 	return funcNode("JSON_EACH_TEXT", sanitizeASTNode(doc))
 }
 
-func JSONBEachText(doc ast.Node) ast.Node {
+func JSONBEachText(doc deform.Node) deform.Node {
 	return funcNode("JSONB_EACH_TEXT", sanitizeASTNode(doc))
 }
 
-func JSONObjectKeys(doc ast.Node) deform.ScalarExpr[string] {
+func JSONObjectKeys(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSON_OBJECT_KEYS", sanitizeASTNode(doc))
 }
 
-func JSONBObjectKeys(doc ast.Node) deform.ScalarExpr[string] {
+func JSONBObjectKeys(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSONB_OBJECT_KEYS", sanitizeASTNode(doc))
 }
 
-func JSONArrayElements(doc ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONArrayElements(doc deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("JSON_ARRAY_ELEMENTS", sanitizeASTNode(doc))
 }
 
-func JSONBArrayElements(doc ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONBArrayElements(doc deform.Node) deform.ScalarExpr[RawJSON] {
 	return funcExpr[RawJSON]("JSONB_ARRAY_ELEMENTS", sanitizeASTNode(doc))
 }
 
-func JSONArrayElementsText(doc ast.Node) deform.ScalarExpr[string] {
+func JSONArrayElementsText(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSON_ARRAY_ELEMENTS_TEXT", sanitizeASTNode(doc))
 }
 
-func JSONBArrayElementsText(doc ast.Node) deform.ScalarExpr[string] {
+func JSONBArrayElementsText(doc deform.Node) deform.ScalarExpr[string] {
 	return funcExpr[string]("JSONB_ARRAY_ELEMENTS_TEXT", sanitizeASTNode(doc))
 }
 
-func JSONPopulateRecord(base, doc ast.Node) ast.Node {
+func JSONPopulateRecord(base, doc deform.Node) deform.Node {
 	return funcNode("JSON_POPULATE_RECORD", sanitizeASTNode(base), sanitizeASTNode(doc))
 }
 
-func JSONBPopulateRecord(base, doc ast.Node) ast.Node {
+func JSONBPopulateRecord(base, doc deform.Node) deform.Node {
 	return funcNode("JSONB_POPULATE_RECORD", sanitizeASTNode(base), sanitizeASTNode(doc))
 }
 
-func JSONToRecord(doc ast.Node) ast.Node {
+func JSONToRecord(doc deform.Node) deform.Node {
 	return funcNode("JSON_TO_RECORD", sanitizeASTNode(doc))
 }
 
-func JSONBToRecord(doc ast.Node) ast.Node {
+func JSONBToRecord(doc deform.Node) deform.Node {
 	return funcNode("JSONB_TO_RECORD", sanitizeASTNode(doc))
 }
 
@@ -382,150 +382,150 @@ func JSONBToRecord(doc ast.Node) ast.Node {
 // JSON / JSONB Operators & IS [NOT] JSON
 // ---------------------------------------------------------------------------
 
-func JSONGet(lhs ast.Node, key string) deform.ScalarExpr[RawJSON] {
+func JSONGet(lhs deform.Node, key string) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("->", lhs, valNode(key))
 }
 
-func JSONGetExpr(lhs ast.Node, key deform.Expr[string]) deform.ScalarExpr[RawJSON] {
+func JSONGetExpr(lhs deform.Node, key deform.Expr[string]) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("->", lhs, unwrapExpr(key))
 }
 
-func JSONGetText(lhs ast.Node, key string) deform.ScalarExpr[string] {
+func JSONGetText(lhs deform.Node, key string) deform.ScalarExpr[string] {
 	return opExpr[string]("->>", lhs, valNode(key))
 }
 
-func JSONGetTextExpr(lhs ast.Node, key deform.Expr[string]) deform.ScalarExpr[string] {
+func JSONGetTextExpr(lhs deform.Node, key deform.Expr[string]) deform.ScalarExpr[string] {
 	return opExpr[string]("->>", lhs, unwrapExpr(key))
 }
 
-func JSONGetIndex(lhs ast.Node, idx int) deform.ScalarExpr[RawJSON] {
+func JSONGetIndex(lhs deform.Node, idx int) deform.ScalarExpr[RawJSON] {
 	if int64(idx) < math.MinInt32 || int64(idx) > math.MaxInt32 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONGetIndex index %d out of int32 range", idx))
 	}
 	return opExpr[RawJSON]("->", lhs, unwrapExpr(TypedVal(int32(idx), TypeInt)))
 }
 
-func JSONGetIndexExpr(lhs, idx ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONGetIndexExpr(lhs, idx deform.Node) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("->", lhs, idx)
 }
 
-func JSONGetIndexText(lhs ast.Node, idx int) deform.ScalarExpr[string] {
+func JSONGetIndexText(lhs deform.Node, idx int) deform.ScalarExpr[string] {
 	if int64(idx) < math.MinInt32 || int64(idx) > math.MaxInt32 {
 		return errorExpr[string](fmt.Errorf("pg: JSONGetIndexText index %d out of int32 range", idx))
 	}
 	return opExpr[string]("->>", lhs, unwrapExpr(TypedVal(int32(idx), TypeInt)))
 }
 
-func JSONGetIndexTextExpr(lhs, idx ast.Node) deform.ScalarExpr[string] {
+func JSONGetIndexTextExpr(lhs, idx deform.Node) deform.ScalarExpr[string] {
 	return opExpr[string]("->>", lhs, idx)
 }
 
-func JSONPath(lhs ast.Node, path []string) deform.ScalarExpr[RawJSON] {
+func JSONPath(lhs deform.Node, path []string) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("#>", lhs, valNode(Array[string](slices.Clone(path))))
 }
 
-func JSONPathExpr(lhs, path ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONPathExpr(lhs, path deform.Node) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("#>", lhs, path)
 }
 
-func JSONPathText(lhs ast.Node, path []string) deform.ScalarExpr[string] {
+func JSONPathText(lhs deform.Node, path []string) deform.ScalarExpr[string] {
 	return opExpr[string]("#>>", lhs, valNode(Array[string](slices.Clone(path))))
 }
 
-func JSONPathTextExpr(lhs, path ast.Node) deform.ScalarExpr[string] {
+func JSONPathTextExpr(lhs, path deform.Node) deform.ScalarExpr[string] {
 	return opExpr[string]("#>>", lhs, path)
 }
 
-func JSONContains(lhs, rhs ast.Node) deform.BoolExpr {
+func JSONContains(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("@>", lhs, rhs)
 }
 
-func JSONContainedBy(lhs, rhs ast.Node) deform.BoolExpr {
+func JSONContainedBy(lhs, rhs deform.Node) deform.BoolExpr {
 	return boolOpExpr("<@", lhs, rhs)
 }
 
-func JSONHasKey(lhs ast.Node, key string) deform.BoolExpr {
+func JSONHasKey(lhs deform.Node, key string) deform.BoolExpr {
 	return boolOpExpr("?", lhs, valNode(key))
 }
 
-func JSONHasKeyExpr(lhs ast.Node, key deform.Expr[string]) deform.BoolExpr {
+func JSONHasKeyExpr(lhs deform.Node, key deform.Expr[string]) deform.BoolExpr {
 	return boolOpExpr("?", lhs, unwrapExpr(key))
 }
 
-func JSONHasAnyKey(lhs ast.Node, keys []string) deform.BoolExpr {
+func JSONHasAnyKey(lhs deform.Node, keys []string) deform.BoolExpr {
 	return boolOpExpr("?|", lhs, valNode(Array[string](slices.Clone(keys))))
 }
 
-func JSONHasAnyKeyExpr(lhs, keys ast.Node) deform.BoolExpr {
+func JSONHasAnyKeyExpr(lhs, keys deform.Node) deform.BoolExpr {
 	return boolOpExpr("?|", lhs, keys)
 }
 
-func JSONHasAllKeys(lhs ast.Node, keys []string) deform.BoolExpr {
+func JSONHasAllKeys(lhs deform.Node, keys []string) deform.BoolExpr {
 	return boolOpExpr("?&", lhs, valNode(Array[string](slices.Clone(keys))))
 }
 
-func JSONHasAllKeysExpr(lhs, keys ast.Node) deform.BoolExpr {
+func JSONHasAllKeysExpr(lhs, keys deform.Node) deform.BoolExpr {
 	return boolOpExpr("?&", lhs, keys)
 }
 
-func JSONConcat(lhs, rhs ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONConcat(lhs, rhs deform.Node) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("||", lhs, rhs)
 }
 
-func JSONDeleteKey(lhs ast.Node, key string) deform.ScalarExpr[RawJSON] {
+func JSONDeleteKey(lhs deform.Node, key string) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("-", lhs, valNode(key))
 }
 
-func JSONDeleteKeyExpr(lhs ast.Node, key deform.Expr[string]) deform.ScalarExpr[RawJSON] {
+func JSONDeleteKeyExpr(lhs deform.Node, key deform.Expr[string]) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("-", lhs, unwrapExpr(key))
 }
 
-func JSONDeleteIndex(lhs ast.Node, idx int) deform.ScalarExpr[RawJSON] {
+func JSONDeleteIndex(lhs deform.Node, idx int) deform.ScalarExpr[RawJSON] {
 	if int64(idx) < math.MinInt32 || int64(idx) > math.MaxInt32 {
 		return errorExpr[RawJSON](fmt.Errorf("pg: JSONDeleteIndex index %d out of int32 range", idx))
 	}
 	return opExpr[RawJSON]("-", lhs, unwrapExpr(TypedVal(int32(idx), TypeInt)))
 }
 
-func JSONDeleteIndexExpr(lhs, idx ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONDeleteIndexExpr(lhs, idx deform.Node) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("-", lhs, idx)
 }
 
-func JSONDeleteKeys(lhs ast.Node, keys []string) deform.ScalarExpr[RawJSON] {
+func JSONDeleteKeys(lhs deform.Node, keys []string) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("-", lhs, valNode(Array[string](slices.Clone(keys))))
 }
 
-func JSONDeleteKeysExpr(lhs, keys ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONDeleteKeysExpr(lhs, keys deform.Node) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("-", lhs, keys)
 }
 
-func JSONDeletePath(lhs ast.Node, path []string) deform.ScalarExpr[RawJSON] {
+func JSONDeletePath(lhs deform.Node, path []string) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("#-", lhs, valNode(Array[string](slices.Clone(path))))
 }
 
-func JSONDeletePathExpr(lhs, path ast.Node) deform.ScalarExpr[RawJSON] {
+func JSONDeletePathExpr(lhs, path deform.Node) deform.ScalarExpr[RawJSON] {
 	return opExpr[RawJSON]("#-", lhs, path)
 }
 
-func JSONPathExistsOp(lhs ast.Node, jsonpath string) deform.BoolExpr {
+func JSONPathExistsOp(lhs deform.Node, jsonpath string) deform.BoolExpr {
 	if strings.IndexByte(jsonpath, 0) >= 0 {
 		return errorBool(fmt.Errorf("pg: jsonpath contains NUL byte"))
 	}
 	return boolOpExpr("@?", lhs, unwrapExpr(TypedVal(jsonpath, TypeJSONPath)))
 }
 
-func JSONPathExistsOpExpr(lhs, jsonpath ast.Node) deform.BoolExpr {
+func JSONPathExistsOpExpr(lhs, jsonpath deform.Node) deform.BoolExpr {
 	return boolOpExpr("@?", lhs, jsonpath)
 }
 
-func JSONPathMatchOp(lhs ast.Node, jsonpath string) deform.BoolExpr {
+func JSONPathMatchOp(lhs deform.Node, jsonpath string) deform.BoolExpr {
 	if strings.IndexByte(jsonpath, 0) >= 0 {
 		return errorBool(fmt.Errorf("pg: jsonpath contains NUL byte"))
 	}
 	return boolOpExpr("@@", lhs, unwrapExpr(TypedVal(jsonpath, TypeJSONPath)))
 }
 
-func JSONPathMatchOpExpr(lhs, jsonpath ast.Node) deform.BoolExpr {
+func JSONPathMatchOpExpr(lhs, jsonpath deform.Node) deform.BoolExpr {
 	return boolOpExpr("@@", lhs, jsonpath)
 }
 
@@ -579,7 +579,7 @@ func IsJSONWithoutUniqueKeys() IsJSONOption {
 }
 
 // IsJSON emits PostgreSQL 16+ expr IS [NOT] JSON [VALUE|ARRAY|OBJECT|SCALAR] [WITH|WITHOUT UNIQUE KEYS].
-func IsJSON(expr ast.Node, opts ...IsJSONOption) deform.BoolExpr {
+func IsJSON(expr deform.Node, opts ...IsJSONOption) deform.BoolExpr {
 	var cfg isJSONConfig
 	for _, opt := range opts {
 		if opt != nil {
@@ -596,7 +596,7 @@ func IsJSON(expr ast.Node, opts ...IsJSONOption) deform.BoolExpr {
 		children:     []ast.Node{ce},
 		operandParen: true,
 		appendFn: func(w *ast.Writer) error {
-			if err := deform.AppendOperand(w, ce); err != nil {
+			if err := appendOperand(w, ce); err != nil {
 				return err
 			}
 			if cfg.not {
@@ -912,12 +912,12 @@ func sqlJSONDefaultLiteralNode(v any) (ast.Node, error) {
 
 // JSONPair represents a key-value entry in PG17 JSON_OBJECT(...).
 type JSONPair struct {
-	Key ast.Node
-	Val ast.Node
+	Key deform.Node
+	Val deform.Node
 }
 
 // JSONKV constructs a key/value pair for PG17 JSONObject(...).
-func JSONKV(key, val ast.Node) JSONPair {
+func JSONKV(key, val deform.Node) JSONPair {
 	return JSONPair{Key: sanitizeASTNode(key), Val: sanitizeASTNode(val)}
 }
 
@@ -939,7 +939,7 @@ func writeSQLJSONPassing(w *ast.Writer, passing []sqlJSONPassing) error {
 		if i > 0 {
 			w.WriteString(", ")
 		}
-		if err := deform.AppendNode(w, p.val); err != nil {
+		if err := appendNode(w, p.val); err != nil {
 			return err
 		}
 		w.WriteString(" AS ")
@@ -956,7 +956,7 @@ func writeSQLJSONBehavior(w *ast.Writer, suffix string, b *sqlJSONOnBehavior) er
 	w.WriteString(b.mode)
 	if b.mode == "DEFAULT" {
 		w.WriteByte(' ')
-		if err := deform.AppendNode(w, b.def); err != nil {
+		if err := appendNode(w, b.def); err != nil {
 			return err
 		}
 	}
@@ -976,7 +976,7 @@ func applySQLJSONOptions(opts []SQLJSONOption) (sqlJSONConfig, error) {
 }
 
 // JSONConstructor emits PostgreSQL 17 SQL/JSON JSON(expr [WITH|WITHOUT UNIQUE KEYS]).
-func JSONConstructor(expr ast.Node, opts ...SQLJSONOption) deform.ScalarExpr[RawJSON] {
+func JSONConstructor(expr deform.Node, opts ...SQLJSONOption) deform.ScalarExpr[RawJSON] {
 	cfg, err := applySQLJSONOptions(opts)
 	if err != nil {
 		return errorExpr[RawJSON](err)
@@ -991,7 +991,7 @@ func JSONConstructor(expr ast.Node, opts ...SQLJSONOption) deform.ScalarExpr[Raw
 		children: []ast.Node{ce},
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("JSON(")
-			if err := deform.AppendNode(w, ce); err != nil {
+			if err := appendNode(w, ce); err != nil {
 				return err
 			}
 			if cfg.unique != "" {
@@ -1005,7 +1005,7 @@ func JSONConstructor(expr ast.Node, opts ...SQLJSONOption) deform.ScalarExpr[Raw
 }
 
 // JSONArray emits PostgreSQL 17 SQL/JSON JSON_ARRAY([items...] [NULL|ABSENT ON NULL] [RETURNING type]).
-// Each arg may be an ast.Node expression or a SQLJSONOption (JSONNullOnNull, JSONAbsentOnNull, JSONReturning).
+// Each arg may be a deform.Node expression or a SQLJSONOption (JSONNullOnNull, JSONAbsentOnNull, JSONReturning).
 func JSONArray(args ...any) deform.ScalarExpr[RawJSON] {
 	var items []ast.Node
 	var opts []SQLJSONOption
@@ -1038,7 +1038,7 @@ func JSONArray(args ...any) deform.ScalarExpr[RawJSON] {
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				if err := deform.AppendNode(w, item); err != nil {
+				if err := appendNode(w, item); err != nil {
 					return err
 				}
 			}
@@ -1097,11 +1097,11 @@ func JSONObject(args ...any) deform.ScalarExpr[RawJSON] {
 				if i > 0 {
 					w.WriteString(", ")
 				}
-				if err := deform.AppendOperand(w, p.Key); err != nil {
+				if err := appendOperand(w, p.Key); err != nil {
 					return err
 				}
 				w.WriteString(" VALUE ")
-				if err := deform.AppendNode(w, p.Val); err != nil {
+				if err := appendNode(w, p.Val); err != nil {
 					return err
 				}
 				wrote = true
@@ -1135,7 +1135,7 @@ func JSONObject(args ...any) deform.ScalarExpr[RawJSON] {
 
 // JSONExists emits PostgreSQL 17 SQL/JSON JSON_EXISTS(context, 'path' [PASSING ...] [{TRUE|FALSE|UNKNOWN|ERROR} ON ERROR]).
 // The path argument is always emitted as a validated single-quoted SQL literal.
-func JSONExists(context ast.Node, path string, opts ...SQLJSONOption) deform.BoolExpr {
+func JSONExists(context deform.Node, path string, opts ...SQLJSONOption) deform.BoolExpr {
 	if strings.IndexByte(path, 0) >= 0 {
 		return errorBool(fmt.Errorf("pg: JSON_EXISTS path cannot contain NUL byte"))
 	}
@@ -1168,7 +1168,7 @@ func JSONExists(context ast.Node, path string, opts ...SQLJSONOption) deform.Boo
 		children: children,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("JSON_EXISTS(")
-			if err := deform.AppendNode(w, cc); err != nil {
+			if err := appendNode(w, cc); err != nil {
 				return err
 			}
 			w.WriteString(", ")
@@ -1189,7 +1189,7 @@ func JSONExists(context ast.Node, path string, opts ...SQLJSONOption) deform.Boo
 
 // JSONValue emits PostgreSQL 17 SQL/JSON JSON_VALUE(context, 'path' [PASSING ...] [RETURNING type] [ON EMPTY] [ON ERROR]).
 // The path argument is always emitted as a validated single-quoted SQL literal.
-func JSONValue[Out any](context ast.Node, path string, opts ...SQLJSONOption) deform.ScalarExpr[Out] {
+func JSONValue[Out any](context deform.Node, path string, opts ...SQLJSONOption) deform.ScalarExpr[Out] {
 	if strings.IndexByte(path, 0) >= 0 {
 		return errorExpr[Out](fmt.Errorf("pg: JSON_VALUE path cannot contain NUL byte"))
 	}
@@ -1236,7 +1236,7 @@ func JSONValue[Out any](context ast.Node, path string, opts ...SQLJSONOption) de
 		children: children,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("JSON_VALUE(")
-			if err := deform.AppendNode(w, cc); err != nil {
+			if err := appendNode(w, cc); err != nil {
 				return err
 			}
 			w.WriteString(", ")
@@ -1263,12 +1263,12 @@ func JSONValue[Out any](context ast.Node, path string, opts ...SQLJSONOption) de
 }
 
 // JSONQuery emits PostgreSQL 17 SQL/JSON JSON_QUERY(context, 'path' [PASSING ...] [RETURNING type] [WRAPPER] [QUOTES] [ON EMPTY] [ON ERROR]).
-func JSONQuery(context ast.Node, path string, opts ...SQLJSONOption) deform.ScalarExpr[RawJSON] {
+func JSONQuery(context deform.Node, path string, opts ...SQLJSONOption) deform.ScalarExpr[RawJSON] {
 	return JSONQueryAs[RawJSON](context, path, opts...)
 }
 
 // JSONQueryAs is like JSONQuery with an explicit Go return type Out.
-func JSONQueryAs[Out any](context ast.Node, path string, opts ...SQLJSONOption) deform.ScalarExpr[Out] {
+func JSONQueryAs[Out any](context deform.Node, path string, opts ...SQLJSONOption) deform.ScalarExpr[Out] {
 	if strings.IndexByte(path, 0) >= 0 {
 		return errorExpr[Out](fmt.Errorf("pg: JSON_QUERY path cannot contain NUL byte"))
 	}
@@ -1315,7 +1315,7 @@ func JSONQueryAs[Out any](context ast.Node, path string, opts ...SQLJSONOption) 
 		children: children,
 		appendFn: func(w *ast.Writer) error {
 			w.WriteString("JSON_QUERY(")
-			if err := deform.AppendNode(w, cc); err != nil {
+			if err := appendNode(w, cc); err != nil {
 				return err
 			}
 			w.WriteString(", ")
@@ -1553,12 +1553,12 @@ func JTNested(path string, cols ...JSONTableColumn) JSONTableColumn {
 // JSONTable emits a PostgreSQL 17 SQL/JSON JSON_TABLE(...) AS "<alias>" TableSource.
 // Each item in args may be a JSONTableColumn or a SQLJSONOption (JSONPassing, JSONOnError).
 // Path arguments are always emitted as single-quoted SQL literals; PASSING arguments bind via $N.
-func JSONTable(alias string, context ast.Node, path string, args ...any) deform.TableSource {
+func JSONTable(alias string, context deform.Node, path string, args ...any) deform.TableSource {
 	if err := validatePGIdent(alias); err != nil {
-		return deform.TableSourceFromNode(alias, errorASTNode(err))
+		return tableSourceFromNode(alias, errorASTNode(err))
 	}
 	if strings.IndexByte(path, 0) >= 0 {
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: JSON_TABLE path cannot contain NUL byte")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: JSON_TABLE path cannot contain NUL byte")))
 	}
 	var cols []JSONTableColumn
 	var opts []SQLJSONOption
@@ -1566,10 +1566,10 @@ func JSONTable(alias string, context ast.Node, path string, args ...any) deform.
 		switch v := a.(type) {
 		case JSONTableColumn:
 			if v.err != nil {
-				return deform.TableSourceFromNode(alias, errorASTNode(v.err))
+				return tableSourceFromNode(alias, errorASTNode(v.err))
 			}
 			if v.appendFn == nil {
-				return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: uninitialized JSON_TABLE column")))
+				return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: uninitialized JSON_TABLE column")))
 			}
 			cols = append(cols, v)
 		case SQLJSONOption:
@@ -1577,22 +1577,22 @@ func JSONTable(alias string, context ast.Node, path string, args ...any) deform.
 				opts = append(opts, v)
 			}
 		default:
-			return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: JSONTable arg %d has unsupported type %T", i, a)))
+			return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: JSONTable arg %d has unsupported type %T", i, a)))
 		}
 	}
 	if len(cols) == 0 {
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: JSON_TABLE requires at least one column")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: JSON_TABLE requires at least one column")))
 	}
 	cfg, err := applySQLJSONOptions(opts)
 	if err != nil {
-		return deform.TableSourceFromNode(alias, errorASTNode(err))
+		return tableSourceFromNode(alias, errorASTNode(err))
 	}
 	if cfg.returning != "" || cfg.wrapper != "" || cfg.quotes != "" || cfg.onNull != "" || cfg.unique != "" || cfg.onEmpty != nil {
-		return deform.TableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: unsupported option on JSON_TABLE")))
+		return tableSourceFromNode(alias, errorASTNode(fmt.Errorf("pg: unsupported option on JSON_TABLE")))
 	}
 	if cfg.onError != nil {
 		if err := validateOnMode("ON ERROR", cfg.onError.mode, "ERROR", "EMPTY", "EMPTY ARRAY"); err != nil {
-			return deform.TableSourceFromNode(alias, errorASTNode(err))
+			return tableSourceFromNode(alias, errorASTNode(err))
 		}
 	}
 	cc := sanitizeASTNode(context)
@@ -1620,7 +1620,7 @@ func JSONTable(alias string, context ast.Node, path string, args ...any) deform.
 				return deform.ErrUnsupportedByDialect
 			}
 			w.WriteString("JSON_TABLE(")
-			if err := deform.AppendNode(w, cc); err != nil {
+			if err := appendNode(w, cc); err != nil {
 				return err
 			}
 			w.WriteString(", ")
@@ -1648,5 +1648,5 @@ func JSONTable(alias string, context ast.Node, path string, args ...any) deform.
 			return nil
 		},
 	}
-	return deform.TableSourceFromNode(alias, node)
+	return tableSourceFromNode(alias, node)
 }
