@@ -487,7 +487,7 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		// SQLite RETURNING only allows unqualified column references of the modified table.
 		unq := w.PushUnqualifiedColumns()
 		w.WriteString(" RETURNING ")
-		err := appendSQLList(w, q.columns)
+		err := appendProjection(w, q.columns)
 		w.PopScope(unq)
 		w.PopScope(scope)
 		return err
@@ -509,7 +509,7 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		}
 		w.WriteString(") ")
 	}
-	err := appendSQLList(w, q.columns)
+	err := appendProjection(w, q.columns)
 	w.PopScope(scope)
 	return err
 }

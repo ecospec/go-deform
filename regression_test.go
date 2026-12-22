@@ -239,3 +239,63 @@ func TestRegression_BeginTxEmitsLifecycleHooks(t *testing.T) {
 		}
 	}
 }
+
+// An alias names an output column, so it may only be declared in a projection.
+func TestRegression_AliasedExpressionReuse(t *testing.T) {
+	pg := deform.NewBuilder(postgres.New())
+	my := deform.NewBuilder(mysql.New())
+	lite := deform.NewBuilder(sqlite.New())
+	u := testUsers
+	total := deform.Sum(u.Balance).As("total")
+	lower := deform.Raw[string]("LOWER(?)", u.Name).As("lname")
+	tier := deform.When(u.Balance.Gt(10), u.Name).Else(deform.Val("low")).As("tier")
+	sum := deform.Raw[int64]("? + 1", u.Balance).As("next")
+	sub := deform.NewSub("s")
+	subTier := sub.ColAs(tier, "tier")
+
+	for _, tc := range []struct {
+		name string
+		q    interface {
+			ToSQL() (string, []any, error)
+		}
+		want string
+	}{
+		{"order by alias", pg.Select2(u.Name, total).From(u).GroupBy(u.Name).OrderBy(total.Desc()),
+			`SELECT "users"."name", SUM("users"."balance") AS "total" FROM "auth"."users" GROUP BY "users"."name" ORDER BY "total" DESC`},
+		{"mysql order by alias", my.Select2(u.Name, total).From(u).GroupBy(u.Name).OrderBy(total.Desc()),
+			"SELECT `users`.`name`, SUM(`users`.`balance`) AS `total` FROM `users` GROUP BY `users`.`name` ORDER BY `total` DESC"},
+		{"sqlite order by alias", lite.Select2(u.Name, total).From(u).GroupBy(u.Name).OrderBy(total.Desc()),
+			`SELECT "users"."name", SUM("users"."balance") AS "total" FROM "users" GROUP BY "users"."name" ORDER BY "total" DESC`},
+		{"mysql emulated nulls last", my.SelectCol(lower).From(u).OrderBy(lower.Asc().NullsLast()),
+			"SELECT LOWER(`users`.`name`) AS `lname` FROM `users` ORDER BY (`lname` IS NULL) ASC, `lname` ASC"},
+		{"group by projected alias", pg.Select2(tier, deform.CountAll()).From(u).GroupBy(tier).OrderBy(tier.Asc()),
+			`SELECT CASE WHEN "users"."balance" > $1 THEN "users"."name" ELSE $2 END AS "tier", COUNT(*) FROM "auth"."users" GROUP BY 1 ORDER BY "tier" ASC`},
+		{"group by realiased column", pg.SelectCol(subTier).From(sub.From(u).GroupBy(tier)),
+			`SELECT "s"."tier" FROM (SELECT CASE WHEN "users"."balance" > $1 THEN "users"."name" ELSE $2 END AS "tier" FROM "auth"."users" GROUP BY 1) AS "s"`},
+		{"group by unprojected alias", pg.SelectCol(deform.CountAll()).From(u).GroupBy(lower).OrderBy(lower.Asc()),
+			`SELECT COUNT(*) FROM "auth"."users" GROUP BY LOWER("users"."name") ORDER BY LOWER("users"."name") ASC`},
+		{"ambiguous alias orders by expression", pg.Select2(u.Name, total.As("name")).From(u).GroupBy(u.Name).OrderBy(total.As("name").Desc()),
+			`SELECT "users"."name", SUM("users"."balance") AS "name" FROM "auth"."users" GROUP BY "users"."name" ORDER BY SUM("users"."balance") DESC`},
+		{"same alias for another expression", pg.SelectCol(u.Name.As("x")).From(u).OrderBy(u.ID.As("x").Asc()),
+			`SELECT "users"."name" AS "x" FROM "auth"."users" ORDER BY "users"."id" ASC`},
+		{"where and having", pg.SelectCol(total).From(u).Where(lower.Eq("a")).GroupBy(u.Name).Having(total.Gt(5)),
+			`SELECT SUM("users"."balance") AS "total" FROM "auth"."users" WHERE (LOWER("users"."name")) = $1 GROUP BY "users"."name" HAVING SUM("users"."balance") > $2`},
+		{"operand keeps grouping", pg.SelectCol(sum.Mul(2)).From(u),
+			`SELECT (("users"."balance" + 1) * $1) FROM "auth"."users"`},
+		{"function argument", pg.SelectCol(deform.Max(u.Balance.As("b"))).From(u),
+			`SELECT MAX("users"."balance") FROM "auth"."users"`},
+		{"distinct on", pg.SelectCol(lower).DistinctOn(lower).From(u).OrderBy(lower.Asc()),
+			`SELECT DISTINCT ON ("lname") LOWER("users"."name") AS "lname" FROM "auth"."users" ORDER BY "lname" ASC`},
+		{"returning", pg.Update(u).Set(u.Name, "a").Where(u.ID.Eq(1)).ReturningCol(lower),
+			`UPDATE "auth"."users" SET "name" = $1 WHERE "users"."id" = $2 RETURNING LOWER("users"."name") AS "lname"`},
+		{"raw stays verbatim", pg.SelectCol(deform.Raw[string]("(SELECT ?)", lower)).From(u),
+			`SELECT (SELECT LOWER("users"."name") AS "lname") FROM "auth"."users"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := tc.q.ToSQL()
+			if err != nil || got != tc.want {
+				t.Fatalf("got  %s (err=%v)\nwant %s", got, err, tc.want)
+			}
+		})
+	}
+}

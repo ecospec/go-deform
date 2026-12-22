@@ -853,6 +853,8 @@ func (rawNode) appendArg(w *ast.Writer, rawArg any) error {
 		} else {
 			w.Append(arg)
 		}
+	case *aliasNode:
+		w.Check(appendProjected(w, arg))
 	case ast.Node:
 		w.Append(arg)
 	case TableSource:

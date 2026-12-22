@@ -272,8 +272,9 @@ func TestExpr_ColumnAndScalarOperators(t *testing.T) {
 				{"in_sub", c.InSub(sub), " IN (SELECT $1)", []any{int64(2)}}, {"not_in_sub", c.NotInSub(sub), " NOT IN (SELECT $1)", []any{int64(2)}},
 				{"like", c.Like("a%"), " LIKE $1", []any{"a%"}}, {"not_like", c.NotLike("a%"), " NOT LIKE $1", []any{"a%"}}, {"ilike", c.ILike("a%"), " ILIKE $1", []any{"a%"}},
 				{"asc", c.Asc(), " ASC", nil}, {"desc", c.Desc(), " DESC", nil}, {"nulls_first", c.AscNullsFirst(), " ASC NULLS FIRST", nil}, {"nulls_last", c.DescNullsLast(), " DESC NULLS LAST", nil},
-				{"alias", c.As(`a"b`), ` AS "a""b"`, nil},
+				{"alias", c.As(`a"b`), "", nil},
 			}
+			checkExprSQL(t, postgres.New(), SubSelect(c.As(`a"b`)), "SELECT "+base.sql+` AS "a""b"`)
 			for _, tt := range cases {
 				t.Run(tt.name, func(t *testing.T) { checkExprSQL(t, postgres.New(), tt.node, base.sql+tt.suffix, tt.args...) })
 			}

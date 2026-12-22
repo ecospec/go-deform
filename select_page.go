@@ -110,10 +110,7 @@ func (n *derivedAliasNode) AppendSQL(w *ast.Writer) error {
 	if n == nil {
 		return errNilExpr
 	}
-	w.Check(appendNode(w, n.expr))
-	w.WriteString(" AS ")
-	w.WriteValidatedIdent(n.alias)
-	return nil
+	return appendNode(w, n.expr)
 }
 
 func allDirectAggregateCols(cols []ast.Node) bool {
@@ -144,7 +141,7 @@ type validatedAggregateCountNode struct {
 }
 
 func (n validatedAggregateCountNode) AppendSQL(w *ast.Writer) error {
-	if err := w.DiscardAfter(func() error { return appendSQLList(w, n.cols) }); err != nil {
+	if err := w.DiscardAfter(func() error { return appendProjection(w, n.cols) }); err != nil {
 		return err
 	}
 	w.WriteString("COUNT(*)")

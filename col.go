@@ -839,17 +839,28 @@ type aliasNode struct {
 func (n *aliasNode) containsAggregate(d string) bool {
 	return n != nil && hasAggregateNode(n.expr, d)
 }
+
+// AppendSQL emits the aliased expression alone: only a projection can declare
+// the alias, which appendProjection does.
 func (n *aliasNode) AppendSQL(w *ast.Writer) error {
 	if n == nil {
 		return errNilExpr
 	}
-	w.Check(appendNode(w, n.expr))
-	w.WriteString(" AS ")
+	return appendNode(w, n.expr)
+}
+func (n *aliasNode) appendOperandSQL(w *ast.Writer) error {
+	if n == nil {
+		return errNilExpr
+	}
+	return appendOperand(w, n.expr)
+}
+func (n *aliasNode) appendName(w *ast.Writer) {
 	w.WritePreQuoted(n.alias, n.quotedDouble, n.quotedBacktick)
-	return nil
 }
 
-// As assigns a projection alias, quoted by the active dialect.
+// As assigns a projection alias, quoted by the active dialect. The result can be
+// reused outside the projection: ORDER BY and DISTINCT ON refer to the projected
+// alias, GROUP BY to its position, and other clauses repeat the expression.
 func (e ScalarExpr[V]) As(alias string) ScalarExpr[V] {
 	if strings.TrimSpace(alias) == "" {
 		return ScalarExpr[V]{node: errorNode{err: fmt.Errorf("deform: column alias must be nonempty")}}
@@ -857,8 +868,12 @@ func (e ScalarExpr[V]) As(alias string) ScalarExpr[V] {
 	if strings.IndexByte(alias, 0) >= 0 {
 		return ScalarExpr[V]{node: errorNode{err: errNULIdentifier}}
 	}
+	expr := e.node
+	if inner, ok := expr.(*aliasNode); ok && inner != nil {
+		expr = inner.expr // The new alias replaces the old one.
+	}
 	return ScalarExpr[V]{node: &aliasNode{
-		expr:           e.node,
+		expr:           expr,
 		alias:          alias,
 		quotedDouble:   ast.QuoteIdent('"', alias),
 		quotedBacktick: ast.QuoteIdent('`', alias),

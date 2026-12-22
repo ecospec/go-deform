@@ -127,7 +127,14 @@ func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int, dedupe bool) error {
 // Compound ORDER BY addresses output columns, not tables inside the operands.
 func (q *SelectQuery[R]) appendOrders(w *ast.Writer) error {
 	if q.extra == nil || len(q.extra.setOps) == 0 {
-		return appendSQLList(w, q.orders)
+		for i, order := range q.orders {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			order.expr = orderTarget(q.cols(), order.expr)
+			w.Check(order.AppendSQL(w))
+		}
+		return nil
 	}
 	cols := dedupeDerivedColumns(q.cols())
 	for i, order := range q.orders {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"slices"
+	"strings"
 	"unique"
 
 	"github.com/ecospec/go-deform/internal/ast"
@@ -769,13 +770,18 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 	if e != nil {
 		if len(e.distinctOn) > 0 {
 			w.WriteString("DISTINCT ON (")
-			w.Check(appendSQLList(w, e.distinctOn))
+			for i, expr := range e.distinctOn {
+				if i > 0 {
+					w.WriteString(", ")
+				}
+				w.Check(appendNode(w, orderTarget(q.cols(), expr)))
+			}
 			w.WriteString(") ")
 		} else if e.distinct {
 			w.WriteString("DISTINCT ")
 		}
 	}
-	w.Check(appendSQLList(w, cols))
+	w.Check(appendProjection(w, cols))
 	if q.from != nil {
 		w.WriteString(" FROM ")
 		w.Check(q.from.AppendTableSQL(w))
@@ -808,7 +814,18 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 	}
 	if len(q.groups) > 0 {
 		w.WriteString(" GROUP BY ")
-		w.Check(appendSQLList(w, q.groups))
+		for i, group := range q.groups {
+			if i > 0 {
+				w.WriteString(", ")
+			}
+			// A name would resolve to an input column first, and repeating the
+			// expression would bind new parameters that PostgreSQL cannot match.
+			if pos := projectedAlias(q.cols(), group); pos > 0 {
+				w.WriteInt(pos)
+			} else {
+				w.Check(appendNode(w, group))
+			}
+		}
 	}
 	if !isNoOp(q.having) {
 		w.WriteString(" HAVING ")
@@ -937,6 +954,75 @@ func appendSQLList[N ast.Node](w *ast.Writer, nodes []N) error {
 		}
 	}
 	return nil
+}
+
+// appendProjection renders output columns, the only place aliases are declared.
+func appendProjection(w *ast.Writer, cols []ast.Node) error {
+	for i, col := range cols {
+		if i > 0 {
+			w.WriteString(", ")
+		}
+		w.Check(appendProjected(w, col))
+	}
+	return nil
+}
+
+func appendProjected(w *ast.Writer, col ast.Node) error {
+	switch c := unwrapProjectionNode(col).(type) {
+	case *aliasNode:
+		if c == nil {
+			return errNilExpr
+		}
+		w.Check(appendNode(w, c.expr))
+		w.WriteString(" AS ")
+		c.appendName(w)
+		return nil
+	case *derivedAliasNode:
+		if c == nil {
+			return errNilExpr
+		}
+		w.Check(appendNode(w, c.expr))
+		w.WriteString(" AS ")
+		w.WriteValidatedIdent(c.alias)
+		return nil
+	}
+	return appendNode(w, col)
+}
+
+// projectedAlias returns the 1-based position of the output column declared by
+// the aliased expression n, or 0 when its name is not projected unambiguously.
+func projectedAlias(cols []ast.Node, n ast.Node) int {
+	alias, ok := unwrapProjectionNode(n).(*aliasNode)
+	if !ok || alias == nil {
+		return 0
+	}
+	pos := 0
+	for i, col := range cols {
+		name, _, _, named := projectedColInfo(col)
+		if !named || !strings.EqualFold(name, alias.alias) {
+			continue
+		}
+		c, declared := unwrapProjectionNode(col).(*aliasNode)
+		if pos > 0 || !declared || (c != alias && !sameOrderNode(c, alias)) {
+			return 0
+		}
+		pos = i + 1
+	}
+	return pos
+}
+
+// aliasRef refers to an output column by its declared alias.
+type aliasRef struct{ alias *aliasNode }
+
+func (r aliasRef) AppendSQL(w *ast.Writer) error { r.alias.appendName(w); return nil }
+
+// orderTarget resolves an ORDER BY or DISTINCT ON expression to the output column
+// it aliases, so the row order matches the projected value.
+func orderTarget(cols []ast.Node, n ast.Node) ast.Node {
+	if projectedAlias(cols, n) == 0 {
+		return n
+	}
+	return aliasRef{unwrapProjectionNode(n).(*aliasNode)}
 }
 
 func (q *SelectQuery[R]) lockAccess() execAccess {
