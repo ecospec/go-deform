@@ -113,10 +113,10 @@ func TestRegression_WithExecutorBeginnerPropagatesAndIsolates(t *testing.T) {
 	extTx := &auditTx{}
 	pinned := rootA.WithExecutor(extTx)
 	if err := rootA.WithinTx(context.Background(), func(txCtx context.Context) error {
-		return pinned.WithinTx(txCtx, func(spCtx context.Context) error {
+		return pinned.Savepoint(txCtx, func(spCtx context.Context) error {
 			_, err := rootA.Delete(testUsers).Where(testUsers.ID.Eq(3)).Exec(spCtx)
 			return err
-		}, deform.WithPropagation(deform.PropagationNested))
+		})
 	}); err != nil {
 		t.Fatalf("pinned savepoint: %v", err)
 	}

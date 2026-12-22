@@ -52,19 +52,23 @@ func (q *Tuple5Query[A, B, C, D, E]) setQuery(s *SelectQuery[Tuple5[A, B, C, D, 
 }
 
 func (c *Client) Select2[A, B any](a Expr[A], b Expr[B]) *Tuple2Query[A, B] {
-	return Tuple2Query[A, B]{}.wrap(c.Select(func(r *Row) Tuple2[A, B] { return Tuple2[A, B]{r.Get(a), r.Get(b)} }))
+	return Tuple2Query[A, B]{}.wrap(c.Select(func(r *Row) Tuple2[A, B] {
+		return Tuple2[A, B]{r.read[A](unwrapExprNode(a)), r.read[B](unwrapExprNode(b))}
+	}))
 }
 func (c *Client) Select3[A, B, C any](a Expr[A], b Expr[B], d Expr[C]) *Tuple3Query[A, B, C] {
-	return Tuple3Query[A, B, C]{}.wrap(c.Select(func(r *Row) Tuple3[A, B, C] { return Tuple3[A, B, C]{r.Get(a), r.Get(b), r.Get(d)} }))
+	return Tuple3Query[A, B, C]{}.wrap(c.Select(func(r *Row) Tuple3[A, B, C] {
+		return Tuple3[A, B, C]{r.read[A](unwrapExprNode(a)), r.read[B](unwrapExprNode(b)), r.read[C](unwrapExprNode(d))}
+	}))
 }
 func (c *Client) Select4[A, B, C, D any](a Expr[A], b Expr[B], d Expr[C], e Expr[D]) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(c.Select(func(r *Row) Tuple4[A, B, C, D] {
-		return Tuple4[A, B, C, D]{r.Get(a), r.Get(b), r.Get(d), r.Get(e)}
+		return Tuple4[A, B, C, D]{r.read[A](unwrapExprNode(a)), r.read[B](unwrapExprNode(b)), r.read[C](unwrapExprNode(d)), r.read[D](unwrapExprNode(e))}
 	}))
 }
 func (c *Client) Select5[A, B, C, D, E any](a Expr[A], b Expr[B], d Expr[C], e Expr[D], f Expr[E]) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(c.Select(func(r *Row) Tuple5[A, B, C, D, E] {
-		return Tuple5[A, B, C, D, E]{r.Get(a), r.Get(b), r.Get(d), r.Get(e), r.Get(f)}
+		return Tuple5[A, B, C, D, E]{r.read[A](unwrapExprNode(a)), r.read[B](unwrapExprNode(b)), r.read[C](unwrapExprNode(d)), r.read[D](unwrapExprNode(e)), r.read[E](unwrapExprNode(f))}
 	}))
 }
 

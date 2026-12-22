@@ -222,7 +222,7 @@ func TestE2E_S28_InsertBatchAndRowWriterSetOptTrap(t *testing.T) {
 			w.Set(Users.TenantID, tid)
 			w.Set(Users.Email, in.Email)
 			w.Set(Users.Name, in.Name)
-			w.SetOpt(Users.Bio, in.Bio)
+			w.SetPtr(Users.Bio, in.Bio)
 			w.SetJSON(Users.Metadata, UserMetadata{Role: in.Role})
 			w.SetNull(Users.Score)
 		}).BatchSize(3).Exec(ctx)
@@ -255,7 +255,7 @@ func TestE2E_S28_InsertBatchAndRowWriterSetOptTrap(t *testing.T) {
 			w.Set(Users.Email, fmt.Sprintf("mismatch-%d@s28.test", idx))
 			w.Set(Users.Name, "Mismatch")
 			if idx == 0 {
-				w.SetOpt(Users.Bio, new("only-row-0"))
+				w.SetPtr(Users.Bio, new("only-row-0"))
 			}
 		})
 		if _, err := badBatch.Exec(ctx); err == nil {
@@ -279,7 +279,7 @@ func TestE2E_S28_InsertBatchAndRowWriterSetOptTrap(t *testing.T) {
 				w.Set(Users.TenantID, tid)
 				w.Set(Users.Email, in.Email)
 				w.Set(Users.Name, in.Email)
-				w.SetOpt(Users.Status, in.Status)
+				w.SetOrDefault(Users.Status, in.Status)
 			})
 			if _, err := qF10.Exec(ctx); err != nil {
 				sqlStr, _, _ := qF10.ToSQL()
@@ -1521,10 +1521,10 @@ func TestE2E_S38_WithinTxPropagationAndRootIDIsolation(t *testing.T) {
 			if _, err := c1.Insert(Tenants).Set(Tenants.Slug, "s38-outer-rb").Set(Tenants.Name, "OuterRB").Exec(txCtx); err != nil {
 				return err
 			}
-			requiresNewErr = c1.WithinTx(txCtx, func(newTxCtx context.Context) error {
+			requiresNewErr = c1.WithinTx(deform.DetachTx(txCtx), func(newTxCtx context.Context) error {
 				_, err := c1.Insert(Tenants).Set(Tenants.Slug, "s38-requires-new").Set(Tenants.Name, "ReqNew").Exec(newTxCtx)
 				return err
-			}, deform.WithPropagation(deform.PropagationRequiresNew))
+			})
 			if requiresNewErr != nil {
 				return errors.Join(errForced, requiresNewErr)
 			}
@@ -1578,20 +1578,20 @@ func TestE2E_S39_NestedSavepointsAndPG25P02Recovery(t *testing.T) {
 			}
 
 			// Step B (sp_1): Trigger duplicate unique constraint on alice@s39.test -> rollback savepoint!
-			sp1Err := env.Client.WithinTx(txCtx, func(spCtx context.Context) error {
+			sp1Err := env.Client.Savepoint(txCtx, func(spCtx context.Context) error {
 				_, err := env.Client.Insert(Users).
 					Set(Users.TenantID, tid).
 					Set(Users.Email, "alice@s39.test").
 					Set(Users.Name, "DupAlice").
 					Exec(spCtx)
 				return err
-			}, deform.WithPropagation(deform.PropagationNested))
+			})
 			if sp1Err == nil {
 				return errors.New("expected duplicate email error in sp_1")
 			}
 
 			// Step C (sp_2 containing sp_3): sp_2 inserts Carol, sp_3 fails and rolls back, sp_2 commits!
-			return env.Client.WithinTx(txCtx, func(sp2Ctx context.Context) error {
+			return env.Client.Savepoint(txCtx, func(sp2Ctx context.Context) error {
 				if _, err := env.Client.Insert(Users).
 					Set(Users.TenantID, tid).
 					Set(Users.Email, "carol@s39.test").
@@ -1599,19 +1599,19 @@ func TestE2E_S39_NestedSavepointsAndPG25P02Recovery(t *testing.T) {
 					Exec(sp2Ctx); err != nil {
 					return err
 				}
-				sp3Err := env.Client.WithinTx(sp2Ctx, func(sp3Ctx context.Context) error {
+				sp3Err := env.Client.Savepoint(sp2Ctx, func(sp3Ctx context.Context) error {
 					_, err := env.Client.Insert(Users).
 						Set(Users.TenantID, tid).
 						Set(Users.Email, "alice@s39.test").
 						Set(Users.Name, "DupAlice3").
 						Exec(sp3Ctx)
 					return err
-				}, deform.WithPropagation(deform.PropagationNested))
+				})
 				if sp3Err == nil {
 					return errors.New("expected duplicate email error in sp_3")
 				}
 				return nil
-			}, deform.WithPropagation(deform.PropagationNested))
+			})
 		})
 		if err != nil {
 			t.Fatalf("outer tx with savepoint recovery failed: %v", err)
@@ -1629,14 +1629,14 @@ func TestE2E_S39_NestedSavepointsAndPG25P02Recovery(t *testing.T) {
 		// 2. Outer rollback must undo a successfully released inner savepoint.
 		errOuter := errors.New("outer abort")
 		err = env.Client.WithinTx(ctx, func(txCtx context.Context) error {
-			if err := env.Client.WithinTx(txCtx, func(spCtx context.Context) error {
+			if err := env.Client.Savepoint(txCtx, func(spCtx context.Context) error {
 				_, err := env.Client.Insert(Users).
 					Set(Users.TenantID, tid).
 					Set(Users.Email, "dave@s39.test").
 					Set(Users.Name, "Dave").
 					Exec(spCtx)
 				return err
-			}, deform.WithPropagation(deform.PropagationNested)); err != nil {
+			}); err != nil {
 				return err
 			}
 			return errOuter
@@ -1649,12 +1649,14 @@ func TestE2E_S39_NestedSavepointsAndPG25P02Recovery(t *testing.T) {
 			t.Fatalf("dave count after outer rollback = (%d, %v), want 0", daveCnt, err)
 		}
 
-		// 3. F14 Probe: RELEASE SAVEPOINT when child savepoint context is canceled right before returning nil
-		// while outer tx context remains valid. Expected: RELEASE SAVEPOINT uses WithoutCancel (like ROLLBACK TO SAVEPOINT).
-		t.Run("F14_release_savepoint_with_canceled_child_ctx", func(t *testing.T) {
+		// 3. v2 Dirty-Write Guard: when child savepoint context is canceled before returning nil
+		// while outer tx context remains valid, Savepoint rolls back & releases via bounded cleanup context
+		// and returns context.Canceled, leaving zero dirty rows while outer tx commits cleanly.
+		t.Run("F14_dirty_write_guard_on_canceled_child_ctx", func(t *testing.T) {
 			err := env.Client.WithinTx(ctx, func(txCtx context.Context) error {
 				spParentCtx, cancelSP := context.WithCancel(txCtx)
-				spErr := env.Client.WithinTx(spParentCtx, func(spCtx context.Context) error {
+				defer cancelSP()
+				spErr := env.Client.Savepoint(spParentCtx, func(spCtx context.Context) error {
 					if _, err := env.Client.Insert(Users).
 						Set(Users.TenantID, tid).
 						Set(Users.Email, "sp-cancel-release@s39.test").
@@ -1662,17 +1664,20 @@ func TestE2E_S39_NestedSavepointsAndPG25P02Recovery(t *testing.T) {
 						Exec(spCtx); err != nil {
 						return err
 					}
-					cancelSP() // child savepoint ctx canceled after work finished; outer txCtx still active
+					cancelSP() // child savepoint ctx canceled; callback swallows error and returns nil
 					return nil
-				}, deform.WithPropagation(deform.PropagationNested))
-				if spErr != nil {
-					t.Errorf("%s F14: RELEASE SAVEPOINT failed on canceled child spCtx while outer tx active: %v", env.Kind, spErr)
-					return spErr
+				})
+				if !errors.Is(spErr, context.Canceled) {
+					return fmt.Errorf("%s expected context.Canceled on canceled savepoint, got %v", env.Kind, spErr)
 				}
 				return nil
 			})
 			if err != nil {
-				t.Logf("%s F14 outer tx returned: %v", env.Kind, err)
+				t.Fatalf("%s outer tx failed after canceled child savepoint: %v", env.Kind, err)
+			}
+			dirtyCnt, err := env.Client.SelectCol(deform.CountAll()).From(Users).Where(Users.Email.Eq("sp-cancel-release@s39.test")).One(ctx)
+			if err != nil || dirtyCnt != 0 {
+				t.Fatalf("%s dirty row survived canceled savepoint: cnt=%d err=%v", env.Kind, dirtyCnt, err)
 			}
 		})
 	})

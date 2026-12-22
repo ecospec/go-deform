@@ -1228,7 +1228,7 @@ func TestRedTeamR2_MapperPanicAndCompiledOptions(t *testing.T) {
 		})
 
 		db := openBareSQLite(t)
-		c := deform.NewClient(db, sqlite.New(), deform.WithHooks(otelHook, capHook))
+		c := deform.NewSQLClient(db, sqlite.New(), deform.WithHooks(otelHook, capHook))
 
 		// 1. Select.Iter panic in mapper
 		func() {
@@ -1765,10 +1765,13 @@ func TestRedTeamR4_PostRefactorAdversarial(t *testing.T) {
 				t.Errorf("NewRecursiveCTE(%q) accepted in Join() without error: %q", bad, sqlStr)
 			}
 		}
-		// Clearing Alias("") / InSchema("") / WithSchema("") works cleanly
-		uCleared := deform.Alias(deform.InSchema(deform.Alias(Sessions, "s1"), ""), "")
+		// Empty Alias("") is rejected; clearing InSchema("") / WithSchema("") works cleanly.
+		if _, _, err := pg.SelectCol(deform.Alias(Sessions, "").ID).From(Sessions).ToSQL(); err == nil {
+			t.Errorf("empty Alias(\"\") accepted without error")
+		}
+		uCleared := deform.InSchema(Sessions, "")
 		if s, _, err := pg.WithSchema("override").SelectCol(uCleared.ID).From(uCleared).ToSQL(); err != nil || s != `SELECT "sessions"."id" FROM "sessions"` {
-			t.Errorf("cleared Alias/InSchema with WithSchema got %q err=%v", s, err)
+			t.Errorf("cleared InSchema with WithSchema got %q err=%v", s, err)
 		}
 		if s, _, err := pg.WithSchema("auth").WithSchema("").SelectCol(Tenants.ID).From(Tenants).ToSQL(); err != nil || s != `SELECT "tenants"."id" FROM "tenants"` {
 			t.Errorf("WithSchema(\"\") clear got %q err=%v", s, err)

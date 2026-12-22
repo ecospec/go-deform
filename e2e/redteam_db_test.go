@@ -407,7 +407,7 @@ func openIsolatedPool(t *testing.T, env *TargetEnv, maxConns int) *deform.Client
 		t.Cleanup(func() { _ = db.Close() })
 		db.SetMaxOpenConns(maxConns)
 		db.SetMaxIdleConns(maxConns)
-		return deform.NewClient(db, env.Dialect)
+		return deform.NewSQLClient(db, env.Dialect)
 	case TargetPostgresPGX:
 		cfg, err := pgxpool.ParseConfig(postgresDSN())
 		if err != nil {
@@ -428,7 +428,7 @@ func openIsolatedPool(t *testing.T, env *TargetEnv, maxConns int) *deform.Client
 		t.Cleanup(func() { _ = db.Close() })
 		db.SetMaxOpenConns(maxConns)
 		db.SetMaxIdleConns(maxConns)
-		return deform.NewClient(db, env.Dialect)
+		return deform.NewSQLClient(db, env.Dialect)
 	case TargetSQLite:
 		dbPath := filepath.Join(t.TempDir(), "isolated.sqlite")
 		u := url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath)}
@@ -449,7 +449,7 @@ func openIsolatedPool(t *testing.T, env *TargetEnv, maxConns int) *deform.Client
 				t.Fatal(err)
 			}
 		}
-		return deform.NewClient(db, env.Dialect)
+		return deform.NewSQLClient(db, env.Dialect)
 	default:
 		t.Fatalf("unknown target %s", env.Kind)
 		return nil
@@ -589,7 +589,7 @@ func TestRedTeamDB_Hardened_PanicRollbackAndSavepointRecovery(t *testing.T) {
 			var innerPanic any
 			func() {
 				defer func() { innerPanic = recover() }()
-				_ = env.Client.WithinTx(txCtx, func(spCtx context.Context) error {
+				_ = env.Client.Savepoint(txCtx, func(spCtx context.Context) error {
 					if _, err := env.Client.Insert(Users).
 						Set(Users.TenantID, tid).
 						Set(Users.Email, "sp-panic@rt.test").
@@ -598,21 +598,21 @@ func TestRedTeamDB_Hardened_PanicRollbackAndSavepointRecovery(t *testing.T) {
 						return err
 					}
 					panic("sp-boom")
-				}, deform.WithPropagation(deform.PropagationNested))
+				})
 			}()
 			if innerPanic != "sp-boom" {
 				return fmt.Errorf("expected sp-boom, got %v", innerPanic)
 			}
 
 			// Nested savepoint that hits a unique constraint SQL error (tests PG 25P02 recovery)
-			spErr := env.Client.WithinTx(txCtx, func(spCtx context.Context) error {
+			spErr := env.Client.Savepoint(txCtx, func(spCtx context.Context) error {
 				_, err := env.Client.Insert(Users).
 					Set(Users.TenantID, tid).
 					Set(Users.Email, "u1@rt.test"). // duplicate!
 					Set(Users.Name, "Dup").
 					Exec(spCtx)
 				return err
-			}, deform.WithPropagation(deform.PropagationNested))
+			})
 			if spErr == nil {
 				return errors.New("expected duplicate error")
 			}
@@ -733,9 +733,10 @@ func TestRedTeamDB_ContextCancelAndPreparedPinning(t *testing.T) {
 			if env.Kind != TargetPostgresPGX {
 				return
 			}
-			// Concurrent goroutines sharing one txCtx in pgx must serialize cleanly via txSession.mu with zero races or conn busy.
+			// Concurrent goroutines sharing one txCtx fail fast with ErrConcurrentTxAccess (zero races or conn busy).
 			var mu sync.Mutex
-			var errs []error
+			var unexpected []error
+			var okCount int
 			err := env.Client.WithinTx(ctx, func(txCtx context.Context) error {
 				var wg sync.WaitGroup
 				for range 4 {
@@ -743,18 +744,20 @@ func TestRedTeamDB_ContextCancelAndPreparedPinning(t *testing.T) {
 					go func() {
 						defer wg.Done()
 						_, qErr := env.Client.SelectCol(Tenants.ID).From(Tenants).Limit(1).All(txCtx)
-						if qErr != nil {
-							mu.Lock()
-							errs = append(errs, qErr)
-							mu.Unlock()
+						mu.Lock()
+						if qErr == nil {
+							okCount++
+						} else if !errors.Is(qErr, deform.ErrConcurrentTxAccess) {
+							unexpected = append(unexpected, qErr)
 						}
+						mu.Unlock()
 					}()
 				}
 				wg.Wait()
 				return nil
 			})
-			if err != nil || len(errs) != 0 {
-				t.Errorf("pgx concurrent txCtx use produced err=%v errs=%v", err, errs)
+			if err != nil || len(unexpected) != 0 || okCount == 0 {
+				t.Errorf("pgx concurrent txCtx use produced err=%v okCount=%d unexpected=%v", err, okCount, unexpected)
 			}
 		})
 	})
@@ -895,7 +898,7 @@ func TestRedTeamDB_DuplicateSetAndBatchSetOpt(t *testing.T) {
 			}
 		})
 
-		t.Run("targetless_on_conflict_do_update_rejected_on_pg", func(t *testing.T) {
+		t.Run("targetless_on_conflict_do_update_rejected_on_pg_and_sqlite", func(t *testing.T) {
 			if env.IsMySQL() {
 				return
 			}
@@ -905,15 +908,8 @@ func TestRedTeamDB_DuplicateSetAndBatchSetOpt(t *testing.T) {
 				Set(Users.Name, "x").
 				OnConflict().DoUpdate().Set(Users.Name, "y")
 			_, err := q.Exec(ctx)
-			if env.IsPostgres() {
-				if !errors.Is(err, deform.ErrUnsupportedByDialect) {
-					t.Errorf("%s targetless OnConflict().DoUpdate() err=%v, want ErrUnsupportedByDialect", env.Kind, err)
-				}
-				return
-			}
-			if err != nil {
-				sqlStr, _, _ := q.ToSQL()
-				t.Errorf("%s targetless OnConflict().DoUpdate() failed at DB: %v (sql=%s)", env.Kind, err, sqlStr)
+			if !errors.Is(err, deform.ErrUnsupportedByDialect) {
+				t.Errorf("%s targetless OnConflict().DoUpdate() err=%v, want ErrUnsupportedByDialect", env.Kind, err)
 			}
 		})
 
@@ -933,7 +929,7 @@ func TestRedTeamDB_DuplicateSetAndBatchSetOpt(t *testing.T) {
 				w.Set(Users.TenantID, tid)
 				w.Set(Users.Email, it.Email)
 				w.Set(Users.Name, it.Email)
-				w.SetOpt(Users.Status, it.Status)
+				w.SetOrDefault(Users.Status, it.Status)
 			})
 			_, err := q.Exec(ctx)
 			if err != nil {
@@ -1121,27 +1117,41 @@ func TestRedTeamDB_R2_PgxTxStressAndPreparedLifecycle(t *testing.T) {
 			})
 			err := env.Client.WithinTx(ctx, func(txCtx context.Context) error {
 				// 1. Sequential nested savepoint commit + rollback (SQL savepoints are LIFO per connection).
-				if err := env.Client.WithinTx(txCtx, func(spCtx context.Context) error {
+				if err := env.Client.Savepoint(txCtx, func(spCtx context.Context) error {
 					_, e := env.Client.SelectCol(Users.ID).From(Users).Where(Users.TenantID.Eq(tid)).Count(spCtx)
 					return e
-				}, deform.WithPropagation(deform.PropagationNested)); err != nil {
+				}); err != nil {
 					return err
 				}
-				_ = env.Client.WithinTx(txCtx, func(spCtx context.Context) error {
+				_ = env.Client.Savepoint(txCtx, func(spCtx context.Context) error {
 					return errors.New("intentional sp rollback")
-				}, deform.WithPropagation(deform.PropagationNested))
+				})
 
-				// 2. Concurrent queries + Iter early break + panic-and-recover + PreparedQuery sharing one txCtx.
+				// 2. Iter early break + panic-and-recover must release txRoot.inUse, and concurrent goroutines fail fast with ErrConcurrentTxAccess.
 				pq, err := cSel.Prepare(txCtx)
 				if err != nil {
 					return err
 				}
 				defer pq.Close()
+				// Panic during Iter must release inUse so subsequent queries succeed.
+				func() {
+					defer func() { _ = recover() }()
+					for _, ie := range pq.Iter(txCtx, tid) {
+						if ie != nil {
+							return
+						}
+						panic("iter panic must release txRoot.inUse")
+					}
+				}()
+				if _, _, e := env.Client.SelectCol(Users.ID).From(Users).Where(Users.TenantID.Eq(tid)).Limit(1).OneOrNil(txCtx); e != nil {
+					return e
+				}
+
 				var wg sync.WaitGroup
 				var mu sync.Mutex
 				var errs []error
 				recordErr := func(e error) {
-					if e != nil {
+					if e != nil && !errors.Is(e, deform.ErrConcurrentTxAccess) {
 						mu.Lock()
 						errs = append(errs, e)
 						mu.Unlock()
@@ -1160,7 +1170,7 @@ func TestRedTeamDB_R2_PgxTxStressAndPreparedLifecycle(t *testing.T) {
 							for _, ie := range pq.Iter(txCtx, tid) {
 								recordErr(ie)
 								if id%2 == 0 {
-									panic("iter panic must unlock txRowSet")
+									panic("iter panic must release inUse")
 								}
 								break
 							}
@@ -1235,13 +1245,13 @@ func TestRedTeamDB_R2_PgxTxStressAndPreparedLifecycle(t *testing.T) {
 					if _, e := leakedExec.Exec(ctx, "nope"); !errors.Is(e, deform.ErrStmtClosed) {
 						t.Errorf("%s tx-prepared exec used outside tx while open: err=%v, want ErrStmtClosed", env.Kind, e)
 					}
-					// Reused inside PropagationRequiresNew
-					_ = env.Client.WithinTx(txCtx, func(tx2Ctx context.Context) error {
+					// Reused inside DetachTx independent transaction
+					_ = env.Client.WithinTx(deform.DetachTx(txCtx), func(tx2Ctx context.Context) error {
 						if _, e := leakedSel.One(tx2Ctx, "u1@rt.test"); !errors.Is(e, deform.ErrStmtClosed) {
-							t.Errorf("%s tx-prepared query reused in RequiresNew: err=%v, want ErrStmtClosed", env.Kind, e)
+							t.Errorf("%s tx-prepared query reused in DetachTx: err=%v, want ErrStmtClosed", env.Kind, e)
 						}
 						return nil
-					}, deform.WithPropagation(deform.PropagationRequiresNew))
+					})
 				}
 				return errors.New("rollback")
 			})
@@ -1294,20 +1304,21 @@ func TestRedTeamDB_R2_PgxTxStressAndPreparedLifecycle(t *testing.T) {
 			})
 		}
 
-		t.Run("savepoint_release_survives_cancelled_child_ctx", func(t *testing.T) {
+		t.Run("savepoint_rollback_guard_on_cancelled_child_ctx", func(t *testing.T) {
 			err := env.Client.WithinTx(ctx, func(txCtx context.Context) error {
 				childCtx, cancel := context.WithCancel(txCtx)
-				err := env.Client.WithinTx(childCtx, func(spCtx context.Context) error {
-					cancel() // Cancel right before returning nil -> RELEASE SAVEPOINT must still succeed via WithoutCancel!
+				defer cancel()
+				spErr := env.Client.Savepoint(childCtx, func(spCtx context.Context) error {
+					cancel() // Cancel child ctx right before returning nil -> v2 dirty-write guard rolls back & releases via bounded cleanup ctx!
 					return nil
-				}, deform.WithPropagation(deform.PropagationNested))
-				if err != nil {
-					return err
+				})
+				if !errors.Is(spErr, context.Canceled) {
+					return fmt.Errorf("expected context.Canceled from canceled savepoint, got %v", spErr)
 				}
 				return nil
 			})
 			if err != nil {
-				t.Errorf("%s savepoint RELEASE SAVEPOINT failed after child ctx cancel: %v", env.Kind, err)
+				t.Errorf("%s outer tx failed after canceled child savepoint rollback: %v", env.Kind, err)
 			}
 		})
 	})
@@ -1336,7 +1347,7 @@ func TestRedTeamDB_R2_SQLiteTimeBatchDefaultsCastBool(t *testing.T) {
 				w.Set(Users.TenantID, tid)
 				w.Set(Users.Email, it.Email)
 				w.Set(Users.Name, it.Email)
-				w.SetOpt(Users.Status, it.Status)
+				w.SetOrDefault(Users.Status, it.Status)
 			}).BatchSize(2).
 				OnConflict(Users.Email).DoUpdate().SetExcluded(Users.Status).Done()
 

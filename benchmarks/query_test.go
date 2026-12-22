@@ -67,7 +67,7 @@ func readers() []reader {
 		{
 			name: "deform", cols: byName,
 			open: func(db *sql.DB) func(context.Context) (int, error) {
-				client := deform.NewClient(db, dpostgres.New())
+				client := deform.NewSQLClient(db, dpostgres.New())
 				return func(ctx context.Context) (int, error) {
 					out, err := client.Select(func(r *deform.Row) UserRow {
 						return UserRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Balance: r.Get(dUsers.Balance)}

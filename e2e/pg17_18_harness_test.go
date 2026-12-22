@@ -164,7 +164,7 @@ func (e *PGTargetEnv) NewClient(opts ...deform.ClientOption) *deform.Client {
 	if e.PGXPool != nil {
 		return deform.NewClient(pgxdeform.NewAdapter(e.PGXPool), e.Dialect, opts...)
 	}
-	return deform.NewClient(e.SQLDB, e.Dialect, opts...)
+	return deform.NewSQLClient(e.SQLDB, e.Dialect, opts...)
 }
 
 // NewSchemaClient returns a deform.Client bound to this target's executor
@@ -251,7 +251,7 @@ func setupPGTargetEnv(t *testing.T, kind TargetKind) *PGTargetEnv {
 		base.Client = pgxdeform.NewClient(state.pool)
 	} else {
 		base.SQLDB = state.sqlDB
-		base.Client = deform.NewClient(state.sqlDB, d)
+		base.Client = deform.NewSQLClient(state.sqlDB, d)
 	}
 
 	return &PGTargetEnv{

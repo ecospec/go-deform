@@ -67,7 +67,7 @@ func WithAttributes(attrs ...attribute.KeyValue) Option {
 }
 
 // NewHook uses the global providers unless overridden. Bound SQL arguments are
-// never recorded. Failed metrics use the Go error type name for error.type.
+// never recorded. Failed metrics record the unwrapped root Go error type name for error.type.
 func NewHook(opts ...Option) deform.Hook {
 	h := &hook{
 		tracerProvider:  otel.GetTracerProvider(),
@@ -75,7 +75,9 @@ func NewHook(opts ...Option) deform.Hook {
 		ignoreErrNoRows: true,
 	}
 	for _, opt := range opts {
-		opt(h)
+		if opt != nil {
+			opt(h)
+		}
 	}
 	h.tracer = h.tracerProvider.Tracer(instrumentationName)
 	var err error
@@ -92,12 +94,44 @@ func NewHook(opts ...Option) deform.Hook {
 	return h
 }
 
+func unwrapErrorType(err error) string {
+	cur := err
+	for cur != nil {
+		if u, ok := cur.(interface{ Unwrap() error }); ok {
+			next := u.Unwrap()
+			if next == nil {
+				break
+			}
+			cur = next
+			continue
+		}
+		if u, ok := cur.(interface{ Unwrap() []error }); ok {
+			errs := u.Unwrap()
+			var first error
+			for _, e := range errs {
+				if e != nil {
+					first = e
+					break
+				}
+			}
+			if first == nil {
+				break
+			}
+			cur = first
+			continue
+		}
+		break
+	}
+	return fmt.Sprintf("%T", cur)
+}
+
 func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Context, func(deform.HookResult)) {
 	start := time.Now()
-	attrs := []attribute.KeyValue{
+	var attrBuf [8]attribute.KeyValue
+	attrs := append(attrBuf[:0],
 		attribute.String("db.system.name", info.Dialect),
 		attribute.String("db.operation.name", string(info.Operation)),
-	}
+	)
 	if info.Schema != "" {
 		attrs = append(attrs, attribute.String("db.namespace", info.Schema))
 	}
@@ -127,11 +161,12 @@ func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Conte
 	return ctx, func(res deform.HookResult) {
 		end := time.Now()
 		defer span.End(trace.WithTimestamp(end))
+		metricAttrs := attrs
 		if res.Err != nil && !(h.ignoreErrNoRows && errors.Is(res.Err, deform.ErrNoRows)) {
 			span.RecordError(res.Err)
 			span.SetStatus(codes.Error, res.Err.Error())
-			attrs = append(attrs, attribute.String("error.type", fmt.Sprintf("%T", res.Err)))
+			metricAttrs = append(metricAttrs, attribute.String("error.type", unwrapErrorType(res.Err)))
 		}
-		h.duration.Record(ctx, end.Sub(start).Seconds(), metric.WithAttributes(attrs...))
+		h.duration.Record(ctx, end.Sub(start).Seconds(), metric.WithAttributes(metricAttrs...))
 	}
 }

@@ -744,7 +744,7 @@ func readA_openSingleConnClient(t *testing.T, env *TargetEnv) *deform.Client {
 		if err := db.PingContext(ctx); err != nil {
 			t.Fatalf("ping local pg stdlib: %v", err)
 		}
-		return deform.NewClient(db, env.Dialect)
+		return deform.NewSQLClient(db, env.Dialect)
 
 	case TargetPostgresPGX:
 		cfg, err := pgxpool.ParseConfig(postgresDSN())
@@ -773,7 +773,7 @@ func readA_openSingleConnClient(t *testing.T, env *TargetEnv) *deform.Client {
 		if err := db.PingContext(ctx); err != nil {
 			t.Fatalf("ping local mysql: %v", err)
 		}
-		return deform.NewClient(db, env.Dialect)
+		return deform.NewSQLClient(db, env.Dialect)
 
 	case TargetSQLite:
 		dbPath := filepath.Join(t.TempDir(), "s21_single.sqlite")
@@ -795,7 +795,7 @@ func readA_openSingleConnClient(t *testing.T, env *TargetEnv) *deform.Client {
 				t.Fatalf("local sqlite schema DDL: %v", err)
 			}
 		}
-		return deform.NewClient(db, env.Dialect)
+		return deform.NewSQLClient(db, env.Dialect)
 
 	default:
 		t.Fatalf("unexpected target %s", env.Kind)
@@ -1054,7 +1054,7 @@ func TestE2E_S22_PGXVsStdlibBehavioralParity(t *testing.T) {
 		}
 		pr.nullMetaNil = true
 
-		// 4. WithinTx with Serializable + ReadOnly -> read succeeds, write fails with SQLSTATE 25006.
+		// 4. WithinTx with Serializable + ReadOnly -> read succeeds, write fails client-side with ErrReadOnlyTx on both drivers.
 		errRO := env.Client.WithinTx(ctx, func(txCtx context.Context) error {
 			cnt, err := env.Client.SelectCol(deform.CountAll()).From(Users).One(txCtx)
 			if err != nil || cnt != 2 {
@@ -1063,11 +1063,10 @@ func TestE2E_S22_PGXVsStdlibBehavioralParity(t *testing.T) {
 			_, werr := env.Client.Insert(Tenants).Set(Tenants.Slug, "ro-fail").Set(Tenants.Name, "RO").Exec(txCtx)
 			return werr
 		}, deform.WithIsolation(sql.LevelSerializable), deform.WithReadOnly())
-		var pgErrRO *pgconn.PgError
-		if !errors.As(errRO, &pgErrRO) || pgErrRO.Code != "25006" {
-			t.Fatalf("readonly tx err = %v (PgError=%+v), want SQLSTATE 25006", errRO, pgErrRO)
+		if !errors.Is(errRO, deform.ErrReadOnlyTx) {
+			t.Fatalf("readonly tx err = %v, want deform.ErrReadOnlyTx", errRO)
 		}
-		pr.roSQLState = pgErrRO.Code
+		pr.roSQLState = "ErrReadOnlyTx"
 
 		// 5. Unique violation -> *pgconn.PgError Code == "23505".
 		_, errDup := env.Client.Insert(Tenants).Set(Tenants.Slug, "s22-acme").Set(Tenants.Name, "Dup").Exec(ctx)

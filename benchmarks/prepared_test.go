@@ -66,7 +66,7 @@ func preparedReaders() []preparedReader {
 		{
 			name: "deform", cols: byName,
 			open: func(_ context.Context, db *sql.DB) (func(context.Context, int64) (int, error), func()) {
-				client := deform.NewClient(db, dpostgres.New())
+				client := deform.NewSQLClient(db, dpostgres.New())
 				compiled := deform.MustCompileSelect(func(minBal *deform.Params[int64]) *deform.SelectQuery[UserRow] {
 					return client.Select(func(r *deform.Row) UserRow {
 						return UserRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Balance: r.Get(dUsers.Balance)}
@@ -81,7 +81,7 @@ func preparedReaders() []preparedReader {
 		{
 			name: "deform-stmt", cols: byName,
 			open: func(ctx context.Context, db *sql.DB) (func(context.Context, int64) (int, error), func()) {
-				client := deform.NewClient(db, dpostgres.New())
+				client := deform.NewSQLClient(db, dpostgres.New())
 				compiled := deform.MustCompileSelect(func(minBal *deform.Params[int64]) *deform.SelectQuery[UserRow] {
 					return client.Select(func(r *deform.Row) UserRow {
 						return UserRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Balance: r.Get(dUsers.Balance)}

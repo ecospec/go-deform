@@ -70,6 +70,7 @@ type fakeTx struct {
 	db                     *fakeDB
 	commits, rollbacks     int
 	commitCtx, rollbackCtx context.Context
+	rollbackCtxErrOnCall   error
 	commitErr, rollbackErr error
 }
 
@@ -90,6 +91,7 @@ func (tx *fakeTx) Commit(ctx context.Context) error {
 func (tx *fakeTx) Rollback(ctx context.Context) error {
 	tx.rollbacks++
 	tx.rollbackCtx = ctx
+	tx.rollbackCtxErrOnCall = ctx.Err()
 	return tx.rollbackErr
 }
 
@@ -236,8 +238,14 @@ func TestWithinTxOptions(t *testing.T) {
 					if !client.InTx(ctx) {
 						t.Fatal("transaction context did not select the session")
 					}
-					if _, err := client.Delete(users).Where(users.ID.Eq(7)).Exec(ctx); err != nil {
-						return err
+					if readOnly {
+						if _, err := client.Delete(users).Where(users.ID.Eq(7)).Exec(ctx); !errors.Is(err, deform.ErrReadOnlyTx) {
+							return fmt.Errorf("read-only delete = %v, want ErrReadOnlyTx", err)
+						}
+					} else {
+						if _, err := client.Delete(users).Where(users.ID.Eq(7)).Exec(ctx); err != nil {
+							return err
+						}
 					}
 					id, err := client.SelectCol(users.ID).From(users).One(ctx)
 					if err != nil || id != 7 {
@@ -245,7 +253,11 @@ func TestWithinTxOptions(t *testing.T) {
 					}
 					return nil
 				}, opts...)
-				if err != nil || db.opts != wantOpts || db.begins != 1 || tx.commits != 1 || tx.rollbacks != 0 || tx.db.execs != 1 || tx.db.queries != 1 || db.execs != 0 || db.queries != 0 {
+				wantExecs := 1
+				if readOnly {
+					wantExecs = 0
+				}
+				if err != nil || db.opts != wantOpts || db.begins != 1 || tx.commits != 1 || tx.rollbacks != 0 || tx.db.execs != wantExecs || tx.db.queries != 1 || db.execs != 0 || db.queries != 0 {
 					t.Fatalf("WithinTx = %v, opts=%+v, db=%+v, tx=%+v", err, db.opts, db, tx)
 				}
 			})
@@ -419,7 +431,7 @@ func TestAdapterErrors(t *testing.T) {
 			return callbackErr
 		})
 		defer cancel()
-		if !errors.Is(err, failure) || !errors.Is(err, callbackErr) || tx.rollbacks != 1 || tx.commits != 0 || tx.rollbackCtx.Err() != nil {
+		if !errors.Is(err, failure) || !errors.Is(err, callbackErr) || tx.rollbacks != 1 || tx.commits != 0 || tx.rollbackCtxErrOnCall != nil {
 			t.Fatalf("WithinTx = %v, tx=%+v", err, tx)
 		}
 	})
@@ -560,6 +572,12 @@ func TestTxSession_ConcurrentRaceSafe(t *testing.T) {
 		wg.Wait()
 		close(errs)
 		for err := range errs {
+			if !errors.Is(err, deform.ErrConcurrentTxAccess) {
+				return err
+			}
+		}
+		// Sequential query after concurrent burst must still work cleanly.
+		if _, err := client.SelectCol(users.ID).From(users).One(txCtx); err != nil {
 			return err
 		}
 		return nil
@@ -567,8 +585,8 @@ func TestTxSession_ConcurrentRaceSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("concurrent tx failed: %v", err)
 	}
-	if tx.rowOpens.Load() != 12 {
-		t.Fatalf("rowOpens = %d, want 12", tx.rowOpens.Load())
+	if tx.rowOpens.Load() == 0 {
+		t.Fatalf("rowOpens = %d, want > 0", tx.rowOpens.Load())
 	}
 }
 

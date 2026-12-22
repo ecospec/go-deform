@@ -945,12 +945,12 @@ func TestE2E_S07_MultiSchemaQualificationAndCollision(t *testing.T) {
 			}
 			t.Cleanup(func() { _, _ = mainDB.ExecContext(context.Background(), `DETACH DATABASE auth`) })
 
-			ignClient := deform.NewClient(mainDB, sqlite.New())
+			ignClient := deform.NewSQLClient(mainDB, sqlite.New())
 			mainTok, err := ignClient.SelectCol(Sessions.Token).From(Sessions).Where(Sessions.UserID.Eq(1)).One(ctx)
 			if err != nil || mainTok != "tok-main-only" {
 				t.Fatalf("SQLite SchemaIgnore = (%q, %v), want tok-main-only", mainTok, err)
 			}
-			attClient := deform.NewClient(mainDB, sqlite.New(sqlite.WithSchemaMode(sqlite.SchemaAsAttached)))
+			attClient := deform.NewSQLClient(mainDB, sqlite.New(sqlite.WithSchemaMode(sqlite.SchemaAsAttached)))
 			attTok, err := attClient.SelectCol(Sessions.Token).From(Sessions).Where(Sessions.UserID.Eq(1)).One(ctx)
 			if err != nil || attTok != "tok-attached-s07" {
 				t.Fatalf("SQLite SchemaAsAttached = (%q, %v), want tok-attached-s07", attTok, err)

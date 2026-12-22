@@ -454,43 +454,54 @@ func TestSelect_NewBuilderNoExecutor(t *testing.T) {
 	checkSelectSQL(t, q, "SELECT $1", 1)
 }
 
+type selectTxSession struct {
+	*selectExec
+}
+
+func (s *selectTxSession) Commit(context.Context) error   { return nil }
+func (s *selectTxSession) Rollback(context.Context) error { return nil }
+
 func TestClient_ClonesResolverAndStdlibAdapters(t *testing.T) {
 	u := usersForExpr()
 	rootExec := &selectExec{rows: &selectRows{data: [][]any{{int64(1)}}}}
 	txExec := &selectExec{rows: &selectRows{data: [][]any{{int64(2)}}}}
 	root := NewClient(rootExec, postgres.New())
-	root.txResolver = func(ctx context.Context, id uint64) (Executor, bool) {
-		if id != root.rootID {
-			t.Fatal("wrong root ID")
-		}
-		return txExec, true
-	}
+	txCtx := withCtxTx(t.Context(), root.txKey, &txRoot{session: &selectTxSession{selectExec: txExec}})
 	clone := root.WithSchema("tenant")
-	if clone.rootID != root.rootID || NewBuilder(postgres.New()).rootID == root.rootID {
+	if clone.txKey != root.txKey || NewBuilder(postgres.New()).txKey == root.txKey {
 		t.Fatal("client identity")
 	}
-	got, err := clone.SelectCol(u.ID).From(u).One(t.Context())
+	got, err := clone.SelectCol(u.ID).From(u).One(txCtx)
 	if err != nil || got != 2 || !strings.Contains(txExec.query, `"tenant"."users"`) {
 		t.Fatalf("resolver = %d %v %s", got, err, txExec.query)
 	}
-	got, err = clone.WithExecutor(rootExec).SelectCol(u.ID).From(u).One(t.Context())
+	got, err = clone.WithExecutor(rootExec).SelectCol(u.ID).From(u).One(txCtx)
 	if err != nil || got != 1 || root.explicitExec {
 		t.Fatal("explicit override", got, err)
 	}
 	checkSelectSQL(t, root.SelectCol(u.ID).From(u), `SELECT "users"."id" FROM "auth"."users"`)
-	for _, db := range []any{new(sql.DB), new(sql.Conn), new(sql.Tx), rootExec} {
-		c := NewClient(db, postgres.New())
-		if c.exec == nil {
-			t.Fatalf("adapter %T is nil", db)
+	for _, tc := range []struct {
+		name      string
+		c         *Client
+		wantBegin bool
+		wantSess  bool
+	}{
+		{"sql.DB", NewSQLClient(new(sql.DB), postgres.New()), true, false},
+		{"sql.Conn", NewClient(WrapSQLConn(new(sql.Conn)), postgres.New()), true, false},
+		{"sql.Tx", NewClient(WrapSQLTx(new(sql.Tx)), postgres.New()), false, true},
+		{"Executor", NewClient(rootExec, postgres.New()), false, false},
+	} {
+		if tc.c.exec == nil {
+			t.Fatalf("adapter %s is nil", tc.name)
 		}
-		switch db.(type) {
-		case *sql.DB, *sql.Conn:
-			if _, ok := c.exec.(TxBeginner); !ok {
-				t.Fatalf("%T not TxBeginner", db)
+		if tc.wantBegin {
+			if _, ok := tc.c.exec.(TxBeginner); !ok {
+				t.Fatalf("%s not TxBeginner", tc.name)
 			}
-		case *sql.Tx:
-			if _, ok := c.exec.(TxSession); !ok {
-				t.Fatal("sql.Tx not TxSession")
+		}
+		if tc.wantSess {
+			if _, ok := tc.c.exec.(TxSession); !ok {
+				t.Fatalf("%s not TxSession", tc.name)
 			}
 		}
 	}
@@ -555,8 +566,8 @@ func TestSelect_HookContextAndMetadata(t *testing.T) {
 		return context.WithValue(ctx, key{}, "hook"), nil
 	})
 	c := NewClient(e, postgres.New(), WithHooks(h)).WithSchema("tenant")
-	c.txResolver = func(context.Context, uint64) (Executor, bool) { return e, true }
-	_, err := c.SelectCol(u.ID).From(InSchema(u, "explicit")).Where(u.ID.Eq(7)).One(t.Context())
+	txCtx := withCtxTx(t.Context(), c.txKey, &txRoot{session: &selectTxSession{selectExec: e}})
+	_, err := c.SelectCol(u.ID).From(InSchema(u, "explicit")).Where(u.ID.Eq(7)).One(txCtx)
 	if err != nil || e.ctx.Value(key{}) != "hook" || !info.InTx || info.Schema != "explicit" || info.SQL != e.query || !slices.Equal(info.Args, []any{int64(7)}) {
 		t.Fatalf("hook info/context = %+v, %v", info, err)
 	}
@@ -624,7 +635,7 @@ func TestStdlib_Adapters(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	c := NewClient(db, postgres.New())
+	c := NewSQLClient(db, postgres.New())
 	v, err := c.SelectCol(Val(int64(42))).One(t.Context())
 	if err != nil || v != 42 || conn.closes != 1 || conn.query != "SELECT $1 LIMIT 1" || len(conn.args) != 1 || conn.args[0].Value != int64(42) {
 		t.Fatalf("sql.DB query = %d, %v, %+v", v, err, conn)
@@ -658,7 +669,7 @@ func TestStdlib_Adapters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlConn.Close()
-	cc := NewClient(sqlConn, postgres.New())
+	cc := NewClient(WrapSQLConn(sqlConn), postgres.New())
 	tx, err = cc.exec.(TxBeginner).BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -673,7 +684,7 @@ func TestStdlib_Adapters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ct := NewClient(sqlTx, postgres.New())
+	ct := NewClient(WrapSQLTx(sqlTx), postgres.New())
 	if !ct.explicitExec {
 		t.Fatal("external transaction not pinned")
 	}

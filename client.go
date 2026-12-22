@@ -3,8 +3,6 @@ package deform
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"sync/atomic"
 
 	"github.com/ecospec/go-deform/dialect"
 	"github.com/ecospec/go-deform/internal/ast"
@@ -35,7 +33,7 @@ type PreparedStmt interface {
 }
 
 // StmtPreparer is optionally implemented by executors that support server-side
-// prepared statements (including *sql.DB, *sql.Conn, and *sql.Tx via NewClient).
+// prepared statements (including *sql.DB, *sql.Conn, and *sql.Tx via NewSQLClient/WrapSQL*).
 type StmtPreparer interface {
 	PrepareContext(ctx context.Context, query string) (PreparedStmt, error)
 }
@@ -56,63 +54,60 @@ type TxBeginner interface {
 	BeginTx(ctx context.Context, opts *TxOptions) (TxSession, error)
 }
 
-var clientIDs atomic.Uint64
+type execAccess uint8
 
-// txResolver supplies an active context transaction for a root client ID.
-type txResolver func(context.Context, uint64) (Executor, bool)
+const (
+	accessRead execAccess = iota
+	accessSharedLock
+	accessExclusiveLock
+	accessWrite
+)
 
 type Client struct {
-	rootID         uint64
+	txKey          *txKey
 	exec           Executor
 	explicitExec   bool
-	explicitTx     *txState // Share the savepoint sequence across clones of an external session.
+	explicitTx     *txRoot
 	dialect        dialect.Dialect
 	dialectSig     dialectSignature
 	hasDialectSig  bool
 	schemaOverride string
 	hooks          []Hook
 	withCTEs       []WithSource
-	txResolver     txResolver
 	err            error
 }
 
 type ClientOption func(*Client)
 
-func NewClient(db any, d dialect.Dialect, opts ...ClientOption) *Client {
-	c := NewBuilder(d, opts...)
-	switch db := db.(type) {
-	case *sql.DB:
-		if db != nil {
-			c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
-		}
-	case *sql.Conn:
-		if db != nil {
-			c.exec = &stdlibBeginner{stdlibExecutor: stdlibExecutor{db}, beginner: db}
-		}
-	case *sql.Tx:
-		if db != nil {
-			c.exec = &stdlibTx{stdlibExecutor: stdlibExecutor{db}, tx: db}
-		}
-	case Executor:
-		c.exec = db
-	case nil:
-	default:
-		panic(fmt.Sprintf("deform: unsupported executor %T", db))
+func normalizeExecutor(exec Executor) Executor {
+	if exec == nil || isNilUnknown(exec) {
+		return nil
 	}
+	return exec
+}
+
+// NewClient constructs a client backed by a typed Executor (or a builder-only client if exec is nil).
+func NewClient(exec Executor, d dialect.Dialect, opts ...ClientOption) *Client {
+	c := NewBuilder(d, opts...)
+	c.exec = normalizeExecutor(exec)
 	if session, ok := c.exec.(TxSession); ok {
 		c.explicitExec = true
-		c.explicitTx = &txState{session: session}
+		c.explicitTx = &txRoot{session: session, dialectName: c.dialectName()}
 	}
 	return c
 }
 
+// NewSQLClient constructs a client backed by a standard library *sql.DB.
+func NewSQLClient(db *sql.DB, d dialect.Dialect, opts ...ClientOption) *Client {
+	return NewClient(WrapSQLDB(db), d, opts...)
+}
+
 func NewBuilder(d dialect.Dialect, opts ...ClientOption) *Client {
 	c := &Client{
-		rootID:        clientIDs.Add(1),
+		txKey:         new(txKey),
 		dialect:       d,
 		dialectSig:    signatureForDialect(d),
 		hasDialectSig: d != nil,
-		txResolver:    resolveCtxTx,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -137,21 +132,28 @@ func (c *Client) WithSchema(ns string) *Client {
 	})
 }
 
+func (c *Client) dialectName() string {
+	if c == nil || c.dialect == nil {
+		return ""
+	}
+	return c.dialect.Name()
+}
+
 func (c *Client) WithExecutor(exec Executor) *Client {
 	if c == nil {
 		return &Client{err: errNilClient}
 	}
+	exec = normalizeExecutor(exec)
 	clone := *c
-	clone.rootID = clientIDs.Add(1)
+	clone.txKey = new(txKey)
 	clone.exec = exec
 	clone.explicitTx = nil
 	if _, isBeginner := exec.(TxBeginner); isBeginner {
 		clone.explicitExec = false
-		clone.txResolver = resolveCtxTx
 	} else {
 		clone.explicitExec = true
 		if session, ok := exec.(TxSession); ok {
-			clone.explicitTx = &txState{session: session}
+			clone.explicitTx = &txRoot{session: session, dialectName: clone.dialectName()}
 		}
 	}
 	return &clone
@@ -167,24 +169,55 @@ func WithHooks(hooks ...Hook) ClientOption {
 	return func(c *Client) { c.hooks = append(ast.CloneSlice(c.hooks), filtered...) }
 }
 
-func (c *Client) resolveExecutor(ctx context.Context) (Executor, bool) {
-	if !c.explicitExec && c.txResolver != nil {
-		if exec, ok := c.txResolver(ctx, c.rootID); ok {
-			return exec, true
-		}
-	}
-	_, inTx := c.exec.(TxSession)
-	return c.exec, inTx
-}
-
-func (c *Client) resolveTxState(ctx context.Context) *txState {
+func (c *Client) resolveTxRoot(ctx context.Context) *txRoot {
 	if c == nil {
 		return nil
 	}
-	if !c.explicitExec && c.txResolver != nil {
-		return ctxTxState(ctx, c.rootID)
+	if c.explicitExec {
+		return c.explicitTx
 	}
-	return c.explicitTx
+	if ctx == nil || c.txKey == nil {
+		return nil
+	}
+	binding, ok := ctx.Value(c.txKey).(txBinding)
+	if !ok || binding.root == nil {
+		return nil
+	}
+	if currentDetachEpoch(ctx) != binding.epoch {
+		return nil
+	}
+	return binding.root
+}
+
+func (c *Client) resolveExec(ctx context.Context, access execAccess) (Executor, *txRoot, bool, error) {
+	if c == nil {
+		return nil, nil, false, ErrNoExecutor
+	}
+	if c.err != nil {
+		return nil, nil, false, c.err
+	}
+	if root := c.resolveTxRoot(ctx); root != nil {
+		if root.isClosed() {
+			return nil, nil, false, ErrTxClosed
+		}
+		if root.poisoned.Load() {
+			return nil, nil, false, ErrTxAborted
+		}
+		// PostgreSQL rejects FOR SHARE / FOR KEY SHARE in READ ONLY transactions
+		// (SQLSTATE 25006) because row locks write tuple-header lock bits.
+		if root.readOnly && (access == accessWrite || access == accessExclusiveLock ||
+			(access == accessSharedLock && c.dialect != nil && c.dialect.Name() == "postgresql")) {
+			return nil, nil, false, ErrReadOnlyTx
+		}
+		return root.session, root, true, nil
+	}
+	if c.exec == nil {
+		return nil, nil, false, ErrNoExecutor
+	}
+	if access == accessSharedLock || access == accessExclusiveLock {
+		return nil, nil, false, ErrNoActiveTx
+	}
+	return c.exec, nil, false, nil
 }
 
 // With adds CTE definitions without changing the original client.

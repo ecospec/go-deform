@@ -20,6 +20,11 @@ import (
 
 type writeSQL interface{ ToSQL() (string, []any, error) }
 
+type writeTxSession struct{ *writeExec }
+
+func (*writeTxSession) Commit(context.Context) error   { return nil }
+func (*writeTxSession) Rollback(context.Context) error { return nil }
+
 func checkWrite(t *testing.T, q writeSQL, want string, args ...any) {
 	t.Helper()
 	got, actual, err := q.ToSQL()
@@ -208,16 +213,16 @@ func TestWrite_InsertFromAndWith(t *testing.T) {
 func TestWrite_Batch(t *testing.T) {
 	u := usersForExpr()
 	c := NewBuilder(postgres.New())
-	items := []*string{new("a"), nil, new("c"), new("d"), new("e")}
-	q := c.InsertBatch(u, items, func(s *string, w *RowWriter) {
-		w.SetOpt(u.Name, s)
+	items := []*int64{new(int64(10)), nil, new(int64(30)), new(int64(40)), new(int64(50))}
+	q := c.InsertBatch(u, items, func(m *int64, w *RowWriter) {
+		w.SetPtr(u.ManagerID, m)
 		w.Set(u.ID, int64(0))
-		w.SetNull(u.ManagerID)
+		w.SetNull(u.Data)
 		w.SetJSON(u.Data, exprMeta{})
 		w.SetExpr(u.Balance, Val(int64(0)))
 	})
 	sql, args, err := q.ToSQL()
-	if err != nil || !strings.Contains(sql, "VALUES ($1, $2, NULL, $3, $4), (NULL, $5, NULL, $6, $7)") || len(args) != 19 {
+	if err != nil || !strings.Contains(sql, "VALUES ($1, $2, $3, $4), (NULL, $5, $6, $7)") || len(args) != 19 {
 		t.Fatal(sql, args, err)
 	}
 	failure := errors.New("chunk failed")
@@ -271,7 +276,7 @@ func TestWrite_Batch(t *testing.T) {
 		}
 	}
 	other := Alias(u, "o")
-	writeError(t, c.InsertBatch(u, []int{1}, func(_ int, w *RowWriter) { w.SetOpt(other.Name, nil) }), ErrForeignColumn)
+	writeError(t, c.InsertBatch(u, []int{1}, func(_ int, w *RowWriter) { w.SetPtr(other.ManagerID, nil) }), ErrForeignColumn)
 	emptyForeign := c.InsertBatch(u, []int{}, func(int, *RowWriter) {}).OnConflict(other.Name).DoNothing()
 	writeError(t, emptyForeign, ErrForeignColumn)
 	if _, err := emptyForeign.Exec(t.Context()); !errors.Is(err, ErrForeignColumn) {
@@ -471,13 +476,8 @@ func TestWrite_ExecHooksAndExecutor(t *testing.T) {
 	}
 	e := &writeExec{}
 	c = NewClient(&writeExec{}, postgres.New())
-	c.txResolver = func(_ context.Context, id uint64) (Executor, bool) {
-		if id != c.rootID {
-			t.Fatal("root mismatch")
-		}
-		return e, true
-	}
-	if _, err := c.Insert(u).Set(u.Name, "").Exec(t.Context()); err != nil || len(e.queries) != 1 {
+	txCtx := withCtxTx(t.Context(), c.txKey, &txRoot{session: &writeTxSession{writeExec: e}})
+	if _, err := c.Insert(u).Set(u.Name, "").Exec(txCtx); err != nil || len(e.queries) != 1 {
 		t.Fatal(err)
 	}
 }
@@ -607,17 +607,17 @@ func TestWrite_BatchHooksAndInsertFromExecution(t *testing.T) {
 func TestWrite_BatchDialectGoldens(t *testing.T) {
 	u := usersForExpr()
 	for _, d := range []dialect.Dialect{mysql.New(), mysql.New(mysql.WithLegacyValuesFunc()), sqlite.New()} {
-		q := NewBuilder(d).InsertBatch(u, []*string{new("a"), nil}, func(v *string, w *RowWriter) { w.SetOpt(u.Name, v) }).OnConflict(u.Name).DoUpdate().SetExcluded(u.Name)
-		want := `INSERT INTO "users" ("name") VALUES (?), (NULL) ON CONFLICT ("name") DO UPDATE SET "name" = EXCLUDED."name"`
+		q := NewBuilder(d).InsertBatch(u, []*int64{new(int64(7)), nil}, func(v *int64, w *RowWriter) { w.SetPtr(u.ManagerID, v) }).OnConflict(u.ManagerID).DoUpdate().SetExcluded(u.ManagerID)
+		want := `INSERT INTO "users" ("manager_id") VALUES (?), (NULL) ON CONFLICT ("manager_id") DO UPDATE SET "manager_id" = EXCLUDED."manager_id"`
 		if d.Name() == "mysql" {
-			want = "INSERT INTO `users` (`name`) VALUES (?), (NULL)"
+			want = "INSERT INTO `users` (`manager_id`) VALUES (?), (NULL)"
 			if d.MySQLUseLegacyValues() {
-				want += " ON DUPLICATE KEY UPDATE `name` = VALUES(`name`)"
+				want += " ON DUPLICATE KEY UPDATE `manager_id` = VALUES(`manager_id`)"
 			} else {
-				want += " AS `_excluded` ON DUPLICATE KEY UPDATE `name` = `_excluded`.`name`"
+				want += " AS `_excluded` ON DUPLICATE KEY UPDATE `manager_id` = `_excluded`.`manager_id`"
 			}
 		}
-		checkWrite(t, q, want, "a")
+		checkWrite(t, q, want, int64(7))
 	}
 }
 

@@ -451,8 +451,8 @@ func TestSelect_CountUsesResolverAndHooks(t *testing.T) {
 		info = *i
 		return context.WithValue(ctx, key{}, true), func(r HookResult) { result = r }
 	})))
-	c.txResolver = func(context.Context, uint64) (Executor, bool) { return tx, true }
-	n, err := c.SelectCol(Val(1)).Count(t.Context())
+	txCtx := withCtxTx(t.Context(), c.txKey, &txRoot{session: &selectTxSession{selectExec: tx}})
+	n, err := c.SelectCol(Val(1)).Count(txCtx)
 	if err != nil || n != 4 || !info.InTx || info.SQL != "SELECT COUNT(*)" || result.Rows != 1 || tx.ctx.Value(key{}) != true || root.query != "" {
 		t.Fatal(n, err, info, result)
 	}

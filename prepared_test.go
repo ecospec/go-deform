@@ -490,7 +490,7 @@ func TestPrepared_StdlibLifecycleAndTransactions(t *testing.T) {
 	db, state := openPrepTestDB(t, 2)
 	u := benchUsers
 	var hookInTx []bool
-	c := deform.NewClient(db, postgres.New(), deform.WithHooks(prepHookFunc(
+	c := deform.NewSQLClient(db, postgres.New(), deform.WithHooks(prepHookFunc(
 		func(ctx context.Context, info *deform.HookInfo) (context.Context, func(deform.HookResult)) {
 			hookInTx = append(hookInTx, info.InTx)
 			return ctx, nil
@@ -666,7 +666,7 @@ func TestPrepared_NonPreparerAndTxFallback(t *testing.T) {
 func TestPrepared_ConcurrentRace(t *testing.T) {
 	db, _ := openPrepTestDB(t, 5)
 	u := benchUsers
-	c := deform.NewClient(db, postgres.New())
+	c := deform.NewSQLClient(db, postgres.New())
 
 	selCompiled := deform.MustCompileSelect(func(minBal *deform.Params[int64]) *deform.SelectQuery[prepUserView] {
 		return c.Select(func(r *deform.Row) prepUserView {

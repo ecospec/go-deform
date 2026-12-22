@@ -125,7 +125,7 @@ func (q *Tuple2Query[A, B]) OrWhere(conds ...BoolExpr) *Tuple2Query[A, B] {
 func (q *Tuple2Query[A, B]) WhereIf(ok bool, conds ...BoolExpr) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().WhereIf(ok, conds...))
 }
-func (q *Tuple2Query[A, B]) GroupBy(exprs ...ast.Node) *Tuple2Query[A, B] {
+func (q *Tuple2Query[A, B]) GroupBy(exprs ...Node) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().GroupBy(exprs...))
 }
 func (q *Tuple2Query[A, B]) Having(conds ...BoolExpr) *Tuple2Query[A, B] {
@@ -158,7 +158,7 @@ func (q *Tuple2Query[A, B]) FetchFirstWithTies(n int) *Tuple2Query[A, B] {
 func (q *Tuple2Query[A, B]) Distinct() *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().Distinct())
 }
-func (q *Tuple2Query[A, B]) DistinctOn(exprs ...ast.Node) *Tuple2Query[A, B] {
+func (q *Tuple2Query[A, B]) DistinctOn(exprs ...Node) *Tuple2Query[A, B] {
 	return Tuple2Query[A, B]{}.wrap(q.base().DistinctOn(exprs...))
 }
 func (q *Tuple2Query[A, B]) ForUpdate() *Tuple2Query[A, B] {
@@ -317,7 +317,7 @@ func (q *Tuple3Query[A, B, C]) OrWhere(conds ...BoolExpr) *Tuple3Query[A, B, C] 
 func (q *Tuple3Query[A, B, C]) WhereIf(ok bool, conds ...BoolExpr) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().WhereIf(ok, conds...))
 }
-func (q *Tuple3Query[A, B, C]) GroupBy(exprs ...ast.Node) *Tuple3Query[A, B, C] {
+func (q *Tuple3Query[A, B, C]) GroupBy(exprs ...Node) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().GroupBy(exprs...))
 }
 func (q *Tuple3Query[A, B, C]) Having(conds ...BoolExpr) *Tuple3Query[A, B, C] {
@@ -350,7 +350,7 @@ func (q *Tuple3Query[A, B, C]) FetchFirstWithTies(n int) *Tuple3Query[A, B, C] {
 func (q *Tuple3Query[A, B, C]) Distinct() *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().Distinct())
 }
-func (q *Tuple3Query[A, B, C]) DistinctOn(exprs ...ast.Node) *Tuple3Query[A, B, C] {
+func (q *Tuple3Query[A, B, C]) DistinctOn(exprs ...Node) *Tuple3Query[A, B, C] {
 	return Tuple3Query[A, B, C]{}.wrap(q.base().DistinctOn(exprs...))
 }
 func (q *Tuple3Query[A, B, C]) ForUpdate() *Tuple3Query[A, B, C] {
@@ -511,7 +511,7 @@ func (q *Tuple4Query[A, B, C, D]) OrWhere(conds ...BoolExpr) *Tuple4Query[A, B, 
 func (q *Tuple4Query[A, B, C, D]) WhereIf(ok bool, conds ...BoolExpr) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().WhereIf(ok, conds...))
 }
-func (q *Tuple4Query[A, B, C, D]) GroupBy(exprs ...ast.Node) *Tuple4Query[A, B, C, D] {
+func (q *Tuple4Query[A, B, C, D]) GroupBy(exprs ...Node) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().GroupBy(exprs...))
 }
 func (q *Tuple4Query[A, B, C, D]) Having(conds ...BoolExpr) *Tuple4Query[A, B, C, D] {
@@ -544,7 +544,7 @@ func (q *Tuple4Query[A, B, C, D]) FetchFirstWithTies(n int) *Tuple4Query[A, B, C
 func (q *Tuple4Query[A, B, C, D]) Distinct() *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().Distinct())
 }
-func (q *Tuple4Query[A, B, C, D]) DistinctOn(exprs ...ast.Node) *Tuple4Query[A, B, C, D] {
+func (q *Tuple4Query[A, B, C, D]) DistinctOn(exprs ...Node) *Tuple4Query[A, B, C, D] {
 	return Tuple4Query[A, B, C, D]{}.wrap(q.base().DistinctOn(exprs...))
 }
 func (q *Tuple4Query[A, B, C, D]) ForUpdate() *Tuple4Query[A, B, C, D] {
@@ -707,7 +707,7 @@ func (q *Tuple5Query[A, B, C, D, E]) OrWhere(conds ...BoolExpr) *Tuple5Query[A, 
 func (q *Tuple5Query[A, B, C, D, E]) WhereIf(ok bool, conds ...BoolExpr) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().WhereIf(ok, conds...))
 }
-func (q *Tuple5Query[A, B, C, D, E]) GroupBy(exprs ...ast.Node) *Tuple5Query[A, B, C, D, E] {
+func (q *Tuple5Query[A, B, C, D, E]) GroupBy(exprs ...Node) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().GroupBy(exprs...))
 }
 func (q *Tuple5Query[A, B, C, D, E]) Having(conds ...BoolExpr) *Tuple5Query[A, B, C, D, E] {
@@ -740,7 +740,7 @@ func (q *Tuple5Query[A, B, C, D, E]) FetchFirstWithTies(n int) *Tuple5Query[A, B
 func (q *Tuple5Query[A, B, C, D, E]) Distinct() *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().Distinct())
 }
-func (q *Tuple5Query[A, B, C, D, E]) DistinctOn(exprs ...ast.Node) *Tuple5Query[A, B, C, D, E] {
+func (q *Tuple5Query[A, B, C, D, E]) DistinctOn(exprs ...Node) *Tuple5Query[A, B, C, D, E] {
 	return Tuple5Query[A, B, C, D, E]{}.wrap(q.base().DistinctOn(exprs...))
 }
 func (q *Tuple5Query[A, B, C, D, E]) ForUpdate() *Tuple5Query[A, B, C, D, E] {

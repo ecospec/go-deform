@@ -214,7 +214,7 @@ func TestPG17_18_CTEsAndRecursiveSearchCycle(t *testing.T) {
 			Set(pgDMLTarget.Note, "first").
 			Returning(func(r *deform.Row) struct{} {
 				r.Get(pgDMLTarget.ID)
-				r.Get(pgDMLTarget.Note)
+				r.GetNull(pgDMLTarget.Note)
 				r.Get(pgDMLTarget.Qty.Add(10).As("boosted"))
 				return struct{}{}
 			})
@@ -243,7 +243,7 @@ func TestPG17_18_CTEsAndRecursiveSearchCycle(t *testing.T) {
 			Where(pgDMLTarget.ID.Eq(10)).
 			Returning(func(r *deform.Row) struct{} {
 				r.Get(pgDMLTarget.ID)
-				r.Get(pgDMLTarget.Note)
+				r.GetNull(pgDMLTarget.Note)
 				r.Get(pgDMLTarget.Status.As("new_status"))
 				return struct{}{}
 			})

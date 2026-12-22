@@ -88,7 +88,7 @@ func (e *TargetEnv) NewClientWithDialect(d dialect.Dialect, opts ...deform.Clien
 	if e.Kind == TargetPostgresPGX {
 		return deform.NewClient(pgxdeform.NewAdapter(e.PGXPool), d, opts...)
 	}
-	return deform.NewClient(e.SQLDB, d, opts...)
+	return deform.NewSQLClient(e.SQLDB, d, opts...)
 }
 
 // ExecRawDDL executes a single DDL or administrative SQL statement against the target.
@@ -481,7 +481,7 @@ func setupTargetEnv(t *testing.T, kind TargetKind) *TargetEnv {
 		}
 		if kind == TargetPostgresStdlib {
 			env.SQLDB = pgState.sqlDB
-			env.Client = deform.NewClient(pgState.sqlDB, d)
+			env.Client = deform.NewSQLClient(pgState.sqlDB, d)
 		} else {
 			env.PGXPool = pgState.pool
 			env.Client = pgxdeform.NewClient(pgState.pool)
@@ -503,7 +503,7 @@ func setupTargetEnv(t *testing.T, kind TargetKind) *TargetEnv {
 		return &TargetEnv{
 			Kind:                       TargetMySQL,
 			Dialect:                    d,
-			Client:                     deform.NewClient(mysqlState.sqlDB, d),
+			Client:                     deform.NewSQLClient(mysqlState.sqlDB, d),
 			SQLDB:                      mysqlState.sqlDB,
 			SupportsReturning:          false,
 			SupportsFullJoin:           false,
@@ -526,7 +526,7 @@ func setupTargetEnv(t *testing.T, kind TargetKind) *TargetEnv {
 		return &TargetEnv{
 			Kind:                       TargetSQLite,
 			Dialect:                    d,
-			Client:                     deform.NewClient(db, d),
+			Client:                     deform.NewSQLClient(db, d),
 			SQLDB:                      db,
 			SupportsReturning:          true,
 			SupportsFullJoin:           true,

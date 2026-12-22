@@ -152,28 +152,34 @@ func TestOTelHook_SpanNamesAndAttributes(t *testing.T) {
 	}
 }
 
+type customDBError struct{ code string }
+
+func (e *customDBError) Error() string { return "db err " + e.code }
+
 func TestOTelHook_Errors(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		err       error
 		opts      []Option
 		wantError bool
+		wantType  string
 	}{
 		{name: "success"},
-		{name: "ordinary error", err: errors.New("connection lost"), wantError: true},
+		{name: "ordinary error", err: errors.New("connection lost"), wantError: true, wantType: "*errors.errorString"},
 		{name: "wrapped no rows ignored", err: fmt.Errorf("lookup: %w", deform.ErrNoRows)},
-		{name: "wrapped no rows flagged", err: fmt.Errorf("lookup: %w", deform.ErrNoRows), opts: []Option{WithIgnoreErrNoRows(false)}, wantError: true},
+		{name: "wrapped no rows flagged", err: fmt.Errorf("lookup: %w", deform.ErrNoRows), opts: []Option{WithIgnoreErrNoRows(false)}, wantError: true, wantType: "*errors.errorString"},
+		{name: "wrapped custom error unwraps root type", err: fmt.Errorf("exec: %w", &customDBError{code: "40P01"}), wantError: true, wantType: "*deformotel.customDBError"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tp, sr, mp, mr := telemetry(t)
-			h := NewHook(append([]Option{WithTracerProvider(tp), WithMeterProvider(mp)}, tt.opts...)...)
+			h := NewHook(append([]Option{nil, WithTracerProvider(tp), WithMeterProvider(mp)}, tt.opts...)...)
 			_, done := h.Before(t.Context(), &deform.HookInfo{Operation: deform.OpSelect, Dialect: "sqlite"})
 			done(deform.HookResult{Err: tt.err})
 			checkSpanError(t, findSpan(t, sr.Ended(), "SELECT"), tt.err, tt.wantError)
 			dp := histogram(t, mr).DataPoints[0]
 			got, ok := dp.Attributes.Value("error.type")
-			if ok != tt.wantError || (ok && got.AsString() != fmt.Sprintf("%T", tt.err)) {
-				t.Errorf("error.type = %v, present = %v; want error = %v", got, ok, tt.wantError)
+			if ok != tt.wantError || (ok && got.AsString() != tt.wantType) {
+				t.Errorf("error.type = %v, present = %v; want error = %v (%s)", got, ok, tt.wantError, tt.wantType)
 			}
 		})
 	}

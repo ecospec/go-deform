@@ -23,12 +23,11 @@ func appendWriteJoins(w *ast.Writer, joins []selectJoin) error {
 		w.WriteString(join.kind)
 		w.WriteByte(' ')
 		w.Check(join.source.AppendTableSQL(w))
-		w.WriteString(" ON ")
-		on := join.on
-		if isNoOp(on) {
-			on = True()
+		if isNoOp(join.on) {
+			return fmt.Errorf("deform: %s requires a non-empty ON condition; use deform.True() for an unconditional join", join.kind)
 		}
-		w.Check(appendNode(w, on))
+		w.WriteString(" ON ")
+		w.Check(appendNode(w, join.on))
 	}
 	return nil
 }
@@ -64,7 +63,7 @@ func nilUpdateQuery() *UpdateQuery {
 }
 
 func (c *Client) Update(table TableSource) *UpdateQuery {
-	return &UpdateQuery{writeBase: c.newWrite(table)}
+	return &UpdateQuery{writeBase: c.newWrite(table, true)}
 }
 func (*UpdateQuery) writeOp() OperationKind { return OpUpdate }
 func (q *UpdateQuery) setVal(col *columnMeta, val any) *UpdateQuery {
@@ -118,11 +117,27 @@ func (q *UpdateQuery) SetOpt[V any](col WritableCol[V], ptr *V) *UpdateQuery {
 func (q *UpdateQuery) SetNull(col NullableCol) *UpdateQuery {
 	return q.setExpr(colMeta(col), nullValue())
 }
+func (q *UpdateQuery) SetPtr[V any](col NullableTypedCol[V], ptr *V) *UpdateQuery {
+	if ptr == nil {
+		return q.setExpr(writableColMeta(col), nullValue())
+	}
+	return q.setVal(writableColMeta(col), *ptr)
+}
 func (q *UpdateQuery) SetJSON[T any](col JSONCol[T], val T) *UpdateQuery {
 	return q.setVal(col.meta, NewJSON(val))
 }
 func (q *UpdateQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *UpdateQuery {
-	unwrapped, _ := unwrapExpr(expr)
+	if q == nil {
+		return nilUpdateQuery()
+	}
+	unwrapped, err := unwrapExpr(expr)
+	if err != nil {
+		clone := *q
+		if clone.err == nil {
+			clone.err = err
+		}
+		return &clone
+	}
 	return q.setExpr(writableColMeta(col), unwrapped)
 }
 func (q *UpdateQuery) From(source TableSource) *UpdateQuery {
@@ -161,7 +176,7 @@ func (q *UpdateQuery) OrWhere(conds ...BoolExpr) *UpdateQuery {
 	if q == nil {
 		return nilUpdateQuery()
 	}
-	return with(q, func(clone *UpdateQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
+	return with(q, func(clone *UpdateQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" AND ", conds)) })
 }
 func (q *UpdateQuery) WhereIf(ok bool, conds ...BoolExpr) *UpdateQuery {
 	if q == nil {
@@ -203,6 +218,9 @@ func (q *UpdateQuery) writeChunks() ([]ast.Node, error) {
 	}
 	if q.err != nil {
 		return nil, q.err
+	}
+	if q.client != nil && q.client.err != nil {
+		return nil, q.client.err
 	}
 	if q.setLen == 0 && q.allowEmptySet {
 		return nil, nil
@@ -262,6 +280,10 @@ func (q *UpdateQuery) AppendSQL(w *ast.Writer) error {
 				w.PopScope(scope)
 				return ErrUnsupportedByDialect
 			}
+			if isNoOp(first.on) {
+				w.PopScope(scope)
+				return fmt.Errorf("deform: JOIN requires a non-empty ON condition; use deform.True() for an unconditional join")
+			}
 			w.WriteString(" FROM ")
 			w.Check(first.source.AppendTableSQL(w))
 			w.Check(appendWriteJoins(w, q.joins[1:]))
@@ -289,7 +311,7 @@ func nilDeleteQuery() *DeleteQuery {
 }
 
 func (c *Client) Delete(table TableSource) *DeleteQuery {
-	return &DeleteQuery{writeBase: c.newWrite(table)}
+	return &DeleteQuery{writeBase: c.newWrite(table, true)}
 }
 func (*DeleteQuery) writeOp() OperationKind { return OpDelete }
 func (q *DeleteQuery) Using(source TableSource) *DeleteQuery {
@@ -328,7 +350,7 @@ func (q *DeleteQuery) OrWhere(conds ...BoolExpr) *DeleteQuery {
 	if q == nil {
 		return nilDeleteQuery()
 	}
-	return with(q, func(clone *DeleteQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" OR ", conds)) })
+	return with(q, func(clone *DeleteQuery) { clone.where = combineCond(" OR ", q.where, joinConditions(" AND ", conds)) })
 }
 func (q *DeleteQuery) WhereIf(ok bool, conds ...BoolExpr) *DeleteQuery {
 	if q == nil {
@@ -364,6 +386,9 @@ func (q *DeleteQuery) writeChunks() ([]ast.Node, error) {
 	}
 	if q.err != nil {
 		return nil, q.err
+	}
+	if q.client != nil && q.client.err != nil {
+		return nil, q.client.err
 	}
 	return []ast.Node{q}, nil
 }
@@ -427,6 +452,10 @@ func (q *DeleteQuery) AppendSQL(w *ast.Writer) error {
 		if first.kind != "JOIN" {
 			w.PopScope(scope)
 			return ErrUnsupportedByDialect
+		}
+		if isNoOp(first.on) {
+			w.PopScope(scope)
+			return fmt.Errorf("deform: JOIN requires a non-empty ON condition; use deform.True() for an unconditional join")
 		}
 		w.WriteString(" USING ")
 		w.Check(first.source.AppendTableSQL(w))

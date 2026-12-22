@@ -30,6 +30,16 @@ type conflictClause struct {
 }
 type excludedValue struct{ col *columnMeta }
 
+// Excluded references the proposed conflicting row's column value inside an
+// ON CONFLICT DO UPDATE / ON DUPLICATE KEY UPDATE expression or predicate.
+func Excluded[V any](col WritableCol[V]) ScalarExpr[V] {
+	m := writableColMeta(col)
+	if m == nil || m.name == "" {
+		return ScalarExpr[V]{node: errorNode{err: errUninitializedCol}}
+	}
+	return ScalarExpr[V]{node: excludedValue{col: m}}
+}
+
 func (e excludedValue) AppendSQL(w *ast.Writer) error { return e.appendSQL(w, false) }
 func (e excludedValue) appendSQL(w *ast.Writer, fromSelect bool) error {
 	if w.Dialect().Name() == "mysql" {
@@ -59,7 +69,7 @@ func (c *conflictClause) appendSQL(w *ast.Writer, firstCol *columnMeta, fromSele
 	if c.update && c.setLen == 0 {
 		return ErrEmptyUpdateSet
 	}
-	if c.update && pg && !c.named && len(c.cols) == 0 {
+	if c.update && (pg || w.Dialect().Name() == "sqlite") && !c.named && len(c.cols) == 0 {
 		return ErrUnsupportedByDialect
 	}
 	if mysql {
@@ -318,6 +328,12 @@ func (q *ConflictUpdate[Q]) SetOpt[V any](col WritableCol[V], ptr *V) *ConflictU
 func (q *ConflictUpdate[Q]) SetNull(col NullableCol) *ConflictUpdate[Q] {
 	return q.setExpr(colMeta(col), nullValue())
 }
+func (q *ConflictUpdate[Q]) SetPtr[V any](col NullableTypedCol[V], ptr *V) *ConflictUpdate[Q] {
+	if ptr == nil {
+		return q.setExpr(writableColMeta(col), nullValue())
+	}
+	return q.setVal(writableColMeta(col), *ptr)
+}
 func (q *ConflictUpdate[Q]) SetJSON[T any](col JSONCol[T], val T) *ConflictUpdate[Q] {
 	return q.setVal(col.meta, NewJSON(val))
 }
@@ -326,7 +342,17 @@ func (q *ConflictUpdate[Q]) SetExcluded(col ColumnRef) *ConflictUpdate[Q] {
 	return q.setExpr(m, excludedValue{m})
 }
 func (q *ConflictUpdate[Q]) SetExpr[V any](col WritableCol[V], expr Expr[V]) *ConflictUpdate[Q] {
-	unwrapped, _ := unwrapExpr(expr)
+	if q == nil {
+		return &ConflictUpdate[Q]{clause: conflictClause{err: errNilQuery}}
+	}
+	unwrapped, err := unwrapExpr(expr)
+	if err != nil {
+		clone := *q
+		if clone.clause.err == nil {
+			clone.clause.err = err
+		}
+		return &clone
+	}
 	return q.setExpr(writableColMeta(col), unwrapped)
 }
 func (q *ConflictUpdate[Q]) Where(conds ...BoolExpr) *ConflictUpdate[Q] {
@@ -383,7 +409,7 @@ func (q *ConflictUpdate[Q]) Returning[R any](fn func(*Row) R) *ReturningQuery[R]
 	return newReturning(q.Done(), fn)
 }
 func (q *ConflictUpdate[Q]) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
-	return q.Returning(func(r *Row) V { return r.Get(expr) })
+	return q.Returning(func(r *Row) V { return r.read[V](unwrapExprNode(expr)) })
 }
 func (q *ConflictUpdate[Q]) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
 	if q == nil {
@@ -570,7 +596,7 @@ func (q *ReturningQuery[R]) read(ctx context.Context, yield func(R) bool, requir
 		return b.client.err
 	}
 	if b.client.dialect == nil {
-		return ErrNoExecutor
+		return fmt.Errorf("deform: query has no dialect configured")
 	}
 	if !b.client.dialect.SupportsReturning() {
 		return ErrUnsupportedByDialect
@@ -612,11 +638,11 @@ func (q *ReturningQuery[R]) readChunk(ctx context.Context, chunk ast.Node, yield
 	if err != nil {
 		return err
 	}
-	exec, inTx := b.client.resolveExecutor(ctx)
-	if exec == nil {
-		return ErrNoExecutor
+	exec, root, inTx, err := b.client.resolveExec(ctx, accessWrite)
+	if err != nil {
+		return err
 	}
-	return scanRows(ctx, b.client, exec, q.query.writeOp(), b.table, sql, args, inTx, q.factories, q.fn, yield, requireRow)
+	return scanRows(ctx, b.client, exec, root, q.query.writeOp(), b.table, sql, args, inTx, q.factories, q.columns, q.fn, yield, requireRow)
 }
 
 func (s *insertState) setConflict(c conflictClause) {
@@ -668,7 +694,7 @@ func (q *InsertQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
 }
 func (q *InsertQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
-	return q.Returning(func(r *Row) V { return r.Get(expr) })
+	return q.Returning(func(r *Row) V { return r.read[V](unwrapExprNode(expr)) })
 }
 func (q *InsertQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
 	return newReturningWith(q, fn, oldAlias, newAlias)
@@ -678,7 +704,7 @@ func (q *BatchInsertQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] 
 	return newReturning(q, fn)
 }
 func (q *BatchInsertQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
-	return q.Returning(func(r *Row) V { return r.Get(expr) })
+	return q.Returning(func(r *Row) V { return r.read[V](unwrapExprNode(expr)) })
 }
 func (q *BatchInsertQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
 	return newReturningWith(q, fn, oldAlias, newAlias)
@@ -688,7 +714,7 @@ func (q *InsertFromQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
 }
 func (q *InsertFromQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
-	return q.Returning(func(r *Row) V { return r.Get(expr) })
+	return q.Returning(func(r *Row) V { return r.read[V](unwrapExprNode(expr)) })
 }
 func (q *InsertFromQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
 	return newReturningWith(q, fn, oldAlias, newAlias)
@@ -698,7 +724,7 @@ func (q *UpdateQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
 }
 func (q *UpdateQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
-	return q.Returning(func(r *Row) V { return r.Get(expr) })
+	return q.Returning(func(r *Row) V { return r.read[V](unwrapExprNode(expr)) })
 }
 func (q *UpdateQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
 	return newReturningWith(q, fn, oldAlias, newAlias)
@@ -708,7 +734,7 @@ func (q *DeleteQuery) Returning[R any](fn func(*Row) R) *ReturningQuery[R] {
 	return newReturning(q, fn)
 }
 func (q *DeleteQuery) ReturningCol[V any](expr Expr[V]) *ReturningQuery[V] {
-	return q.Returning(func(r *Row) V { return r.Get(expr) })
+	return q.Returning(func(r *Row) V { return r.read[V](unwrapExprNode(expr)) })
 }
 func (q *DeleteQuery) ReturningWith[R any](fn func(*Row) R, oldAlias, newAlias string) *ReturningQuery[R] {
 	return newReturningWith(q, fn, oldAlias, newAlias)

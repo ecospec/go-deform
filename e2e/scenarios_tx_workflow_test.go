@@ -98,12 +98,12 @@ func TestE2E_S40_WithinTxPanicSafetyAndSavepoints(t *testing.T) {
 			var innerPanic any
 			func() {
 				defer func() { innerPanic = recover() }()
-				_ = client.WithinTx(txCtx, func(spCtx context.Context) error {
+				_ = client.Savepoint(txCtx, func(spCtx context.Context) error {
 					if _, err := client.Insert(Tenants).Set(Tenants.Slug, "s40-t2-drop").Set(Tenants.Name, "Drop").Exec(spCtx); err != nil {
 						return err
 					}
 					panic("boom-inner-caught")
-				}, deform.WithPropagation(deform.PropagationNested))
+				})
 			}()
 			if innerPanic != "boom-inner-caught" {
 				return fmt.Errorf("expected boom-inner-caught, got %v", innerPanic)
@@ -130,12 +130,12 @@ func TestE2E_S40_WithinTxPanicSafetyAndSavepoints(t *testing.T) {
 				if _, err := client.Insert(Tenants).Set(Tenants.Slug, "s40-unwind-outer").Set(Tenants.Name, "UnwindOuter").Exec(txCtx); err != nil {
 					return err
 				}
-				return client.WithinTx(txCtx, func(spCtx context.Context) error {
+				return client.Savepoint(txCtx, func(spCtx context.Context) error {
 					if _, err := client.Insert(Tenants).Set(Tenants.Slug, "s40-unwind-inner").Set(Tenants.Name, "UnwindInner").Exec(spCtx); err != nil {
 						return err
 					}
 					panic("boom-inner-uncaught")
-				}, deform.WithPropagation(deform.PropagationNested))
+				})
 			})
 		}()
 		if uncaught != "boom-inner-uncaught" {
@@ -743,7 +743,7 @@ func TestE2E_S44_MultiTenantIsolationAndSchemaModes(t *testing.T) {
 					t.Fatalf("create %s.notes: %v", ns, err)
 				}
 			}
-			attachedClient := deform.NewClient(db, sqlite.New(sqlite.WithSchemaMode(sqlite.SchemaAsAttached)))
+			attachedClient := deform.NewSQLClient(db, sqlite.New(sqlite.WithSchemaMode(sqlite.SchemaAsAttached)))
 			clientA = attachedClient.WithSchema("tenant_a")
 			clientB = attachedClient.WithSchema("tenant_b")
 		}
@@ -1286,14 +1286,14 @@ func TestE2E_S49_HooksAndOTelOnWritesChunksAndTx(t *testing.T) {
 			}).BatchSize(2).Exec(txCtx); err != nil {
 				return err
 			}
-			spErr := client.WithinTx(txCtx, func(spCtx context.Context) error {
+			spErr := client.Savepoint(txCtx, func(spCtx context.Context) error {
 				_, err := client.Insert(Users).
 					Set(Users.TenantID, tid).
 					Set(Users.Email, "dup@s49.test").
 					Set(Users.Name, "DupAttempt").
 					Exec(spCtx)
 				return err
-			}, deform.WithPropagation(deform.PropagationNested))
+			})
 			if spErr == nil {
 				return errors.New("expected duplicate error in savepoint")
 			}

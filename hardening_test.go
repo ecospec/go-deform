@@ -334,11 +334,11 @@ func TestHardening_RT06_BatchSetOptDefaultAndSQLiteChunks(t *testing.T) {
 	}
 	items := []item{{Name: "alice", Status: nil}, {Name: "bob", Status: new("vip")}}
 
-	// Non-nil vs nil default column on PG & MySQL emits DEFAULT; non-default Col continues emitting NULL.
+	// Non-nil vs nil default column on PG & MySQL emits DEFAULT; SetPtr on NullCol emits NULL.
 	pgSQL, pgArgs, err := NewBuilder(postgres.New()).InsertBatch(u, items, func(it item, w *RowWriter) {
 		w.Set(u.Name, it.Name)
-		w.SetOpt(u.Status, it.Status)
-		w.SetOpt(u.Role, nil)
+		w.SetOrDefault(u.Status, it.Status)
+		w.SetPtr(u.Role, nil)
 	}).ToSQL()
 	wantPG := `INSERT INTO "auth"."users" ("name", "status", "role") VALUES ($1, DEFAULT, NULL), ($2, $3, NULL)`
 	if err != nil || pgSQL != wantPG || !slices.Equal(pgArgs, []any{"alice", "bob", "vip"}) {
@@ -350,7 +350,7 @@ func TestHardening_RT06_BatchSetOptDefaultAndSQLiteChunks(t *testing.T) {
 	sq := NewClient(sqExec, sqlite.New())
 	qMixed := sq.InsertBatch(u, items, func(it item, w *RowWriter) {
 		w.Set(u.Name, it.Name)
-		w.SetOpt(u.Status, it.Status)
+		w.SetOrDefault(u.Status, it.Status)
 	})
 	if _, _, err := qMixed.ToSQL(); err == nil {
 		t.Fatal("expected ToSQL error on multi-chunk SQLite default batch")
@@ -368,7 +368,7 @@ func TestHardening_RT06_BatchSetOptDefaultAndSQLiteChunks(t *testing.T) {
 
 	// SQLite all-default single-column batch emits DEFAULT VALUES.
 	qAllDef := sq.InsertBatch(u, []item{{}}, func(_ item, w *RowWriter) {
-		w.SetOpt(u.Status, nil)
+		w.SetDefault(u.Status)
 	})
 	defSQL, _, err := qAllDef.ToSQL()
 	if err != nil || defSQL != `INSERT INTO "users" DEFAULT VALUES` {
@@ -779,25 +779,34 @@ func TestHardening_RT12_RT13_RT14_RT15_AndHelpers(t *testing.T) {
 func TestHardening_F03_F14_TxPreparedAndSavepointWithoutCancel(t *testing.T) {
 	u, _ := hardeningTables()
 
-	// F14: RELEASE SAVEPOINT runs with context.WithoutCancel(spCtx).
+	// F14 + v2 dirty-write guard: when child spCtx is canceled while outer txCtx stays alive,
+	// Savepoint rolls back and releases with a bounded non-cancelled cleanup context and returns context.Canceled,
+	// while the outer transaction stays healthy and commits.
 	rootExec := &hExec{tx: &hTx{hExec: &hExec{}}}
 	c := NewClient(rootExec, postgres.New())
-	outerCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	err := c.WithinTx(outerCtx, func(txCtx context.Context) error {
-		return c.WithinTx(txCtx, func(context.Context) error {
-			cancel() // cancel immediately inside nested savepoint callback
+	err := c.WithinTx(t.Context(), func(txCtx context.Context) error {
+		spCtx, spCancel := context.WithCancel(txCtx)
+		defer spCancel()
+		spErr := c.Savepoint(spCtx, func(context.Context) error {
+			spCancel() // cancel child savepoint ctx, callback returns nil (swallows cancel)
 			return nil
-		}, WithPropagation(PropagationNested))
+		})
+		if !errors.Is(spErr, context.Canceled) {
+			t.Fatalf("savepoint after child ctx cancel = %v, want context.Canceled", spErr)
+		}
+		return nil
 	})
 	if err != nil {
-		t.Fatalf("savepoint release after ctx cancel failed: %v", err)
+		t.Fatalf("outer tx failed after clean child-canceled savepoint: %v", err)
 	}
-	if len(rootExec.tx.execCalls) != 2 || rootExec.tx.execCalls[0] != `SAVEPOINT "sp_1"` || rootExec.tx.execCalls[1] != `RELEASE SAVEPOINT "sp_1"` {
+	if len(rootExec.tx.execCalls) != 3 ||
+		rootExec.tx.execCalls[0] != `SAVEPOINT "sp_1"` ||
+		rootExec.tx.execCalls[1] != `ROLLBACK TO SAVEPOINT "sp_1"` ||
+		rootExec.tx.execCalls[2] != `RELEASE SAVEPOINT "sp_1"` {
 		t.Fatalf("unexpected tx execs: %v", rootExec.tx.execCalls)
 	}
-	if rootExec.tx.execCtxCancelled[1] {
-		t.Fatal("RELEASE SAVEPOINT received cancelled context")
+	if rootExec.tx.execCtxCancelled[1] || rootExec.tx.execCtxCancelled[2] {
+		t.Fatal("savepoint cleanup received cancelled context")
 	}
 
 	// F03: PreparedQuery & PreparedExec prepared inside WithinTx/BeginTx reject post-commit/post-rollback reuse cleanly.
@@ -822,13 +831,13 @@ func TestHardening_F03_F14_TxPreparedAndSavepointWithoutCancel(t *testing.T) {
 			return err
 		}
 		// Valid inside nested savepoint of same tx!
-		return c.WithinTx(txCtx, func(spCtx context.Context) error {
+		return c.Savepoint(txCtx, func(spCtx context.Context) error {
 			if _, err := txPQ.One(spCtx, 1); err != nil {
 				return err
 			}
 			_, err := txPE.Exec(spCtx, 1)
 			return err
-		}, WithPropagation(PropagationNested))
+		})
 	}); err != nil {
 		t.Fatalf("WithinTx prepare failed: %v", err)
 	}

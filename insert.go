@@ -15,7 +15,7 @@ type WritableCol[V any] interface {
 	columnMeta() *columnMeta
 }
 type ColumnRef interface {
-	ast.Node
+	Node
 	columnInfo() columnMeta
 	columnMeta() *columnMeta
 }
@@ -23,6 +23,12 @@ type ColumnRef interface {
 // NullableCol excludes non-nullable Col values at compile time.
 type NullableCol interface {
 	ColumnRef
+	nullableCol()
+}
+
+// NullableTypedCol is satisfied by NullCol[V] and JSONCol[T], excluding non-nullable Col[V].
+type NullableTypedCol[V any] interface {
+	WritableCol[V]
 	nullableCol()
 }
 
@@ -64,11 +70,21 @@ type writeBase struct {
 	err    error
 }
 
-func (c *Client) newWrite(table TableSource) writeBase {
+func (c *Client) newWrite(table TableSource, allowOnly bool) writeBase {
 	norm := normalizeSource(table)
 	var err error
-	if _, isSample := norm.(*tableSampleSource); isSample {
-		err = fmt.Errorf("deform: TABLESAMPLE cannot be used as a write target")
+	if norm != nil {
+		switch norm.(type) {
+		case *tableMeta:
+		case *onlyTableSource:
+			if !allowOnly {
+				err = fmt.Errorf("deform: ONLY cannot be used as an INSERT target")
+			}
+		case *tableSampleSource:
+			err = fmt.Errorf("deform: TABLESAMPLE cannot be used as a write target")
+		default:
+			err = fmt.Errorf("deform: write target must be a base table")
+		}
 	}
 	return writeBase{client: c, table: norm, err: err}
 }
@@ -87,8 +103,19 @@ func (b writeBase) checkMeta(m *columnMeta) error {
 		return b.client.err
 	}
 	var zeroHandle unique.Handle[ast.TableIdent]
-	if m == nil || b.table == nil || b.table.TableHandle() == zeroHandle || m.handle != b.table.TableHandle() {
-		return ErrForeignColumn
+	if m == nil {
+		return fmt.Errorf("%w: uninitialized column", ErrForeignColumn)
+	}
+	if b.table == nil || b.table.TableHandle() == zeroHandle {
+		return fmt.Errorf("%w: column %q on uninitialized target table", ErrForeignColumn, m.name)
+	}
+	if m.handle != b.table.TableHandle() {
+		target := b.table.TableAST()
+		targetName := target.Name
+		if target.Alias != "" {
+			targetName = target.Alias
+		}
+		return fmt.Errorf("%w: column %q (table %q) does not belong to target %q", ErrForeignColumn, m.name, m.ident.Name, targetName)
 	}
 	return nil
 }
@@ -131,6 +158,35 @@ type affectedResult int64
 func (affectedResult) LastInsertId() (int64, error)   { return 0, nil }
 func (r affectedResult) RowsAffected() (int64, error) { return int64(r), nil }
 
+func execWriteChunk(ctx context.Context, b writeBase, op OperationKind, sql string, args []any, exec Executor, root *txRoot, inTx bool) (Result, int64, error) {
+	if err := root.acquire(); err != nil {
+		return nil, 0, err
+	}
+	defer root.release()
+	callCtx := ctx
+	var after func(HookResult)
+	if len(b.client.hooks) > 0 {
+		callCtx, after = runHooks(ctx, b.client.hooks, newHookInfo(b.client, op, b.table, sql, args, inTx))
+	}
+	preCanceled := callCtx != nil && callCtx.Err() != nil
+	result, err := exec.ExecContext(callCtx, sql, args...)
+	if err != nil {
+		root.observeExecErr(callCtx, err, preCanceled)
+	}
+	var n int64
+	if err == nil {
+		if result == nil {
+			err = fmt.Errorf("deform: executor returned a nil result")
+		} else {
+			n, err = result.RowsAffected()
+		}
+	}
+	if after != nil {
+		after(HookResult{Rows: n, Err: err})
+	}
+	return result, n, err
+}
+
 func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 	if ctx == nil {
 		return zeroResult{}, errNilContext
@@ -149,28 +205,12 @@ func execWrite(ctx context.Context, q writeQuery) (Result, error) {
 		if err != nil {
 			return affectedResult(total), err
 		}
-		exec, inTx := b.client.resolveExecutor(ctx)
-		if exec == nil {
-			return affectedResult(total), ErrNoExecutor
+		exec, root, inTx, err := b.client.resolveExec(ctx, accessWrite)
+		if err != nil {
+			return affectedResult(total), err
 		}
-		callCtx := ctx
-		var after func(HookResult)
-		if len(b.client.hooks) > 0 {
-			callCtx, after = runHooks(ctx, b.client.hooks, newHookInfo(b.client, q.writeOp(), b.table, sql, args, inTx))
-		}
-		result, err := exec.ExecContext(callCtx, sql, args...)
-		var n int64
-		if err == nil {
-			if result == nil {
-				err = fmt.Errorf("deform: executor returned a nil result")
-			} else {
-				n, err = result.RowsAffected()
-			}
-		}
+		result, n, err := execWriteChunk(ctx, b, q.writeOp(), sql, args, exec, root, inTx)
 		total += n
-		if after != nil {
-			after(HookResult{Rows: n, Err: err})
-		}
 		if err != nil {
 			return affectedResult(total), err
 		}
@@ -388,7 +428,7 @@ func (q *InsertQuery) isNil() bool { return q == nil }
 var errNilInsertQuery = &InsertQuery{insertState: insertState{writeBase: writeBase{err: errNilQuery}}}
 
 func (c *Client) Insert(table TableSource) *InsertQuery {
-	return &InsertQuery{insertState: insertState{writeBase: c.newWrite(table)}}
+	return &InsertQuery{insertState: insertState{writeBase: c.newWrite(table, false)}}
 }
 func (q *InsertQuery) DefaultValues() *InsertQuery {
 	if q == nil {
@@ -472,11 +512,27 @@ func (q *InsertQuery) SetOpt[V any](col WritableCol[V], ptr *V) *InsertQuery {
 func (q *InsertQuery) SetNull(col NullableCol) *InsertQuery {
 	return q.setExpr(colMeta(col), nullValue())
 }
+func (q *InsertQuery) SetPtr[V any](col NullableTypedCol[V], ptr *V) *InsertQuery {
+	if ptr == nil {
+		return q.setExpr(writableColMeta(col), nullValue())
+	}
+	return q.setVal(writableColMeta(col), *ptr)
+}
 func (q *InsertQuery) SetJSON[T any](col JSONCol[T], val T) *InsertQuery {
 	return q.setVal(col.meta, NewJSON(val))
 }
 func (q *InsertQuery) SetExpr[V any](col WritableCol[V], expr Expr[V]) *InsertQuery {
-	unwrapped, _ := unwrapExpr(expr)
+	if q == nil {
+		return errNilInsertQuery
+	}
+	unwrapped, err := unwrapExpr(expr)
+	if err != nil {
+		clone := *q
+		if clone.err == nil {
+			clone.err = err
+		}
+		return &clone
+	}
 	return q.setExpr(writableColMeta(col), unwrapped)
 }
 func nullValue() ast.Node    { return staticSQL("NULL") }
@@ -539,25 +595,45 @@ func (w *RowWriter) setMeta(m *columnMeta, col ColumnRef, expr ast.Node) {
 func (w *RowWriter) Set[V any](col WritableCol[V], val V) {
 	w.setMeta(writableColMeta(col), col, Val(val).node)
 }
-func (w *RowWriter) SetOpt[V any](col WritableCol[V], ptr *V) {
+func (w *RowWriter) SetPtr[V any](col NullableTypedCol[V], ptr *V) {
 	m := writableColMeta(col)
 	if ptr == nil {
-		if m != nil && m.hasDefault {
-			w.setMeta(m, col, defaultValue())
-			return
-		}
 		w.setMeta(m, col, nullValue())
-	} else {
-		w.setMeta(m, col, Val(*ptr).node)
+		return
 	}
+	w.setMeta(m, col, Val(*ptr).node)
+}
+func (w *RowWriter) SetDefault[V any](col WritableCol[V]) {
+	w.setMeta(writableColMeta(col), col, defaultValue())
+}
+func (w *RowWriter) SetOrDefault[V any](col WritableCol[V], ptr *V) {
+	m := writableColMeta(col)
+	if ptr == nil {
+		w.setMeta(m, col, defaultValue())
+		return
+	}
+	w.setMeta(m, col, Val(*ptr).node)
 }
 func (w *RowWriter) SetNull(col NullableCol) { w.setMeta(colMeta(col), col, nullValue()) }
 func (w *RowWriter) SetJSON[T any](col JSONCol[T], val T) {
 	w.setMeta(col.meta, col, Val(NewJSON(val)).node)
 }
 func (w *RowWriter) SetExpr[V any](col WritableCol[V], expr Expr[V]) {
-	unwrapped, _ := unwrapExpr(expr)
+	if w == nil || w.err != nil {
+		return
+	}
+	unwrapped, err := unwrapExpr(expr)
+	if err != nil {
+		w.err = err
+		return
+	}
 	w.setMeta(writableColMeta(col), col, unwrapped)
+}
+func (w *RowWriter) SetErr(err error) {
+	if w == nil || err == nil || w.err != nil {
+		return
+	}
+	w.err = err
 }
 
 // BatchInsertQuery executes chunks on the current executor, without starting a transaction.
@@ -573,7 +649,7 @@ func nilBatchInsertQuery() *BatchInsertQuery {
 }
 
 func (c *Client) InsertBatch[E any](table TableSource, items []E, fn func(E, *RowWriter)) *BatchInsertQuery {
-	q := &BatchInsertQuery{insertState: insertState{writeBase: c.newWrite(table), rows: make([][]ast.Node, len(items))}}
+	q := &BatchInsertQuery{insertState: insertState{writeBase: c.newWrite(table, false), rows: make([][]ast.Node, len(items))}}
 	if fn == nil {
 		q.err = fmt.Errorf("deform: InsertBatch requires a non-nil writer callback")
 		return q
@@ -582,19 +658,19 @@ func (c *Client) InsertBatch[E any](table TableSource, items []E, fn func(E, *Ro
 		writer := &RowWriter{base: q.writeBase}
 		fn(item, writer)
 		if writer.err != nil {
-			q.err = writer.err
+			q.err = fmt.Errorf("deform: InsertBatch row %d: %w", i, writer.err)
 			break
 		}
 		if i == 0 {
 			q.cols = ast.CloneSlice(writer.cols)
 		} else {
 			if len(writer.cols) != len(q.cols) {
-				q.err = fmt.Errorf("deform: batch rows must write identical columns in the same order")
+				q.err = fmt.Errorf("deform: InsertBatch row %d wrote %d columns, expected %d (batch rows must write identical columns in the same order)", i, len(writer.cols), len(q.cols))
 				break
 			}
 			for j, col := range writer.cols {
 				if col.columnInfo().name != q.cols[j].columnInfo().name {
-					q.err = fmt.Errorf("deform: batch rows must write identical columns in the same order")
+					q.err = fmt.Errorf("deform: InsertBatch row %d column %d is %q, expected %q (batch rows must write identical columns in the same order)", i, j, col.columnInfo().name, q.cols[j].columnInfo().name)
 					break
 				}
 			}
@@ -793,7 +869,7 @@ func nilInsertFromQuery() *InsertFromQuery {
 }
 
 func (c *Client) InsertFrom(table TableSource) *InsertFromQuery {
-	return &InsertFromQuery{insertState: insertState{writeBase: c.newWrite(table)}}
+	return &InsertFromQuery{insertState: insertState{writeBase: c.newWrite(table, false)}}
 }
 func (q *InsertFromQuery) OverridingSystemValue() *InsertFromQuery {
 	if q == nil {
@@ -832,7 +908,7 @@ func (q *InsertFromQuery) Cols(cols ...ColumnRef) *InsertFromQuery {
 	clone.cols = combined
 	return &clone
 }
-func (q *InsertFromQuery) Query(src ast.Node) *InsertFromQuery {
+func (q *InsertFromQuery) Query(src Node) *InsertFromQuery {
 	if q == nil {
 		return nilInsertFromQuery()
 	}

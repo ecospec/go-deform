@@ -1,6 +1,9 @@
 package deform
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 type OperationKind string
 
@@ -10,6 +13,7 @@ const (
 	OpUpdate     OperationKind = "UPDATE"
 	OpDelete     OperationKind = "DELETE"
 	OpMerge      OperationKind = "MERGE"
+	OpTruncate   OperationKind = "TRUNCATE"
 	OpTxBegin    OperationKind = "BEGIN"    // Enclosing transaction span in WithinTx; begin RPC in BeginTx.
 	OpTxCommit   OperationKind = "COMMIT"   // Emitted by BeginTx sessions on Commit.
 	OpTxRollback OperationKind = "ROLLBACK" // Emitted by BeginTx sessions on Rollback.
@@ -46,6 +50,18 @@ func runHooks(ctx context.Context, hooks []Hook, info *HookInfo) (context.Contex
 		return ctx, done
 	}
 	after := make([]func(HookResult), 0, len(hooks))
+	completed := false
+	defer func() {
+		if !completed {
+			if r := recover(); r != nil {
+				panicErr := fmt.Errorf("deform: panic in hook Before: %v", r)
+				for i := len(after) - 1; i >= 0; i-- {
+					after[i](HookResult{Err: panicErr})
+				}
+				panic(r)
+			}
+		}
+	}()
 	for _, hook := range hooks {
 		var done func(HookResult)
 		ctx, done = hook.Before(ctx, info)
@@ -53,6 +69,7 @@ func runHooks(ctx context.Context, hooks []Hook, info *HookInfo) (context.Contex
 			after = append(after, done)
 		}
 	}
+	completed = true
 	if len(after) == 0 {
 		return ctx, noopHookAfter
 	}
