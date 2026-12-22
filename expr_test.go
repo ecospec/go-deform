@@ -356,7 +356,7 @@ func TestExpr_ScalarHelpersAndCaseBranches(t *testing.T) {
 	if _, _, err := ast.Compile(postgres.New(), When(NoOpCond{}, Val(1)).Else(Val(0))); err == nil {
 		t.Fatal("CASE WHEN NoOpCond accepted")
 	}
-	checkExprSQL(t, postgres.New(), When(True(), Val(1)).Else(Val(0)), "CASE WHEN 1 = 1 THEN $1 ELSE $2 END", 1, 0)
+	checkExprSQL(t, postgres.New(), When(True(), Val(1)).Else(Val(0)), "CASE WHEN 1 = 1 THEN $1::bigint ELSE $2::bigint END", 1, 0)
 	if _, _, err := ast.Compile(postgres.New(), Coalesce[int]()); err == nil {
 		t.Fatal("empty COALESCE accepted")
 	}

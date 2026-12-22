@@ -57,6 +57,9 @@ type Writer struct {
 	ref               refCache
 	// SchemaOverride supplies a default for tables with no explicit schema.
 	SchemaOverride string
+	// ColumnsInferred tells the next SELECT that its column types come from an
+	// INSERT target or a preceding set operand; the SELECT clears it on entry.
+	ColumnsInferred bool
 }
 
 // refCache remembers where the previous column's table qualifier was written,
@@ -464,6 +467,7 @@ func (w *Writer) release() {
 	w.unqualifiedCols = false
 	w.hasCollision = false
 	w.detached = false
+	w.ColumnsInferred = false
 	w.err = nil
 	w.ref = refCache{}
 	clear(w.tables)

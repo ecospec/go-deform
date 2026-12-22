@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ecospec/go-deform/dialect/mysql"
 	"github.com/ecospec/go-deform/dialect/postgres"
@@ -451,7 +453,7 @@ func TestSelect_NewBuilderNoExecutor(t *testing.T) {
 	if n != 1 {
 		t.Fatal(n)
 	}
-	checkSelectSQL(t, q, "SELECT $1", 1)
+	checkSelectSQL(t, q, "SELECT $1::bigint", 1)
 }
 
 type selectTxSession struct {
@@ -543,7 +545,7 @@ func TestSelect_SliceBranchesAndOffsetDialects(t *testing.T) {
 		d    ast.DialectSpec
 		want string
 	}{
-		{postgres.New(), "SELECT $1 OFFSET 2"},
+		{postgres.New(), "SELECT $1::bigint OFFSET 2"},
 		{mysql.New(), "SELECT ? LIMIT 18446744073709551615 OFFSET 2"},
 		{sqlite.New(), "SELECT ? LIMIT -1 OFFSET 2"},
 	} {
@@ -637,7 +639,7 @@ func TestStdlib_Adapters(t *testing.T) {
 	})
 	c := NewSQLClient(db, postgres.New())
 	v, err := c.SelectCol(Val(int64(42))).One(t.Context())
-	if err != nil || v != 42 || conn.closes != 1 || conn.query != "SELECT $1 LIMIT 1" || len(conn.args) != 1 || conn.args[0].Value != int64(42) {
+	if err != nil || v != 42 || conn.closes != 1 || conn.query != "SELECT $1::bigint LIMIT 1" || len(conn.args) != 1 || conn.args[0].Value != int64(42) {
 		t.Fatalf("sql.DB query = %d, %v, %+v", v, err, conn)
 	}
 	res, err := c.exec.ExecContext(t.Context(), "exec", 1)
@@ -792,4 +794,89 @@ func TestRegression_SubqueryInsideMapper(t *testing.T) {
 			}
 		})
 	}
+}
+
+type valuerInt int64
+
+func (v valuerInt) Value() (driver.Value, error) { return "v", nil }
+
+// PostgreSQL resolves a parameter with nothing to infer its type from as text.
+func TestRegression_PostgresUntypedParams(t *testing.T) {
+	u := usersForExpr()
+	pg := NewBuilder(postgres.New())
+	one := Val(int64(1))
+	at := Val(time.Unix(0, 0).UTC())
+	cte := NewRecursiveCTE("tree")
+	id, depth := cte.AnchorCol(u.ID), cte.AnchorColAs(one, "depth")
+	tree := cte.AnchorFrom(u).UnionAll(func(s *RecursiveStep) *SubQuery {
+		s.Next(id, one)
+		s.Next(depth, depth.Add(1))
+		return s.From(cte)
+	})
+	sub := NewSub("s")
+	n := sub.ColAs(one, "n")
+
+	for _, tc := range []struct {
+		name string
+		q    interface {
+			ToSQL() (string, []any, error)
+		}
+		want string
+	}{
+		{"projection", pg.Select5(one, Val(int32(1)), Val(1.5), Val(true), at.As("at")).From(u),
+			`SELECT $1::bigint, $2::integer, $3::double precision, $4::boolean, $5::timestamptz AS "at" FROM "auth"."users"`},
+		{"case", pg.SelectCol(Sum(When(u.Balance.Gt(5), one).Else(Val(int64(0))))).From(u),
+			`SELECT SUM(CASE WHEN "users"."balance" > $1 THEN $2::bigint ELSE $3::bigint END) FROM "auth"."users"`},
+		{"case without else", pg.SelectCol(When(u.Balance.Gt(5), one).End()).From(u),
+			`SELECT CASE WHEN "users"."balance" > $1 THEN $2::bigint END FROM "auth"."users"`},
+		{"update set case", pg.Update(u).SetExpr(u.Balance, When(u.ID.Eq(1), one).Else(one)).AllowGlobal(),
+			`UPDATE "auth"."users" SET "balance" = CASE WHEN "users"."id" = $1 THEN $2::bigint ELSE $3::bigint END`},
+		{"returning", pg.Delete(u).Where(u.ID.Eq(1)).ReturningCol(one),
+			`DELETE FROM "auth"."users" WHERE "users"."id" = $1 RETURNING $2::bigint`},
+		{"derived table", pg.SelectCol(n).From(sub.From(u)),
+			`SELECT "s"."n" FROM (SELECT $1::bigint AS "n" FROM "auth"."users") AS "s"`},
+		{"recursive anchor but not step", pg.With(tree).SelectCol(depth).From(tree),
+			`WITH RECURSIVE "tree" AS (SELECT "users"."id", $1::bigint AS "depth" FROM "auth"."users" UNION ALL SELECT $2, ("tree"."depth" + $3) FROM "tree") SELECT "tree"."depth" FROM "tree"`},
+		{"set operands", pg.SelectCol(at).Union(pg.SelectCol(at)).Union(pg.SelectCol(at)),
+			`SELECT $1::timestamptz UNION SELECT $2 UNION SELECT $3`},
+
+		// Another expression or the target column already determines these types.
+		{"case with typed branch", pg.SelectCol(When(u.ID.Eq(1), u.Balance).Else(one)).From(u),
+			`SELECT CASE WHEN "users"."id" = $1 THEN "users"."balance" ELSE $2 END FROM "auth"."users"`},
+		{"set operand beside column", pg.SelectCol(one).Union(pg.SelectCol(u.ID).From(u)),
+			`SELECT $1 UNION SELECT "users"."id" FROM "auth"."users"`},
+		{"set operand after column", pg.SelectCol(u.ID).From(u).Union(pg.SelectCol(one)),
+			`SELECT "users"."id" FROM "auth"."users" UNION SELECT $1`},
+		{"insert select", pg.InsertFrom(u).Cols(u.Balance).Query(SubSelect(one)),
+			`INSERT INTO "auth"."users" ("balance") SELECT $1`},
+		{"update set", pg.Update(u).SetExpr(u.Balance, one).AllowGlobal(),
+			`UPDATE "auth"."users" SET "balance" = $1`},
+		{"comparison", pg.SelectCol(u.ID).From(u).Where(u.ID.EqExpr(one)),
+			`SELECT "users"."id" FROM "auth"."users" WHERE "users"."id" = $1`},
+
+		// Text is PostgreSQL's own default, and a Valuer decides its own encoding.
+		{"string", pg.Select2(Val("a"), When(u.ID.Eq(1), Val("a")).Else(Val("b"))).From(u),
+			`SELECT $1, CASE WHEN "users"."id" = $2 THEN $3 ELSE $4 END FROM "auth"."users"`},
+		{"valuer", pg.SelectCol(Val(valuerInt(1))), `SELECT $1`},
+		{"bytes", pg.Select2(Val([]byte("{}")), Val(json.RawMessage("{}"))), `SELECT $1, $2`},
+		{"mysql", NewBuilder(mysql.New()).SelectCol(When(u.ID.Eq(1), one).Else(one)).From(u),
+			"SELECT CASE WHEN `users`.`id` = ? THEN ? ELSE ? END FROM `users`"},
+		{"sqlite", NewBuilder(sqlite.New()).SelectCol(one), `SELECT ?`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := tc.q.ToSQL()
+			if err != nil || got != tc.want {
+				t.Fatalf("got  %s (err=%v)\nwant %s", got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("compiled parameter", func(t *testing.T) {
+		q, err := CompileSelect(func(p *Params[int64]) *SelectQuery[int64] {
+			return pg.SelectCol(p.Value()).From(u).SelectQuery
+		})
+		if err != nil || q.SQL() != `SELECT $1::bigint FROM "auth"."users"` {
+			t.Fatalf("got %v err=%v", q, err)
+		}
+	})
 }

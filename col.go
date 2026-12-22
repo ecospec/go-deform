@@ -142,9 +142,16 @@ func (c column[V]) columnInfo() columnMeta {
 }
 func (column[V]) inferredPGType() string { return defaultPGTypeFor[V]() }
 
+const pgPackagePath = "github.com/ecospec/go-deform/pg"
+
 func defaultPGTypeFor[V any]() string {
 	var zero V
-	switch any(zero).(type) {
+	return defaultPGType(zero, reflect.TypeFor[V]())
+}
+
+// defaultPGType names the PostgreSQL type for Go type rt; v is any value of it.
+func defaultPGType(v any, rt reflect.Type) string {
+	switch v.(type) {
 	case int64, int:
 		return "bigint"
 	case int32:
@@ -164,8 +171,7 @@ func defaultPGTypeFor[V any]() string {
 	case time.Time:
 		return "timestamptz"
 	}
-	rt := reflect.TypeFor[V]()
-	if rt.PkgPath() == "github.com/ecospec/go-deform/pg" {
+	if rt.PkgPath() == pgPackagePath {
 		switch rt.Name() {
 		case "UUID":
 			return "uuid"

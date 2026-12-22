@@ -509,7 +509,11 @@ func (q *ReturningQuery[R]) appendQuery(w *ast.Writer, query ast.Node) error {
 		}
 		w.WriteString(") ")
 	}
-	err := appendProjection(w, q.columns)
+	cols := q.columns
+	if w.Dialect().Name() == "postgresql" {
+		cols = typedColumns(cols, nil)
+	}
+	err := appendProjection(w, cols)
 	w.PopScope(scope)
 	return err
 }

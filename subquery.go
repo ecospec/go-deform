@@ -829,6 +829,7 @@ func (q *RecursiveCTE) appendCTEDef(w *ast.Writer) error {
 	w.WriteByte(' ')
 	w.WriteString(q.kind)
 	w.WriteByte(' ')
+	w.ColumnsInferred = true
 	w.Append(q.recursive)
 	w.WriteByte(')')
 	if q.search != nil {

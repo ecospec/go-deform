@@ -2,11 +2,13 @@ package deform
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ecospec/go-deform/internal/ast"
 )
@@ -476,6 +478,110 @@ func (a *argNode) AppendSQL(w *ast.Writer) error {
 	return nil
 }
 
+func (a *argNode) pgParamType() string {
+	if a == nil {
+		return ""
+	}
+	return pgParamType(a.val)
+}
+
+// boundParam is a placeholder that carries no SQL type of its own.
+type boundParam interface {
+	ast.Node
+	// pgParamType is the PostgreSQL type of the bound Go value, or "" to leave
+	// the placeholder untyped.
+	pgParamType() string
+}
+
+func pgParamType(v any) string {
+	switch v.(type) {
+	case nil:
+		return ""
+	case time.Time:
+	case driver.Valuer, fmt.Stringer:
+		// Drivers may encode these as text regardless of the underlying Go kind.
+		if reflect.TypeOf(v).PkgPath() != pgPackagePath {
+			return ""
+		}
+	}
+	switch t := defaultPGType(v, reflect.TypeOf(v)); t {
+	case "text", "bytea":
+		// These already bind as text, which callers may read as an enum or JSON.
+		return ""
+	default:
+		return t
+	}
+}
+
+type typedParamNode struct {
+	param  ast.Node
+	pgType string
+}
+
+func (n typedParamNode) AppendSQL(w *ast.Writer) error {
+	w.Check(n.param.AppendSQL(w))
+	w.WriteString("::")
+	w.WriteString(n.pgType)
+	return nil
+}
+
+// typedParam casts n to its PostgreSQL type if it is a bare parameter, possibly
+// aliased. PostgreSQL otherwise resolves a parameter that no operator, column or
+// sibling expression gives a type as text.
+func typedParam(n ast.Node) (ast.Node, bool) {
+	switch v := unwrapProjectionNode(n).(type) {
+	case boundParam:
+		if t := v.pgParamType(); t != "" {
+			return typedParamNode{param: v, pgType: t}, true
+		}
+	case *aliasNode:
+		if v == nil {
+			return n, false
+		}
+		if expr, ok := typedParam(v.expr); ok {
+			typed := *v
+			typed.expr = expr
+			return &typed, true
+		}
+	case *derivedAliasNode:
+		if v == nil {
+			return n, false
+		}
+		if expr, ok := typedParam(v.expr); ok {
+			typed := *v
+			typed.expr = expr
+			return &typed, true
+		}
+	}
+	return n, false
+}
+
+// typedColumns casts the bare parameters among cols, except where the column of
+// the same position in siblings already determines the type.
+func typedColumns(cols, siblings []ast.Node) []ast.Node {
+	var out []ast.Node
+	for i, col := range cols {
+		if _, ok := col.(*columnMeta); ok {
+			continue
+		}
+		typed, ok := typedParam(col)
+		if ok && i < len(siblings) {
+			_, ok = typedParam(siblings[i])
+		}
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(cols)
+		}
+		out[i] = typed
+	}
+	if out == nil {
+		return cols
+	}
+	return out
+}
+
 func Val[V any](v V) ScalarExpr[V] {
 	return ScalarExpr[V]{node: &argNode{val: v}}
 }
@@ -713,6 +819,7 @@ func (c *caseNode[V]) AppendSQL(w *ast.Writer) error {
 	if c == nil {
 		return errNilExpr
 	}
+	typed := w.Dialect().Name() == "postgresql" && c.onlyParams()
 	w.WriteString("CASE")
 	for _, branch := range c.branches {
 		if isNoOp(branch.cond) {
@@ -721,14 +828,35 @@ func (c *caseNode[V]) AppendSQL(w *ast.Writer) error {
 		w.WriteString(" WHEN ")
 		w.Check(appendNode(w, branch.cond))
 		w.WriteString(" THEN ")
-		w.Check(appendNode(w, branch.then))
+		w.Check(appendCaseResult(w, branch.then, typed))
 	}
 	if c.otherwise != nil {
 		w.WriteString(" ELSE ")
-		w.Check(appendNode(w, c.otherwise))
+		w.Check(appendCaseResult(w, c.otherwise, typed))
 	}
 	w.WriteString(" END")
 	return nil
+}
+
+func appendCaseResult(w *ast.Writer, n ast.Node, typed bool) error {
+	if typed {
+		n, _ = typedParam(n)
+	}
+	return appendNode(w, n)
+}
+
+// onlyParams reports whether no result expression gives the CASE a type.
+func (c *caseNode[V]) onlyParams() bool {
+	for _, branch := range c.branches {
+		if _, ok := branch.then.(boundParam); !ok {
+			return false
+		}
+	}
+	if c.otherwise == nil {
+		return true
+	}
+	_, ok := c.otherwise.(boundParam)
+	return ok
 }
 
 func (c *caseNode[V]) containsAggregate(d string) bool {

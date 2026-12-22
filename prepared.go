@@ -23,9 +23,12 @@ type paramMarker struct {
 }
 
 type paramNode struct {
-	owner *paramOwner
-	idx   int
+	owner  *paramOwner
+	idx    int
+	pgType string
 }
+
+func (n paramNode) pgParamType() string { return n.pgType }
 
 func (n paramNode) AppendSQL(w *ast.Writer) error {
 	if n.owner == nil || (!n.owner.compiling && !w.Detached()) {
@@ -65,7 +68,8 @@ func Arg[P, V any](p *Params[P], get func(P) V) ScalarExpr[V] {
 	}
 	idx := len(p.getters)
 	p.getters = append(p.getters, func(param P) any { return get(param) })
-	return ScalarExpr[V]{node: paramNode{owner: p.owner, idx: idx}}
+	var zero V
+	return ScalarExpr[V]{node: paramNode{owner: p.owner, idx: idx, pgType: pgParamType(zero)}}
 }
 
 // ExecQuery is implemented by single-statement write builders (*InsertQuery,

@@ -11,6 +11,7 @@ import (
 type selectSetOp struct {
 	kind  string
 	query ast.Node
+	cols  []ast.Node
 }
 
 func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *SelectQuery[R] {
@@ -50,7 +51,11 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 		clone.limit, clone.offset = 0, 0
 		clone.hasLimit, clone.hasOffset = false, false
 	}
-	e.setOps = append(ast.CloneSlice(e.setOps), selectSetOp{kind: kind, query: ast.NodeFunc(func(w *ast.Writer) error {
+	var otherCols []ast.Node
+	if other != nil {
+		otherCols = other.cols()
+	}
+	e.setOps = append(ast.CloneSlice(e.setOps), selectSetOp{kind: kind, cols: otherCols, query: ast.NodeFunc(func(w *ast.Writer) error {
 		if other == nil {
 			return fmt.Errorf("deform: set operation requires a query")
 		}
@@ -79,18 +84,19 @@ func (q *SelectQuery[R]) setOperation(kind string, other *SelectQuery[R]) *Selec
 			w.WriteValidatedIdent("_deform_set")
 			return nil
 		}
+		w.ColumnsInferred = true
 		return other.AppendSQL(w)
 	})})
 	clone.extra = e
 	return &clone
 }
 
-func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int, dedupe bool) error {
+func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int, dedupe, inferred bool) error {
 	if n == 0 {
 		if q.extra != nil && q.extra.leftWrapped != nil {
 			return q.extra.leftWrapped.AppendSQL(w)
 		}
-		return q.appendSelectBodyMode(w, dedupe)
+		return q.appendSelectBodyMode(w, dedupe, inferred)
 	}
 	setOps := q.extra.setOps
 	op := setOps[n-1]
@@ -113,7 +119,7 @@ func (q *SelectQuery[R]) appendSetSQL(w *ast.Writer, n int, dedupe bool) error {
 	if wrap {
 		w.WriteString("SELECT * FROM (")
 	}
-	w.Check(q.appendSetSQL(w, n-1, dedupe || wrap))
+	w.Check(q.appendSetSQL(w, n-1, dedupe || wrap, inferred))
 	if wrap {
 		w.WriteString(") AS ")
 		w.WriteValidatedIdent("_deform_set")

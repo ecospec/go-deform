@@ -387,7 +387,9 @@ func (q *insertState) AppendSQL(w *ast.Writer) error {
 		if wrap {
 			w.WriteString("SELECT * FROM (")
 		}
+		w.ColumnsInferred = true
 		w.Check(appendNode(w, q.source))
+		w.ColumnsInferred = false
 		if wrap {
 			w.WriteString(") AS ")
 			w.Dialect().WriteIdent(w, "_deform_insert")

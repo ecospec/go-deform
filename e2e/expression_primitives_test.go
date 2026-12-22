@@ -3,8 +3,10 @@ package e2e
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/pg"
 )
 
 // seedOrderTotals creates three users: "ann" has orders 30 and 40, "bob" has 10,
@@ -136,6 +138,83 @@ func TestExpressionPrimitives_SubqueryInsideMapper(t *testing.T) {
 		}
 		if c := got[2]; c.name != "cid" || c.orders != 0 || c.largest != nil || c.any {
 			t.Errorf("cid = %+v", c)
+		}
+	})
+}
+
+func TestExpressionPrimitives_UntypedParams(t *testing.T) {
+	forEachTarget(t, func(t *testing.T, env *TargetEnv) {
+		ctx := t.Context()
+		ids := seedOrderTotals(t, env)
+		one, zero := deform.Val(int64(1)), deform.Val(int64(0))
+
+		if v, err := env.Client.SelectCol(one).One(ctx); err != nil || v != 1 {
+			t.Errorf("projection: %v err=%v", v, err)
+		}
+		large, err := env.Client.SelectCol(deform.Sum(deform.When(Orders.Total.Gte(30), one).Else(zero))).From(Orders).One(ctx)
+		if err != nil || large != 2 {
+			t.Errorf("conditional count: %v err=%v", large, err)
+		}
+		union, err := env.Client.SelectCol(one).UnionAll(env.Client.SelectCol(deform.Val(int64(2)))).All(ctx)
+		if slices.Sort(union); err != nil || !slices.Equal(union, []int64{1, 2}) {
+			t.Errorf("union of parameters: %v err=%v", union, err)
+		}
+		if _, err := env.Client.Update(Users).
+			SetExpr(Users.Balance, deform.When(Users.ID.Eq(ids[0]), deform.Val(int64(11))).Else(deform.Val(int64(22)))).
+			Where(Users.ID.In(ids...)).Exec(ctx); err != nil {
+			t.Errorf("update set case: %v", err)
+		}
+		balances, err := env.Client.SelectCol(Users.Balance).From(Users).OrderBy(Users.ID.Asc()).All(ctx)
+		if err != nil || !slices.Equal(balances, []int64{11, 22, 22}) {
+			t.Errorf("balances after update: %v err=%v", balances, err)
+		}
+
+		cte := deform.NewRecursiveCTE("counter")
+		n := cte.AnchorColAs(one, "n")
+		counter := cte.AnchorFrom(Users).Where(Users.ID.Eq(ids[0])).UnionAll(func(s *deform.RecursiveStep) *deform.SubQuery {
+			s.Next(n, n.Add(1))
+			return s.From(cte).Where(n.Lt(4))
+		})
+		seq, err := env.Client.With(counter).SelectCol(n).From(counter).OrderBy(n.Asc()).All(ctx)
+		if err != nil || !slices.Equal(seq, []int64{1, 2, 3, 4}) {
+			t.Errorf("recursive anchor parameter: %v err=%v", seq, err)
+		}
+
+		// The target columns, not the Go types, decide INSERT ... SELECT parameters.
+		at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		tid, err := env.Client.SelectCol(Users.TenantID).From(Users).Limit(1).One(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Client.InsertFrom(Orders).
+			Cols(Orders.TenantID, Orders.UserID, Orders.OrderNo, Orders.Total, Orders.PlacedAt).
+			Query(deform.SubSelect(deform.Val(tid), deform.Val(ids[2]), deform.Val("c1"), deform.Val(int64(5)), deform.Val(at))).
+			Exec(ctx); err != nil {
+			t.Errorf("insert select parameters: %v", err)
+		}
+		placed, err := env.Client.SelectCol(Orders.PlacedAt).From(Orders).Where(Orders.OrderNo.Eq("c1")).One(ctx)
+		if err != nil || !placed.Equal(at) {
+			t.Errorf("inserted placed_at = %v err=%v", placed, err)
+		}
+
+		if !env.IsPostgres() {
+			return
+		}
+		type scalars struct {
+			f  float64
+			b  bool
+			at time.Time
+			id pg.UUID
+		}
+		uid := pg.UUID{0x01, 0x90, 0xa5, 0xe4, 0x7b, 0x3c, 0x7d, 0xef, 0x8a, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde}
+		got, err := env.Client.Select(func(r *deform.Row) scalars {
+			return scalars{
+				f: r.Get(deform.Val(1.5)), b: r.Get(deform.Val(true)), at: r.Get(deform.Val(at)),
+				id: r.Get(deform.When(deform.True(), deform.Val(uid)).Else(deform.Val(uid))),
+			}
+		}).One(ctx)
+		if err != nil || got.f != 1.5 || !got.b || !got.at.Equal(at) || got.id != uid {
+			t.Errorf("scalar parameters: %+v err=%v", got, err)
 		}
 	})
 }

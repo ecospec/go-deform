@@ -685,12 +685,14 @@ func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 	if q.extra != nil && q.extra.err != nil {
 		return q.extra.err
 	}
+	inferred := w.ColumnsInferred
+	w.ColumnsInferred = false
 	scope := w.PushScope()
 	if e := q.extra; e != nil {
 		w.Check(appendCTEs(w, e.ctes))
-		w.Check(q.appendSetSQL(w, len(e.setOps), e.dedupeCols || (len(e.setOps) > 0 && len(q.orders) > 0)))
+		w.Check(q.appendSetSQL(w, len(e.setOps), e.dedupeCols || (len(e.setOps) > 0 && len(q.orders) > 0), inferred))
 	} else {
-		w.Check(q.appendSelectBodyMode(w, false))
+		w.Check(q.appendSelectBodyMode(w, false, inferred))
 	}
 	err := q.appendSelectTail(w)
 	w.PopScope(scope)
@@ -698,10 +700,10 @@ func (q *SelectQuery[R]) AppendSQL(w *ast.Writer) error {
 }
 
 func (q *SelectQuery[R]) appendSelectBody(w *ast.Writer) error {
-	return q.appendSelectBodyMode(w, q.extra != nil && q.extra.dedupeCols)
+	return q.appendSelectBodyMode(w, q.extra != nil && q.extra.dedupeCols, false)
 }
 
-func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error {
+func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe, inferred bool) error {
 	if q == nil {
 		return errNilQuery
 	}
@@ -714,6 +716,14 @@ func (q *SelectQuery[R]) appendSelectBodyMode(w *ast.Writer, dedupe bool) error 
 	}
 	if dedupe || (q.extra != nil && q.extra.dedupeCols) {
 		cols = dedupeDerivedColumns(cols)
+	}
+	if w.Dialect().Name() == "postgresql" {
+		// Set operands resolve their column types among themselves first.
+		if q.hasSetOps() {
+			cols = typedColumns(cols, q.extra.setOps[0].cols)
+		} else if !inferred {
+			cols = typedColumns(cols, nil)
+		}
 	}
 	if (q.hasLimit && q.limit < 0) || (q.hasOffset && q.offset < 0) {
 		return fmt.Errorf("deform: LIMIT and OFFSET must be nonnegative")

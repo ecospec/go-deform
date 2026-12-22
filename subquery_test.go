@@ -57,7 +57,7 @@ func TestRecursiveCTE_AlignedColumnsAndValidation(t *testing.T) {
 		return step.From(child).Join(tree, child.ManagerID.EqCol(id)).Where(depth.Lt(3))
 	})
 	c := NewBuilder(postgres.New()).WithSchema("tenant_1")
-	checkSelectSQL(t, c.With(recursive).Select2(id, depth).From(recursive), `WITH RECURSIVE "tree" AS (SELECT "users"."id", $1 AS "depth" FROM "tenant_1"."users" WHERE "users"."id" = $2 UNION ALL SELECT "c"."id", ("tree"."depth" + $3) FROM "tenant_1"."users" AS "c" JOIN "tree" ON "c"."manager_id" = "tree"."id" WHERE "tree"."depth" < $4) SELECT "tree"."id", "tree"."depth" FROM "tree"`, 1, int64(10), 1, 3)
+	checkSelectSQL(t, c.With(recursive).Select2(id, depth).From(recursive), `WITH RECURSIVE "tree" AS (SELECT "users"."id", $1::bigint AS "depth" FROM "tenant_1"."users" WHERE "users"."id" = $2 UNION ALL SELECT "c"."id", ("tree"."depth" + $3) FROM "tenant_1"."users" AS "c" JOIN "tree" ON "c"."manager_id" = "tree"."id" WHERE "tree"."depth" < $4) SELECT "tree"."id", "tree"."depth" FROM "tree"`, 1, int64(10), 1, 3)
 	union := anchor.Union(func(s *RecursiveStep) *SubQuery { s.Next(id, child.ID); s.Next(depth, Val(2)); return s.From(child) })
 	sql, _, err := c.With(union).SelectCol(id).From(union).ToSQL()
 	if err != nil || !strings.Contains(sql, " UNION SELECT ") {
@@ -144,7 +144,7 @@ func TestSelect_SetOperationsAndBranches(t *testing.T) {
 		}{{"UNION", base.Union(rhs)}, {"UNION ALL", base.UnionAll(rhs)}, {"INTERSECT", base.Intersect(rhs)}, {"EXCEPT", base.Except(rhs)}} {
 			p1, p2 := "?", "?"
 			if d.Name() == "postgresql" {
-				p1, p2 = "$1", "$2"
+				p1, p2 = "$1::bigint", "$2"
 			}
 			checkSelectSQL(t, tc.q.OrderBy(Raw[int]("1").Desc()).Limit(10).Offset(2), "SELECT "+p1+" "+tc.op+" SELECT "+p2+" ORDER BY 1 DESC LIMIT 10 OFFSET 2", 1, 2)
 		}
@@ -159,7 +159,7 @@ func TestSelect_SetOperationsAndBranches(t *testing.T) {
 		}
 		p := "?"
 		if d.Name() == "postgresql" {
-			p = "$1"
+			p = "$1::bigint"
 		}
 		checkSelectSQL(t, base, "SELECT "+p, 1)
 		// The result mapping remains that of the left query.
@@ -261,7 +261,7 @@ func TestSelect_PageShortCircuitAndErrors(t *testing.T) {
 			if tc.calls == 2 && (!slices.Equal(got.Items, []int64{8}) || !strings.HasSuffix(e.queries[1], " LIMIT 2 OFFSET 0")) {
 				t.Fatalf("data query: %+v %v", got, e.queries)
 			}
-			checkSelectSQL(t, q, "SELECT $1", int64(8))
+			checkSelectSQL(t, q, "SELECT $1::bigint", int64(8))
 		})
 	}
 	e := &pageExec{}
@@ -311,7 +311,7 @@ func TestSelect_SetOperandPagingAndOrdering(t *testing.T) {
 	checkSelectSQL(t, q, `SELECT "users"."id" FROM "auth"."users" UNION SELECT * FROM (SELECT "users"."id" FROM "auth"."users" WHERE "users"."id" > $1 ORDER BY "users"."id" DESC LIMIT 1) AS "_deform_set" ORDER BY "id" ASC LIMIT 5`, int64(2))
 	// INTERSECT has higher precedence in PG/MySQL; fluent composition is left-associated.
 	mixed := c.SelectCol(Val(1)).Union(c.SelectCol(Val(2))).Intersect(c.SelectCol(Val(3)))
-	checkSelectSQL(t, mixed, `SELECT * FROM (SELECT $1 UNION SELECT $2) AS "_deform_set" INTERSECT SELECT $3`, 1, 2, 3)
+	checkSelectSQL(t, mixed, `SELECT * FROM (SELECT $1::bigint UNION SELECT $2) AS "_deform_set" INTERSECT SELECT $3`, 1, 2, 3)
 	bad := c.SelectCol(Val(1)).Union(nil)
 	if _, _, err := bad.ToSQL(); err == nil {
 		t.Fatal("nil set operand accepted")
