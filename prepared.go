@@ -28,7 +28,7 @@ type paramNode struct {
 }
 
 func (n paramNode) AppendSQL(w *ast.Writer) error {
-	if n.owner == nil || !n.owner.compiling {
+	if n.owner == nil || (!n.owner.compiling && !w.Detached()) {
 		return ErrDetachedParam
 	}
 	w.AddArg(paramMarker{owner: n.owner, idx: n.idx})

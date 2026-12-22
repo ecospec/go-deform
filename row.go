@@ -126,6 +126,8 @@ func (slotOf[V]) bind(s *scanState) (scanSlot, any, bool) {
 
 // Row records reads during planning, then replays the same typed reads per row.
 // The constructor must read the same slots in the same order on every call.
+// Expressions built inside it are rebuilt and compared for every row, so build
+// costly ones, subqueries in particular, outside the constructor.
 type Row struct {
 	mode      rowMode
 	exprs     []ast.Node
@@ -134,6 +136,15 @@ type Row struct {
 	slots     []scanSlot
 	slotIdx   int
 	err       error
+	client    *Client
+	planned   []slotSQL // lazily rendered expected expressions
+}
+
+type slotSQL struct {
+	rendered bool
+	sql      string
+	args     []any
+	err      error
 }
 
 // IsPlanning reports whether Row is currently running in projection-planning mode.
@@ -194,6 +205,29 @@ func sameSlotExpr(planned, actual ast.Node) bool {
 	return sameOrderNode(planned, actual)
 }
 
+// sameSlotSQL compares a slot by the SQL it renders. Subqueries built inside the
+// constructor hold closures and fresh table identities, so they are never
+// structurally equal to the planned ones.
+func (r *Row) sameSlotSQL(idx int, actual ast.Node) bool {
+	if r.client == nil {
+		return false
+	}
+	if r.planned == nil {
+		r.planned = make([]slotSQL, len(r.expected))
+	}
+	d, schema := r.client.dialect, r.client.schemaOverride
+	p := &r.planned[idx]
+	if !p.rendered {
+		p.sql, p.args, p.err = ast.CompileDetached(d, schema, r.expected[idx])
+		p.rendered = true
+	}
+	if p.err != nil {
+		return false
+	}
+	sql, args, err := ast.CompileDetached(d, schema, actual)
+	return err == nil && sql == p.sql && sameArg(args, p.args)
+}
+
 // selectPlan holds the immutable projection and scan slot blueprint produced
 // once during Select planning, keeping SelectQuery itself small to clone.
 type selectPlan[R any] struct {
@@ -242,7 +276,7 @@ func newPlan[R any](fn func(*Row) R) *Row {
 func (r *Row) read[V any](expr ast.Node) V {
 	if idx := r.slotIdx; idx < len(r.slots) {
 		if slot, ok := r.slots[idx].(*valueSlot[V]); ok {
-			if idx >= len(r.expected) || sameSlotExpr(r.expected[idx], expr) {
+			if idx >= len(r.expected) || sameSlotExpr(r.expected[idx], expr) || r.sameSlotSQL(idx, expr) {
 				r.slotIdx = idx + 1
 				return slot.value
 			}
@@ -489,6 +523,7 @@ func (cur *rowCursor) openAcquired(ctx context.Context, c *Client, exec Executor
 	cur.ctx = ctx
 	cur.rows = rows
 	cur.state, cur.dest, cur.resetSlots = acquireScanState(factories, columns)
+	cur.state.row.client = c
 	cur.txRoot = root
 	transferred = true
 	return nil
@@ -527,6 +562,7 @@ func (cur *rowCursor) openStmtAcquired(ctx context.Context, c *Client, stmt Prep
 		cur.closeStmt = stmt
 	}
 	cur.state, cur.dest, cur.resetSlots = acquireScanState(factories, columns)
+	cur.state.row.client = c
 	cur.txRoot = root
 	transferred = true
 	return nil

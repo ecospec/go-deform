@@ -102,3 +102,40 @@ func TestExpressionPrimitives_AliasReuse(t *testing.T) {
 		}
 	})
 }
+
+func TestExpressionPrimitives_SubqueryInsideMapper(t *testing.T) {
+	forEachTarget(t, func(t *testing.T, env *TargetEnv) {
+		ctx := t.Context()
+		seedOrderTotals(t, env)
+
+		type summary struct {
+			name    string
+			orders  int64
+			largest *int64
+			any     bool
+		}
+		got, err := env.Client.Select(func(r *deform.Row) summary {
+			own := deform.Alias(Orders, "own")
+			mine := own.UserID.EqCol(Users.ID)
+			return summary{
+				name:    r.Get(Users.Name),
+				orders:  r.Get(deform.Scalar(deform.SelectCol(deform.CountAll()).From(own).Where(mine))),
+				largest: r.GetPtr(deform.Scalar(deform.SelectCol(deform.Max(own.Total)).From(own).Where(mine))),
+				any: r.Get(deform.When(deform.Exists(deform.SelectCol(own.ID).From(own).Where(mine)), deform.CastInt(deform.Val(1))).
+					Else(deform.CastInt(deform.Val(0)))) == 1,
+			}
+		}).From(Users).OrderBy(Users.ID.Asc()).All(ctx)
+		if err != nil || len(got) != 3 {
+			t.Fatalf("rows=%+v err=%v", got, err)
+		}
+		if a := got[0]; a.name != "ann" || a.orders != 2 || a.largest == nil || *a.largest != 40 || !a.any {
+			t.Errorf("ann = %+v", a)
+		}
+		if b := got[1]; b.name != "bob" || b.orders != 1 || b.largest == nil || *b.largest != 10 || !b.any {
+			t.Errorf("bob = %+v", b)
+		}
+		if c := got[2]; c.name != "cid" || c.orders != 0 || c.largest != nil || c.any {
+			t.Errorf("cid = %+v", c)
+		}
+	})
+}

@@ -714,3 +714,82 @@ func checkSelectSQL(t *testing.T, q interface{ ToSQL() (string, []any, error) },
 		t.Fatalf("SQL = %q %v %v; want %q %v", got, args, err, want, wantArgs)
 	}
 }
+
+// Subqueries built inside the mapper are new objects on every row.
+func TestRegression_SubqueryInsideMapper(t *testing.T) {
+	u, o := usersForExpr(), usersForExpr()
+	o2 := Alias(o, "o")
+	run := func(cols int, fn func(*Row) int64) ([]int64, error) {
+		row := make([]any, cols)
+		for i := range row {
+			row[i] = int64(7)
+		}
+		c := NewClient(&selectExec{rows: &selectRows{data: [][]any{row, row}}}, postgres.New())
+		return c.Select(fn).From(u).All(t.Context())
+	}
+	count := func(where ...BoolExpr) ScalarExpr[int64] {
+		return Scalar(SelectCol(CountAll()).From(o2).Where(where...))
+	}
+
+	for name, fn := range map[string]func(*Row) int64{
+		"correlated scalar": func(r *Row) int64 { return r.Get(count(o2.ManagerID.EqCol(u.ID))) },
+		"nested in expression": func(r *Row) int64 {
+			return r.Get(CoalesceVal(count(o2.ID.Gt(3)), 0).As("n"))
+		},
+		"set operation": func(r *Row) int64 {
+			return r.Get(Scalar(SelectCol(o2.ID).From(o2).Union(SelectCol(o2.Balance).From(o2)).Limit(1)))
+		},
+		"table alias created per row": func(r *Row) int64 {
+			m := Alias(o, "m")
+			return r.Get(Scalar(SelectCol(m.ID).From(m).Where(m.ID.EqCol(u.ID))))
+		},
+		"derived table created per row": func(r *Row) int64 {
+			sub := NewSub("s")
+			id := sub.Col(o2.ID)
+			return r.Get(Scalar(SelectCol(id).From(sub.From(o2))))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := run(1, fn); err != nil || !slices.Equal(got, []int64{7, 7}) {
+				t.Fatalf("got %v err=%v", got, err)
+			}
+		})
+	}
+
+	t.Run("compiled parameter", func(t *testing.T) {
+		c := NewClient(&selectExec{rows: &selectRows{data: [][]any{{int64(7)}, {int64(7)}}}}, postgres.New())
+		q, err := CompileSelect(func(p *Params[int64]) *SelectQuery[int64] {
+			least := p.Value()
+			return c.Select(func(r *Row) int64 { return r.Get(count(o2.Balance.GtExpr(least))) }).From(u)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := q.All(t.Context(), 5); err != nil || !slices.Equal(got, []int64{7, 7}) {
+			t.Fatalf("got %v err=%v", got, err)
+		}
+	})
+
+	// Reads that differ from the plan would return another slot's value.
+	a, b := InSchema(o, "tenant_a"), InSchema(o, "tenant_b")
+	for name, pair := range map[string][2]ScalarExpr[int64]{
+		"argument":      {count(o2.ID.Eq(1)), count(o2.ID.Eq(2))},
+		"condition":     {count(o2.ID.Eq(1)), count(o2.Balance.Eq(1))},
+		"outer schema":  {count(o2.ID.EqCol(a.ID)), count(o2.ID.EqCol(b.ID))},
+		"inner table":   {Scalar(SelectCol(a.ID).From(a)), Scalar(SelectCol(b.ID).From(b))},
+		"scalar column": {count(), u.ID.expr()},
+	} {
+		t.Run("swapped "+name, func(t *testing.T) {
+			_, err := run(2, func(r *Row) int64 {
+				first, second := pair[0], pair[1]
+				if !r.IsPlanning() {
+					first, second = second, first
+				}
+				return r.Get(first) + r.Get(second)
+			})
+			if !errors.Is(err, ErrInconsistentRowRead) {
+				t.Fatalf("err = %v, want ErrInconsistentRowRead", err)
+			}
+		})
+	}
+}

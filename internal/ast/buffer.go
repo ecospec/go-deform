@@ -51,6 +51,7 @@ type Writer struct {
 	tables            []tableEntry // scope stack; the last entry for a name wins
 	unqualifiedCols   bool
 	hasCollision      bool
+	detached          bool
 	err               error
 	gen               uint32 // bumped whenever column qualification may change
 	ref               refCache
@@ -103,6 +104,9 @@ func (w *Writer) Check(err error) {
 	}
 }
 func (w *Writer) Err() error { return w.err }
+
+// Detached reports whether CompileDetached is rendering outside a statement.
+func (w *Writer) Detached() bool { return w.detached }
 
 // DiscardAfter runs fn inside the writer's active dialect and table scope, keeps
 // any recorded error, and rolls back emitted SQL bytes and bound arguments.
@@ -337,8 +341,8 @@ func (w *Writer) writeTableQualifierValidated(ident TableIdent) {
 		if !w.identityQualifier {
 			schema, table = w.dialect.TableQualifier(schema, table)
 		}
-		if w.hasCollision && schema != "" {
-			if seen, _ := w.lookupTable(table); seen.collision {
+		if schema != "" && (w.hasCollision || w.detached) {
+			if seen, _ := w.lookupTable(table); seen.collision || w.detached {
 				w.WriteValidatedIdent(schema)
 				w.buf = append(w.buf, '.')
 			}
@@ -356,8 +360,8 @@ func (w *Writer) writeTableQualifier(ident TableIdent) {
 		if !w.identityQualifier {
 			schema, table = w.dialect.TableQualifier(schema, table)
 		}
-		if w.hasCollision && schema != "" {
-			if seen, _ := w.lookupTable(table); seen.collision {
+		if schema != "" && (w.hasCollision || w.detached) {
+			if seen, _ := w.lookupTable(table); seen.collision || w.detached {
 				w.writeIdent(schema)
 				w.buf = append(w.buf, '.')
 			}
@@ -405,6 +409,17 @@ func Compile(d DialectSpec, root Node) (string, []any, error) {
 }
 
 func CompileWithSchema(d DialectSpec, schemaOverride string, root Node) (string, []any, error) {
+	return compile(d, schemaOverride, root, false)
+}
+
+// CompileDetached renders an expression apart from its statement, so that equal
+// output means equal expressions: compiled-query parameters stay symbolic, and
+// columns are schema-qualified because no FROM clause registers their tables.
+func CompileDetached(d DialectSpec, schemaOverride string, expr Node) (string, []any, error) {
+	return compile(d, schemaOverride, expr, true)
+}
+
+func compile(d DialectSpec, schemaOverride string, root Node, detached bool) (string, []any, error) {
 	if schemaOverride != "" && strings.IndexByte(schemaOverride, 0) >= 0 {
 		return "", nil, errNULIdentByte
 	}
@@ -419,6 +434,7 @@ func CompileWithSchema(d DialectSpec, schemaOverride string, root Node) (string,
 		w.normalizer = norm
 	}
 	w.SchemaOverride = schemaOverride
+	w.detached = detached
 	w.Check(root.AppendSQL(w))
 	if w.err != nil {
 		err := w.err
@@ -447,6 +463,7 @@ func (w *Writer) release() {
 	w.SchemaOverride = ""
 	w.unqualifiedCols = false
 	w.hasCollision = false
+	w.detached = false
 	w.err = nil
 	w.ref = refCache{}
 	clear(w.tables)
