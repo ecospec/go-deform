@@ -590,28 +590,20 @@ func TestTypeValidationAndCasts(t *testing.T) {
 		if err := pt.Validate(); err == nil {
 			t.Fatalf("expected invalid type error for %q", pt)
 		}
-		_, _, err := b.SelectCol(pg.Cast[string](testItems.ID, pt)).From(testItems).ToSQL()
-		if err == nil {
-			t.Fatalf("expected Cast compile error for %q", pt)
-		}
-		_, _, err = b.SelectCol(pg.CastColon[string](testItems.ID, pt)).From(testItems).ToSQL()
-		if err == nil {
-			t.Fatalf("expected CastColon compile error for %q", pt)
-		}
-		_, _, err = b.SelectCol(pg.TypedVal("x", pt)).ToSQL()
+		_, _, err := b.SelectCol(pg.TypedVal("x", pt)).ToSQL()
 		if err == nil {
 			t.Fatalf("expected TypedVal compile error for %q", pt)
 		}
 	}
 
 	sqlStr, args, err := b.Select2(
-		pg.Cast[string](testItems.ID, pg.TypeText),
-		pg.CastColon[int64](pg.TypedVal("42", pg.TypeText), pg.TypeBigInt).Add(1),
+		testItems.ID.Cast[string](),
+		pg.TypedVal("42", pg.TypeText).Cast[int64]().Add(1),
 	).From(testItems).ToSQL()
 	if err != nil {
 		t.Fatalf("ToSQL failed: %v", err)
 	}
-	want := `SELECT CAST("items"."id" AS text), ((($1::text)::bigint) + $2) FROM "public"."items"`
+	want := `SELECT CAST("items"."id" AS text), (CAST(CAST($1 AS text) AS bigint) + $2) FROM "public"."items"`
 	if sqlStr != want || len(args) != 2 || args[0] != "42" || args[1] != int64(1) {
 		t.Fatalf("got SQL %q args=%v, want %q", sqlStr, args, want)
 	}

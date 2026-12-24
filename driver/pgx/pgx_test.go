@@ -462,6 +462,9 @@ func (r *busyRows) Next() bool {
 }
 
 func (r *busyRows) Scan(dest ...any) error {
+	if sc, ok := dest[0].(sql.Scanner); ok {
+		return sc.Scan(int64(42))
+	}
 	*dest[0].(*int64) = 42
 	return nil
 }
@@ -539,7 +542,7 @@ func TestTxSession_ConcurrentRaceSafe(t *testing.T) {
 	tx := &busyTx{}
 	client := pgxdeform.NewClient(&busyDB{tx: tx})
 	compiled := deform.MustCompileSelect(func(p *deform.Params[int64]) *deform.SelectQuery[int64] {
-		return pgxdeform.NewClient(nil).SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value())).SelectQuery
+		return pgxdeform.NewClient(nil).SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value()))
 	}).WithClient(client)
 
 	err := client.WithinTx(t.Context(), func(txCtx context.Context) error {
@@ -597,7 +600,7 @@ func TestAdapterAndTx_StmtPreparer(t *testing.T) {
 	}
 	client := pgxdeform.NewClient(db)
 	compiled := deform.MustCompileSelect(func(p *deform.Params[int64]) *deform.SelectQuery[int64] {
-		return client.SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value())).SelectQuery
+		return client.SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value()))
 	})
 
 	stmt, err := compiled.Prepare(t.Context())
@@ -667,7 +670,7 @@ func TestWrapTx_DirectCommitPreparedReuseReturnsErrStmtClosed(t *testing.T) {
 	sess := pgxdeform.WrapTx(ftx)
 	txClient := deform.NewClient(sess, postgres.New())
 	compiled := deform.MustCompileSelect(func(p *deform.Params[int64]) *deform.SelectQuery[int64] {
-		return txClient.SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value())).SelectQuery
+		return txClient.SelectCol(users.ID).From(users).Where(users.ID.EqExpr(p.Value()))
 	})
 	stmt, err := compiled.Prepare(t.Context())
 	if err != nil {
@@ -679,5 +682,32 @@ func TestWrapTx_DirectCommitPreparedReuseReturnsErrStmtClosed(t *testing.T) {
 	}
 	if _, err := stmt.One(t.Context(), 11); !errors.Is(err, deform.ErrStmtClosed) {
 		t.Fatalf("post-WrapTx.Commit reuse = %v, want ErrStmtClosed", err)
+	}
+}
+
+func TestTxFromAndPlaceReporter(t *testing.T) {
+	ftx := &fakeTx{db: &fakeDB{}}
+	db := &fakeDB{tx: ftx}
+	client := pgxdeform.NewClient(db)
+	if _, ok := pgxdeform.TxFrom(t.Context(), client); ok {
+		t.Fatal("expected TxFrom false outside transaction")
+	}
+	err := client.WithinTx(t.Context(), func(txCtx context.Context) error {
+		got, ok := pgxdeform.TxFrom(txCtx, client)
+		if !ok || got != ftx {
+			t.Fatalf("TxFrom = (%v, %v), want (%v, true)", got, ok, ftx)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolAdapter := pgxdeform.NewAdapter(&pgxpool.Pool{})
+	if pr, ok := poolAdapter.(deform.PlaceReporter); !ok || pr.Place() != deform.InPool {
+		t.Fatalf("pool Place = %v, %v", pr, ok)
+	}
+	connAdapter := pgxdeform.NewAdapter(&pgx.Conn{})
+	if pr, ok := connAdapter.(deform.PlaceReporter); !ok || pr.Place() != deform.InConn {
+		t.Fatalf("conn Place = %v, %v", pr, ok)
 	}
 }

@@ -1,83 +1,65 @@
-# go-deform
+# go-deform (v2)
 
-[![CI](https://github.com/ecospec/go-deform/actions/workflows/ci.yml/badge.svg)](https://github.com/ecospec/go-deform/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/ecospec/go-deform.svg)](https://pkg.go.dev/github.com/ecospec/go-deform)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+SQL-faithful, zero-dependency, compile-time type-safe query builder and lightweight runtime for Go 1.27+ targeting **PostgreSQL 17+**, **MySQL 8.4+**, and **SQLite 3.45+**.
 
-Type-safe SQL builder and row mapper for Go 1.27+. No code generation, no
-reflection on the hot path, zero dependencies.
+## Core Principles
 
-```bash
-go get github.com/ecospec/go-deform
-```
+- **Zero third-party dependencies** in the core module (`go-deform`). Optional modules live separately: `driver/pgx`, `otel`, `deformvet`, `deformgen`.
+- **SQL-faithful**: one Go call maps to predictable SQL, with dialect-specific helpers explicitly isolated in `pg`, `my`, `lite`, and portable functions in `fn`.
+- **Single-read projection model**: `Select(func(r *deform.Row) T)` plans columns once and decodes via typed inline slots (`scanStatePool`). `CompiledQuery` caches an immutable `selectPlan` and stays safe for concurrent reuse.
+- **Explicit safety boundaries**: write statements require `WHERE` or `AllowGlobal()`; empty `UPDATE` sets require `AllowEmptySet()`; `Raw` / `RawStmt` enforce lexical checks and disallow `XA` / raw transaction control; `Secret` values are redacted in logs, hooks, `InlineSQL`, and driver errors.
+- **Strict transaction state machine**: tracks `TxActive`, `TxAborted`, `TxRollbackOnly`, `TxClosed`, and shared `TxShared.Lost()` across `WrapSQLTx`, handles PostgreSQL `40001`/`40P01`/`25P02`, MySQL `1213`/`1206` and cached `1205` `innodb_rollback_on_timeout` probing, and SQLite `BEGIN` liveness probing with compensating `ROLLBACK`.
+- **Zero legacy v1 compatibility**: v2 is a clean break. Legacy helpers (`UpdateBatch`, `BatchSize`, `WhereIf`, `IfPtr`, `EqCol`, `InSub`, `SubQuery`, `ColQuery`, `ReturningQuery`, root-level `Sum`/`Count`/`Avg`/`Cast*`) do not exist.
 
-## Example
+## Quick Start
 
 ```go
-var Users = deform.NewTable(struct {
-	deform.Meta `table:"users" schema:"auth"`
-	ID          deform.Col[int64]     `db:"id,pk,auto"`
-	Name        deform.Col[string]    `db:"name"`
-	ManagerID   deform.NullCol[int64] `db:"manager_id"`
-	Balance     deform.Col[int64]     `db:"balance"`
-}{})
+type usersTable struct {
+	deform.Meta `table:"users"`
+	ID          deform.Col[int64]      `db:"id,pk,auto"`
+	Email       deform.Col[string]     `db:"email,mysql:varchar(255)"`
+	Balance     deform.Col[int64]      `db:"balance"`
+	Note        deform.NullCol[string] `db:"note,mysql:varchar(255)"`
+}
+
+var Users = deform.NewTable(usersTable{})
+
+type UserRow struct {
+	ID      int64
+	Email   string
+	Balance int64
+}
 
 db := deform.NewSQLClient(sqlDB, postgres.New())
-
-users, err := db.Select(func(r *deform.Row) UserView {
-	return UserView{ID: r.Get(Users.ID), Name: r.Get(Users.Name), Manager: r.GetPtr(Users.ManagerID)}
-}).From(Users).Where(Users.Balance.Gt(100)).OrderBy(Users.ID.Desc()).Limit(20).All(ctx)
-// SELECT "users"."id", "users"."name", "users"."manager_id" FROM "auth"."users"
-// WHERE "users"."balance" > $1 ORDER BY "users"."id" DESC LIMIT 20
-
-err = db.WithinTx(ctx, func(txCtx context.Context) error {
-	_, err := db.Update(Users).Set(Users.Balance, 0).Where(Users.ID.Eq(7)).Exec(txCtx)
-	return err
-})
+rows, err := db.Select(func(r *deform.Row) UserRow {
+	return UserRow{
+		ID:      r.Get(Users.ID),
+		Email:   r.Get(Users.Email),
+		Balance: r.Get(Users.Balance),
+	}
+}).From(Users).Where(Users.Balance.Gte(100)).OrderBy(Users.ID.Asc()).Limit(20).All(ctx)
 ```
 
-Column and value types are checked at compile time. Builders are immutable,
-so a base query can be safely branched and reused.
+## Packages
 
-## Features
-
-- Joins, `LATERAL`, typed `Values` derived tables, subqueries, CTEs and recursive CTEs,
-  window functions, aggregate `FILTER`, `CASE`, `UNION`/`INTERSECT`/`EXCEPT`, row locks
-- `INSERT` (single, batch, from `SELECT`), `UPDATE`/`DELETE` with joins, auto-chunking
-  `UpdateBatch`, `MERGE`, `ON CONFLICT` / `ON DUPLICATE KEY`, `RETURNING`
-- Explicit nullable writes (`SetPtr`, `SetNull`, `SetOpt`), single-pass validated mapping
-  (`Row.GetMap`, `Row.GetPtrMap`), typed JSON columns and path expressions, `Raw` escape hatches
-- `Count` and `Page`, streaming with `Iter`
-- Precompiled parameterized query templates (`CompileSelect` / `CompileExec` /
-  `CompileReturning`) with optional database-level `.Prepare(ctx)` statements
-- Context-propagated transactions (`WithinTx`, `BeginTx`, explicit `Savepoint`, `DetachTx`)
-  with rollback-only, read-only, active-tx row-lock, and PG abort-state guards, plus hooks
-- PostgreSQL (with `pg` package for `EqAny`, `InUnnest2`/`3`, advisory locks, JSONB/Array/Range/FTS,
-  and PG 17/18 SQL), MySQL 8.4, and SQLite dialects
-
-| Module / Package | Purpose |
+| Package | Role |
 |---|---|
-| `github.com/ecospec/go-deform` | Core SQL builder, row mapper, transaction kernel, and dialects |
-| `github.com/ecospec/go-deform/pg` | PostgreSQL-specific functions, operators, locks, and native types |
-| `github.com/ecospec/go-deform/driver/pgx` | Native `pgx/v5` executor |
-| `github.com/ecospec/go-deform/otel` | OpenTelemetry tracing and metrics hook |
+| `github.com/ecospec/go-deform` | Core builder, IR runtime, projection/scan engine, transactions, DDL |
+| `dialect/postgres`, `dialect/mysql`, `dialect/sqlite` | Dialect tables and options (`mysql.WithLocation`, `WithMinVersion`, etc.) |
+| `fn` | Portable SQL functions and aggregates (`fn.Sum`, `fn.Count`, `fn.Coalesce`, ...) |
+| `pg`, `my`, `lite` | Dialect-specific functions, types, statements, clauses, and options |
+| `deformtest` | `Tx` (savepoint-isolated rollback tests), `CheckModels`, `CheckRowFunc` |
+| `driver/pgx` | Native `pgxpool` / `*pgx.Conn` / `pgx.Tx` adapter with `BulkLoader`, `Listen`, `TxFrom` |
+| `otel` | OpenTelemetry trace and metric hook (respects `HookResult.Expected`) |
+| `deformvet` | Standalone stdlib-only `go vet -vettool` static checker |
+| `deformgen` | One-shot database catalog introspector generating v2 models |
 
-## Performance
+## Verification
 
-go-deform builds queries 3.2–8.0× faster than squirrel, goqu, jet and gorm (and
-up to 2.0× faster than bun), reads 1000 rows on par with hand-written
-`database/sql`, and with `CompileSelect` executes single-row queries in 597 ns
-(faster than prepared `sqlx`, `bun`, and `gorm`). See
-[BENCHMARKS.md](BENCHMARKS.md) for methodology and reproduction.
-
-## Development
-
-```bash
-go test -race ./...                        # core
-(cd otel && go test ./...)                 # sub-modules: otel, driver/pgx, benchmarks
-./benchmarks/run.sh                        # benchmarks
+```sh
+go build ./... && go vet ./... && go test -race ./...
+go test ./internal/compilecost/guard
+go build -tags batch6 ./...
 ```
 
-## License
-
-[MIT](LICENSE)
+See [docs/](docs/) for the full API signature reference.

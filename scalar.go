@@ -1,0 +1,324 @@
+package deform
+
+import "github.com/ecospec/go-deform/internal/ir"
+
+// ScalarExpr is an expression that is never NULL; Row.Get reads it as T.
+type ScalarExpr[T any] struct{ n *ir.Node }
+
+// IRNode_wrapGoValueInVal is the bridge to the internal node.
+func (e ScalarExpr[T]) IRNode_wrapGoValueInVal() ir.OpaqueNode { return ir.Seal(e.n) }
+func (ScalarExpr[T]) exprOf(T)                                 {}
+func (ScalarExpr[T]) notNull_useCoalesceOrNotNull(T)           {}
+func (e ScalarExpr[T]) readAs(r *Row) T                        { return readValue[T](r, e.n) }
+func (e ScalarExpr[T]) IRConflictTarget() ir.OpaqueClause      { return ir.SealClause(exprTarget(e.n)) }
+
+// IRWrap gives satellite packages a result with the nullability of this operand.
+func (ScalarExpr[T]) IRWrap(n ir.OpaqueNode) ScalarExpr[T] { return ScalarExpr[T]{ir.Open(n)} }
+
+// Null writes the expression unchanged and reads it as *T.
+func (e ScalarExpr[T]) Null() NullScalarExpr[T] { return NullScalarExpr[T]{e.n} }
+
+// NotNull writes the expression unchanged and reads it as T; a NULL fails when read.
+func (e ScalarExpr[T]) NotNull[_ lazy[T]]() ScalarExpr[T] { return ScalarExpr[T]{asserted(e.n)} }
+
+// Asc writes e ASC.
+func (e ScalarExpr[T]) Asc() OrderExpr { return order(ir.OpAsc, e.n) }
+
+// Desc writes e DESC.
+func (e ScalarExpr[T]) Desc() OrderExpr { return order(ir.OpDesc, e.n) }
+
+// IsNull writes e IS NULL.
+func (e ScalarExpr[T]) IsNull[_ lazy[T]]() BoolExpr { return nullTest(ir.OpIsNull, e.n) }
+
+// IsNotNull writes e IS NOT NULL.
+func (e ScalarExpr[T]) IsNotNull[_ lazy[T]]() BoolExpr { return nullTest(ir.OpIsNotNull, e.n) }
+
+// InExpr writes e IN (x1, x2, ...). Without operands nothing was given, as with In and an empty slice.
+func (e ScalarExpr[T]) InExpr[_ lazy[T]](xs ...Expr[T]) BoolExpr {
+	return given(len(xs) > 0, cond(ir.OpIn, prepend(e.n, ir.NodesOf(xs...))...))
+}
+
+// NotInExpr writes e NOT IN (x1, x2, ...). Without operands nothing was given, as with NotIn and an empty slice.
+func (e ScalarExpr[T]) NotInExpr[_ lazy[T]](xs ...Expr[T]) BoolExpr {
+	return given(len(xs) > 0, cond(ir.OpNotIn, prepend(e.n, ir.NodesOf(xs...))...))
+}
+
+// In writes e IN (...) from a slice, or e IN (SELECT ...) from a one-column query.
+func (e ScalarExpr[T]) In[SliceOrQuery interface {
+	~[]T | *SelectQuery[T] | *SelectQuery[*T]
+}](sliceOrQuery SliceOrQuery) BoolExpr {
+	return inSet(ir.OpIn, e.n, sliceOrQuery)
+}
+
+// NotIn writes e NOT IN (...); a query whose column can be NULL does not compile.
+func (e ScalarExpr[T]) NotIn[SliceOrQuery interface{ ~[]T | *SelectQuery[T] }](sliceOrNonNullQuery SliceOrQuery) BoolExpr {
+	return inSet(ir.OpNotIn, e.n, sliceOrNonNullQuery)
+}
+
+// Eq writes e = v.
+func (e ScalarExpr[T]) Eq[_ lazy[T]](v T) BoolExpr { return cond(ir.OpEq, e.n, ir.Param(v)) }
+
+// EqExpr writes e = x.
+func (e ScalarExpr[T]) EqExpr[E Expr[T]](x E) BoolExpr {
+	return cond(ir.OpEq, e.n, ir.NodeOf(x))
+}
+
+// Neq writes e <> v.
+func (e ScalarExpr[T]) Neq[_ lazy[T]](v T) BoolExpr { return cond(ir.OpNeq, e.n, ir.Param(v)) }
+
+// NeqExpr writes e <> x.
+func (e ScalarExpr[T]) NeqExpr[E Expr[T]](x E) BoolExpr {
+	return cond(ir.OpNeq, e.n, ir.NodeOf(x))
+}
+
+// Gt writes e > v.
+func (e ScalarExpr[T]) Gt[_ lazy[T]](v T) BoolExpr { return cond(ir.OpGt, e.n, ir.Param(v)) }
+
+// GtExpr writes e > x.
+func (e ScalarExpr[T]) GtExpr[E Expr[T]](x E) BoolExpr {
+	return cond(ir.OpGt, e.n, ir.NodeOf(x))
+}
+
+// Gte writes e >= v.
+func (e ScalarExpr[T]) Gte[_ lazy[T]](v T) BoolExpr { return cond(ir.OpGte, e.n, ir.Param(v)) }
+
+// GteExpr writes e >= x.
+func (e ScalarExpr[T]) GteExpr[E Expr[T]](x E) BoolExpr {
+	return cond(ir.OpGte, e.n, ir.NodeOf(x))
+}
+
+// Lt writes e < v.
+func (e ScalarExpr[T]) Lt[_ lazy[T]](v T) BoolExpr { return cond(ir.OpLt, e.n, ir.Param(v)) }
+
+// LtExpr writes e < x.
+func (e ScalarExpr[T]) LtExpr[E Expr[T]](x E) BoolExpr {
+	return cond(ir.OpLt, e.n, ir.NodeOf(x))
+}
+
+// Lte writes e <= v.
+func (e ScalarExpr[T]) Lte[_ lazy[T]](v T) BoolExpr { return cond(ir.OpLte, e.n, ir.Param(v)) }
+
+// LteExpr writes e <= x.
+func (e ScalarExpr[T]) LteExpr[E Expr[T]](x E) BoolExpr {
+	return cond(ir.OpLte, e.n, ir.NodeOf(x))
+}
+
+// Between writes e BETWEEN lo AND hi.
+func (e ScalarExpr[T]) Between[_ lazy[T]](lo, hi T) BoolExpr {
+	return cond(ir.OpBetween, e.n, ir.Param(lo), ir.Param(hi))
+}
+
+// BetweenExpr writes e BETWEEN lo AND hi, both expressions.
+func (e ScalarExpr[T]) BetweenExpr[A, B Expr[T]](lo A, hi B) BoolExpr {
+	return cond(ir.OpBetween, e.n, ir.NodeOf(lo), ir.NodeOf(hi))
+}
+
+// NotBetween writes e NOT BETWEEN lo AND hi.
+func (e ScalarExpr[T]) NotBetween[_ lazy[T]](lo, hi T) BoolExpr {
+	return cond(ir.OpNotBetween, e.n, ir.Param(lo), ir.Param(hi))
+}
+
+// NotBetweenExpr writes e NOT BETWEEN lo AND hi, both expressions.
+func (e ScalarExpr[T]) NotBetweenExpr[A, B Expr[T]](lo A, hi B) BoolExpr {
+	return cond(ir.OpNotBetween, e.n, ir.NodeOf(lo), ir.NodeOf(hi))
+}
+
+// IsDistinctFrom writes e IS DISTINCT FROM v.
+func (e ScalarExpr[T]) IsDistinctFrom[_ lazy[T]](v T) BoolExpr {
+	return never(ir.OpIsDistinctFrom, e.n, ir.Param(v))
+}
+
+// IsDistinctFromPtr writes e IS DISTINCT FROM v, with nil as NULL.
+func (e ScalarExpr[T]) IsDistinctFromPtr[_ lazy[T]](p *T) BoolExpr {
+	return never(ir.OpIsDistinctFrom, e.n, paramPtr(p))
+}
+
+// IsDistinctFromExpr writes e IS DISTINCT FROM x.
+func (e ScalarExpr[T]) IsDistinctFromExpr[E Expr[T]](x E) BoolExpr {
+	return never(ir.OpIsDistinctFrom, e.n, ir.NodeOf(x))
+}
+
+// IsNotDistinctFrom writes e IS NOT DISTINCT FROM v.
+func (e ScalarExpr[T]) IsNotDistinctFrom[_ lazy[T]](v T) BoolExpr {
+	return never(ir.OpIsNotDistinctFrom, e.n, ir.Param(v))
+}
+
+// IsNotDistinctFromPtr writes e IS NOT DISTINCT FROM v, with nil as NULL.
+func (e ScalarExpr[T]) IsNotDistinctFromPtr[_ lazy[T]](p *T) BoolExpr {
+	return never(ir.OpIsNotDistinctFrom, e.n, paramPtr(p))
+}
+
+// IsNotDistinctFromExpr writes e IS NOT DISTINCT FROM x.
+func (e ScalarExpr[T]) IsNotDistinctFromExpr[E Expr[T]](x E) BoolExpr {
+	return never(ir.OpIsNotDistinctFrom, e.n, ir.NodeOf(x))
+}
+
+// Like writes e LIKE pattern. On PostgreSQL ToSQL refuses an operand that is not text, as the server would; MySQL and
+// SQLite convert it.
+func (e ScalarExpr[T]) Like[_ lazy[T]](pattern string) BoolExpr {
+	return given(pattern != "", cond(ir.OpLike, e.n, ir.Param(pattern)))
+}
+
+// NotLike writes e NOT LIKE pattern.
+func (e ScalarExpr[T]) NotLike[_ lazy[T]](pattern string) BoolExpr {
+	return given(pattern != "", cond(ir.OpNotLike, e.n, ir.Param(pattern)))
+}
+
+// ILike writes e ILIKE pattern.
+func (e ScalarExpr[T]) ILike[_ lazy[T]](pattern string) BoolExpr {
+	return given(pattern != "", cond(ir.OpILike, e.n, ir.Param(pattern)))
+}
+
+// NotILike writes e NOT ILIKE pattern.
+func (e ScalarExpr[T]) NotILike[_ lazy[T]](pattern string) BoolExpr {
+	return given(pattern != "", cond(ir.OpNotILike, e.n, ir.Param(pattern)))
+}
+
+// LikeEscaped writes e LIKE pattern ESCAPE escape.
+func (e ScalarExpr[T]) LikeEscaped[_ lazy[T]](pattern, escape string) BoolExpr {
+	return given(pattern != "", cond(ir.OpLike, e.n, ir.Param(pattern), ir.Literal(escape)))
+}
+
+// NotLikeEscaped writes e NOT LIKE pattern ESCAPE escape.
+func (e ScalarExpr[T]) NotLikeEscaped[_ lazy[T]](pattern, escape string) BoolExpr {
+	return given(pattern != "", cond(ir.OpNotLike, e.n, ir.Param(pattern), ir.Literal(escape)))
+}
+
+// ILikeEscaped writes e ILIKE pattern ESCAPE escape.
+func (e ScalarExpr[T]) ILikeEscaped[_ lazy[T]](pattern, escape string) BoolExpr {
+	return given(pattern != "", cond(ir.OpILike, e.n, ir.Param(pattern), ir.Literal(escape)))
+}
+
+// LikeContains writes e LIKE '%s%' ESCAPE '!', with s escaped.
+func (e ScalarExpr[T]) LikeContains[_ lazy[T]](s string) BoolExpr {
+	return given(s != "", cond(ir.OpLike, e.n, ir.Param("%"+EscapeLike(s)+"%"), ir.Literal("!")))
+}
+
+// LikePrefix writes e LIKE 's%' ESCAPE '!', with s escaped.
+func (e ScalarExpr[T]) LikePrefix[_ lazy[T]](s string) BoolExpr {
+	return given(s != "", cond(ir.OpLike, e.n, ir.Param(EscapeLike(s)+"%"), ir.Literal("!")))
+}
+
+// LikeSuffix writes e LIKE '%s' ESCAPE '!', with s escaped.
+func (e ScalarExpr[T]) LikeSuffix[_ lazy[T]](s string) BoolExpr {
+	return given(s != "", cond(ir.OpLike, e.n, ir.Param("%"+EscapeLike(s)), ir.Literal("!")))
+}
+
+// ILikeContains writes e ILIKE '%s%' ESCAPE '!', with s escaped.
+func (e ScalarExpr[T]) ILikeContains[_ lazy[T]](s string) BoolExpr {
+	return given(s != "", cond(ir.OpILike, e.n, ir.Param("%"+EscapeLike(s)+"%"), ir.Literal("!")))
+}
+
+// ILikePrefix writes e ILIKE 's%' ESCAPE '!', with s escaped.
+func (e ScalarExpr[T]) ILikePrefix[_ lazy[T]](s string) BoolExpr {
+	return given(s != "", cond(ir.OpILike, e.n, ir.Param(EscapeLike(s)+"%"), ir.Literal("!")))
+}
+
+// ILikeSuffix writes e ILIKE '%s' ESCAPE '!', with s escaped.
+func (e ScalarExpr[T]) ILikeSuffix[_ lazy[T]](s string) BoolExpr {
+	return given(s != "", cond(ir.OpILike, e.n, ir.Param("%"+EscapeLike(s)), ir.Literal("!")))
+}
+
+// LikeExpr writes e LIKE x.
+func (e ScalarExpr[T]) LikeExpr[_ lazy[T]](x Expr[string]) BoolExpr {
+	return likeExpr(ir.OpLike, e.n, x)
+}
+
+// NotLikeExpr writes e NOT LIKE x.
+func (e ScalarExpr[T]) NotLikeExpr[_ lazy[T]](x Expr[string]) BoolExpr {
+	return likeExpr(ir.OpNotLike, e.n, x)
+}
+
+// ILikeExpr writes e ILIKE x.
+func (e ScalarExpr[T]) ILikeExpr[_ lazy[T]](x Expr[string]) BoolExpr {
+	return likeExpr(ir.OpILike, e.n, x)
+}
+
+// Add writes e + v.
+func (e ScalarExpr[T]) Add[_ lazy[T]](v T) ScalarExpr[T] {
+	return ScalarExpr[T]{ir.NewNode(ir.OpAdd, ir.NullIfAnyArg, e.n, ir.Param(v))}
+}
+
+// AddExpr writes e + x; the result can be NULL when x can.
+func (e ScalarExpr[T]) AddExpr[Res any](x Operand[T, Res]) Res {
+	return x.IRWrap(ir.Seal(ir.NewNode(ir.OpAdd, ir.NullIfAnyArg, e.n, ir.NodeOf(x))))
+}
+
+// Sub writes e - v.
+func (e ScalarExpr[T]) Sub[_ lazy[T]](v T) ScalarExpr[T] {
+	return ScalarExpr[T]{ir.NewNode(ir.OpSub, ir.NullIfAnyArg, e.n, ir.Param(v))}
+}
+
+// SubExpr writes e - x; the result can be NULL when x can.
+func (e ScalarExpr[T]) SubExpr[Res any](x Operand[T, Res]) Res {
+	return x.IRWrap(ir.Seal(ir.NewNode(ir.OpSub, ir.NullIfAnyArg, e.n, ir.NodeOf(x))))
+}
+
+// Mul writes e * v.
+func (e ScalarExpr[T]) Mul[_ lazy[T]](v T) ScalarExpr[T] {
+	return ScalarExpr[T]{ir.NewNode(ir.OpMul, ir.NullIfAnyArg, e.n, ir.Param(v))}
+}
+
+// MulExpr writes e * x; the result can be NULL when x can.
+func (e ScalarExpr[T]) MulExpr[Res any](x Operand[T, Res]) Res {
+	return x.IRWrap(ir.Seal(ir.NewNode(ir.OpMul, ir.NullIfAnyArg, e.n, ir.NodeOf(x))))
+}
+
+// Div writes e / v. ToSQL refuses two integers: use IntDiv, or Cast one side. A decimal e is written
+// CAST(e AS REAL) on SQLite, which divides whole numbers as integers.
+func (e ScalarExpr[T]) Div[_ lazy[T]](v T) NullScalarExpr[T] {
+	return NullScalarExpr[T]{ir.NewNode(ir.OpDiv, ir.NullAlways, e.n, ir.Param(v))}
+}
+
+// DivExpr writes e / x; the result can be NULL.
+func (e ScalarExpr[T]) DivExpr[E Expr[T]](x E) NullScalarExpr[T] {
+	return NullScalarExpr[T]{ir.NewNode(ir.OpDiv, ir.NullAlways, e.n, ir.NodeOf(x))}
+}
+
+// IntDiv writes the division of e by v without its fraction, rounded toward zero: div(e, v) on PostgreSQL, e DIV v on
+// MySQL, CAST(e / v AS INTEGER) on SQLite. None of them asks what the server made of e: SUM of a bigint is numeric on
+// PostgreSQL, where a bare / would keep the fraction. ToSQL refuses decimals and floats on SQLite, where the division
+// itself is inexact.
+func (e ScalarExpr[T]) IntDiv[_ lazy[T]](v T) NullScalarExpr[T] {
+	return NullScalarExpr[T]{ir.NewNode(ir.OpIntDiv, ir.NullAlways, e.n, ir.Param(v))}
+}
+
+// IntDivExpr writes the division of e by x without its fraction, like IntDiv; the result can be NULL.
+func (e ScalarExpr[T]) IntDivExpr[E Expr[T]](x E) NullScalarExpr[T] {
+	return NullScalarExpr[T]{ir.NewNode(ir.OpIntDiv, ir.NullAlways, e.n, ir.NodeOf(x))}
+}
+
+// Mod writes e % v. ToSQL refuses fractions on SQLite, which drops them before it divides.
+func (e ScalarExpr[T]) Mod[_ lazy[T]](v T) NullScalarExpr[T] {
+	return NullScalarExpr[T]{ir.NewNode(ir.OpMod, ir.NullAlways, e.n, ir.Param(v))}
+}
+
+// ModExpr writes e % x; the result can be NULL.
+func (e ScalarExpr[T]) ModExpr[E Expr[T]](x E) NullScalarExpr[T] {
+	return NullScalarExpr[T]{ir.NewNode(ir.OpMod, ir.NullAlways, e.n, ir.NodeOf(x))}
+}
+
+// Cast writes CAST(e AS type), with the type name taken from the record of U.
+func (e ScalarExpr[T]) Cast[U any]() ScalarExpr[U] {
+	return ScalarExpr[U]{castNode(e.n, typeRecord[U]())}
+}
+
+// CastAs writes CAST(e AS t), with the type name given here.
+func (e ScalarExpr[T]) CastAs[U any](t SQLType) ScalarExpr[U] {
+	return ScalarExpr[U]{castNode(e.n, t.record(typeRecord[U]().Go))}
+}
+
+// ReadAs writes the expression unchanged and reads it as another Go type.
+func (e ScalarExpr[T]) ReadAs[U any]() ScalarExpr[U] {
+	return ScalarExpr[U]{retyped(e.n, typeRecord[U]())}
+}
+
+// Collate writes e COLLATE name.
+func (e ScalarExpr[T]) Collate[_ lazy[T]](name string) ScalarExpr[T] {
+	return ScalarExpr[T]{named(ir.OpCollate, name, e.n)}
+}
+
+// As writes e AS name and gives a column of that name.
+func (e ScalarExpr[T]) As[_ lazy[T]](name string) Col[T] {
+	return Col[T]{ScalarExpr[T]{named(ir.OpAlias, name, e.n)}}
+}

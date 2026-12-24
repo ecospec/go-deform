@@ -2,9 +2,38 @@ package deform
 
 import (
 	"context"
-	"fmt"
+	"time"
 )
 
+// Hook runs before a statement; the function it returns runs after it. A hook sees the statement only. It has no client,
+// so it cannot send one or call AfterCommit.
+type Hook interface {
+	Before(ctx context.Context, info *HookInfo) (context.Context, func(HookResult))
+}
+
+// HookInfo describes the statement about to run.
+type HookInfo struct {
+	Operation                   OperationKind
+	Dialect, Schema, Table, SQL string
+	Args                        []any
+	InTx                        bool
+	Name                        string   // from db.Named
+	Reads                       []string // relations read
+	Targets                     []string // relations written
+	Writes                      bool     // the statement changes data or structure
+	Places                      Place    // where the statement may run
+}
+
+// HookResult describes the outcome.
+type HookResult struct {
+	Rows     int64
+	Err      error
+	Expected bool          // true for expected rejections logged at Info (e.g. SQLite BEGIN probe code 1, Script.IfNotExists ObjectExists skip)
+	Duration time.Duration // until the last row was read
+	FirstRow time.Duration // until the first row arrived; 0 without rows
+}
+
+// OperationKind is the leading keywords of a statement; DDL uses e.g. "CREATE TABLE".
 type OperationKind string
 
 const (
@@ -14,87 +43,8 @@ const (
 	OpDelete     OperationKind = "DELETE"
 	OpMerge      OperationKind = "MERGE"
 	OpTruncate   OperationKind = "TRUNCATE"
-	OpTxBegin    OperationKind = "BEGIN"    // Enclosing transaction span in WithinTx; begin RPC in BeginTx.
-	OpTxCommit   OperationKind = "COMMIT"   // Emitted by BeginTx sessions on Commit.
-	OpTxRollback OperationKind = "ROLLBACK" // Emitted by BeginTx sessions on Rollback.
+	OpTxBegin    OperationKind = "BEGIN"
+	OpTxCommit   OperationKind = "COMMIT"
+	OpTxRollback OperationKind = "ROLLBACK"
 	OpSavepoint  OperationKind = "SAVEPOINT"
 )
-
-type HookInfo struct {
-	Operation                   OperationKind
-	Dialect, Schema, Table, SQL string
-	Args                        []any
-	InTx                        bool
-}
-
-type HookResult struct {
-	Rows int64
-	Err  error
-}
-
-type Hook interface {
-	Before(ctx context.Context, info *HookInfo) (context.Context, func(HookResult))
-}
-
-func noopHookAfter(HookResult) {}
-
-func runHooks(ctx context.Context, hooks []Hook, info *HookInfo) (context.Context, func(HookResult)) {
-	if len(hooks) == 0 {
-		return ctx, noopHookAfter
-	}
-	if len(hooks) == 1 {
-		ctx, done := hooks[0].Before(ctx, info)
-		if done == nil {
-			return ctx, noopHookAfter
-		}
-		return ctx, done
-	}
-	after := make([]func(HookResult), 0, len(hooks))
-	completed := false
-	defer func() {
-		if !completed {
-			if r := recover(); r != nil {
-				panicErr := fmt.Errorf("deform: panic in hook Before: %v", r)
-				for i := len(after) - 1; i >= 0; i-- {
-					after[i](HookResult{Err: panicErr})
-				}
-				panic(r)
-			}
-		}
-	}()
-	for _, hook := range hooks {
-		var done func(HookResult)
-		ctx, done = hook.Before(ctx, info)
-		if done != nil {
-			after = append(after, done)
-		}
-	}
-	completed = true
-	if len(after) == 0 {
-		return ctx, noopHookAfter
-	}
-	return ctx, func(result HookResult) {
-		for i := len(after) - 1; i >= 0; i-- {
-			after[i](result)
-		}
-	}
-}
-
-func runTxHooks(ctx context.Context, c *Client, op OperationKind, sql string) (context.Context, func(HookResult)) {
-	if len(c.hooks) == 0 {
-		return ctx, noopHookAfter
-	}
-	return runHooks(ctx, c.hooks, c.txHookInfo(op, sql))
-}
-
-func newHookInfo(c *Client, op OperationKind, target TableSource, sql string, args []any, inTx bool) *HookInfo {
-	info := &HookInfo{Operation: op, Dialect: c.dialect.Name(), SQL: sql, Args: args, InTx: inTx}
-	if target != nil {
-		ident := target.TableAST()
-		info.Schema, info.Table = ident.Schema, ident.Name
-		if !ident.SchemaExplicit && c.schemaOverride != "" {
-			info.Schema = c.schemaOverride
-		}
-	}
-	return info
-}

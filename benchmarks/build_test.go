@@ -8,6 +8,7 @@ import (
 	_ "github.com/doug-martin/goqu/v9/dialect/postgres"
 	"github.com/ecospec/go-deform"
 	dpostgres "github.com/ecospec/go-deform/dialect/postgres"
+	"github.com/ecospec/go-deform/fn"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -69,11 +70,11 @@ func builders() []builder {
 				return s, len(a)
 			},
 			selectComplex: func(i int64) (string, int) {
-				total := deform.Sum(dOrders.Amount)
+				total := fn.Sum(dOrders.Amount)
 				s, a, err := dq.Select(func(r *deform.Row) complexRow {
-					return complexRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Total: r.Get(total)}
-				}).From(dUsers).Join(dOrders, dOrders.UserID.EqCol(dUsers.ID)).
-					Where(dOrders.Status.Eq("paid"), dUsers.Balance.Gt(i), dUsers.DeptID.In(depts...)).
+					return complexRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Total: r.Get(total.NotNull())}
+				}).From(dUsers).Join(dOrders, dOrders.UserID.EqExpr(dUsers.ID)).
+					Where(dOrders.Status.Eq("paid"), dUsers.Balance.Gt(i), dUsers.DeptID.In(depts)).
 					GroupBy(dUsers.ID, dUsers.Name).Having(total.Gt(1000)).OrderBy(total.Desc()).Limit(10).Offset(20).ToSQL()
 				must(err)
 				return s, len(a)

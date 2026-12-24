@@ -1,0 +1,121 @@
+package forms
+
+import "github.com/ecospec/go-deform/internal/ir"
+
+// Postgres returns the static statement-form table for PostgreSQL (baseline 17).
+func Postgres() map[ir.FormID]*ir.Form {
+	return FormMap([]ir.FormSpec{
+		{ID: "SELECT", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "DISTINCT ON", Go: "SelectQuery.DistinctOn", Verdict: ir.Supported},
+			{Text: "FETCH FIRST", Go: "SelectQuery.FetchFirst", Verdict: ir.Supported},
+			{Text: "FOR UPDATE", Go: "SelectQuery.ForUpdate", Verdict: ir.Supported},
+			{Text: "FOR NO KEY UPDATE", Go: "SelectQuery.ForNoKeyUpdate", Verdict: ir.Supported},
+			{Text: "FOR SHARE", Go: "SelectQuery.ForShare", Verdict: ir.Supported},
+			{Text: "FOR KEY SHARE", Go: "SelectQuery.ForKeyShare", Verdict: ir.Supported},
+			{Text: "SKIP LOCKED", Go: "RowLock.SkipLocked", Verdict: ir.Supported},
+			{Text: "NOWAIT", Go: "RowLock.NoWait", Verdict: ir.Supported},
+			{Text: "TABLESAMPLE", Go: "deform.TableSample", Verdict: ir.Supported},
+			{Text: "ONLY", Go: "deform.Only", Verdict: ir.Supported},
+			{Text: "LATERAL", Go: "SelectQuery.Join", Verdict: ir.Supported},
+			{Text: "MATERIALIZED", Go: "deform.Materialized", Verdict: ir.Supported},
+			{Text: "FULL JOIN", Go: "SelectQuery.FullJoin", Verdict: ir.Supported},
+			{Text: "RIGHT JOIN", Go: "SelectQuery.RightJoin", Verdict: ir.Supported},
+		}},
+		{ID: "UNION", Place: anyP, Since: 17},
+		{ID: "UNION ALL", Place: anyP, Since: 17},
+		{ID: "INTERSECT", Place: anyP, Since: 17},
+		{ID: "INTERSECT ALL", Place: anyP, Since: 17},
+		{ID: "EXCEPT", Place: anyP, Since: 17},
+		{ID: "EXCEPT ALL", Place: anyP, Since: 17},
+		{ID: "INSERT", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "ON CONFLICT", Go: "InsertQuery.OnConflict", Verdict: ir.Supported},
+			{Text: "RETURNING", Go: "InsertQuery.Returning", Verdict: ir.Supported},
+			{Text: "DEFAULT VALUES", Go: "InsertQuery.DefaultValues", Verdict: ir.Supported},
+			{Text: "ON DUPLICATE KEY UPDATE", Go: "InsertQuery.OnDuplicateKeyUpdate", Verdict: ir.Unsupported, Instead: "use OnConflict"},
+			{Text: "IGNORE", Go: "my.Ignore", Verdict: ir.Unsupported, Instead: "use OnConflict(...).DoNothing()"},
+		}},
+		{ID: "UPDATE", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "RETURNING", Go: "UpdateQuery.Returning", Verdict: ir.Supported},
+			{Text: "FROM", Go: "UpdateQuery.From", Verdict: ir.Supported},
+		}},
+		{ID: "DELETE", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "RETURNING", Go: "DeleteQuery.Returning", Verdict: ir.Supported},
+			{Text: "USING", Go: "DeleteQuery.Using", Verdict: ir.Supported},
+		}},
+		{ID: "MERGE", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "WHEN NOT MATCHED BY SOURCE", Go: "MergeQuery.WhenNotMatchedBySourceAnd", Since: 17, Verdict: ir.Supported},
+			{Text: "RETURNING", Go: "MergeQuery.Returning", Since: 17, Verdict: ir.Supported},
+		}},
+		{ID: "TRUNCATE", Place: anyP, Since: 17},
+		{ID: "CREATE TABLE", Place: anyP, Since: 17},
+		{ID: "CREATE TABLE AS", Place: anyP, Since: 17},
+		{ID: "DROP TABLE", Place: anyP, Since: 17},
+		{ID: "ALTER TABLE", Place: anyP, Since: 17},
+		{ID: "RENAME TABLE", Place: anyP, Since: 17},
+		{ID: "CREATE INDEX", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "CONCURRENTLY", Go: "CreateIndexStmt.Concurrently", Place: noTx, Verdict: ir.Supported},
+			{Text: "INCLUDE", Go: "IndexSpec.Include", Verdict: ir.Supported},
+		}},
+		{ID: "DROP INDEX", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "CONCURRENTLY", Go: "DropIndexStmt.Concurrently", Place: noTx, Verdict: ir.Supported},
+		}},
+		{ID: "CREATE VIEW", Place: anyP, Since: 17},
+		{ID: "DROP VIEW", Place: anyP, Since: 17},
+		{ID: "RENAME VIEW", Place: anyP, Since: 17},
+		{ID: "CREATE MATERIALIZED VIEW", Place: anyP, Since: 17},
+		{ID: "REFRESH MATERIALIZED VIEW", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "CONCURRENTLY", Go: "RefreshMatView.Concurrently", Place: noTx, Verdict: ir.Supported},
+		}},
+		{ID: "CREATE TRIGGER", Place: anyP, Since: 17},
+		{ID: "DROP TRIGGER", Place: anyP, Since: 17},
+		{ID: "CREATE FUNCTION", Place: anyP, Since: 17},
+		{ID: "DROP FUNCTION", Place: anyP, Since: 17},
+		{ID: "CREATE TYPE", Place: anyP, Since: 17},
+		{ID: "DROP TYPE", Place: anyP, Since: 17},
+		{ID: "ALTER TYPE", Place: anyP, Since: 17},
+		{ID: "CREATE SEQUENCE", Place: anyP, Since: 17},
+		{ID: "DROP SEQUENCE", Place: anyP, Since: 17},
+		{ID: "ALTER SEQUENCE", Place: anyP, Since: 17},
+		{ID: "CREATE POLICY", Place: anyP, Since: 17},
+		{ID: "DROP POLICY", Place: anyP, Since: 17},
+		{ID: "CREATE SCHEMA", Place: anyP, Since: 17},
+		{ID: "DROP SCHEMA", Place: anyP, Since: 17},
+		{ID: "CREATE ROLE", Place: anyP, Since: 17},
+		{ID: "DROP ROLE", Place: anyP, Since: 17},
+		{ID: "CREATE DATABASE", Place: noTx, Since: 17},
+		{ID: "DROP DATABASE", Place: noTx, Since: 17},
+		{ID: "CREATE EXTENSION", Place: anyP, Since: 17},
+		{ID: "DROP EXTENSION", Place: anyP, Since: 17},
+		{ID: "CREATE PUBLICATION", Place: anyP, Since: 17},
+		{ID: "DROP PUBLICATION", Place: anyP, Since: 17},
+		{ID: "GRANT", Place: anyP, Since: 17},
+		{ID: "REVOKE", Place: anyP, Since: 17},
+		{ID: "COPY", Place: anyP, Since: 17},
+		{ID: "EXPLAIN", Place: anyP, Since: 17},
+		{ID: "VACUUM", Place: noTx, Since: 17},
+		{ID: "ANALYZE", Place: anyP, Since: 17},
+		{ID: "REINDEX", Place: noTx, Since: 17},
+		{ID: "CLUSTER", Place: anyP, Since: 17},
+		{ID: "SET LOCAL", Place: inAnyT, Since: 17},
+		{ID: "SET SESSION", Place: onlyC, Since: 17},
+		{ID: "LISTEN", Place: onlyC, Since: 17},
+		{ID: "UNLISTEN", Place: onlyC, Since: 17},
+		{ID: "NOTIFY", Place: anyP, Since: 17},
+		{ID: "LOCK TABLE", Place: inAnyT, Since: 17},
+		{ID: "COMMENT ON", Place: anyP, Since: 17},
+		{ID: "RAW", Place: anyP, Since: 17},
+	})
+}
+
+// PostgresSpellings lists PostgreSQL's documented automatic rewrites (Ch. 6 §2.2–2.3).
+func PostgresSpellings() []ir.Spelling {
+	return []ir.Spelling{
+		{Op: ir.OpParam, Text: "CAST($n AS type)", Condition: "bare parameter where PostgreSQL cannot infer type"},
+		{Op: ir.OpJSONSet, Text: "jsonb_set(doc, path, CAST(? AS jsonb), ...)", Condition: "JSONSet / JSONSetExpr"},
+		{Op: ir.OpJSONRemove, Text: "doc #- path", Condition: "JSONRemove"},
+		{Op: ir.OpJSONContains, Text: "doc @> CAST(? AS jsonb)", Condition: "Contains"},
+		{Op: ir.OpJSONRows, Text: "JSONB_AGG(JSONB_BUILD_ARRAY(...))", Condition: "JSONRows"},
+		{Op: ir.OpIntDiv, Text: "div(a, b)", Condition: "IntDiv"},
+		{Op: ir.OpKeysetAfter, Text: "(a, b) > ($1, $2)", Condition: "Keyset.After same direction all non-null"},
+	}
+}

@@ -1,0 +1,19 @@
+# go-deform v2 — LLM Guide
+
+## Module Layout
+- Core (zero 3P deps): `github.com/ecospec/go-deform` (`.`, `dialect`, `dialect/postgres`, `dialect/mysql`, `dialect/sqlite`, `fn`, `pg`, `my`, `lite`, `deformtest`)
+- Optional modules: `driver/pgx` (`pgxdeform`), `otel` (`deformotel`), `deformvet`, `deformgen`, `benchmarks`, `e2e`
+- Go version: `1.27` (always run `go build ./...` BEFORE `go vet ./...`)
+
+## Essential API Rules (v2 Clean Break)
+- Models embed `deform.Meta` (`table:"..."`), `deform.View`, `deform.UpdatableView`, `deform.External`, or `deform.Derived` and are bound via `NewTable`, `NewTempTable`, `NewView`, `NewExternal`.
+- Columns are `Col[T]`, `NullCol[T]`, `JSONCol[T]`, `NullJSONCol[T]`. Column comparisons use `Eq`/`Neq`/`Gt`/`Gte`/`Lt`/`Lte` for Go values and `EqExpr`/etc. for expressions/columns. `In`/`NotIn` take slices (`[]T`) or `*SelectQuery[T]`.
+- Portable functions live in `fn` (`fn.Sum`, `fn.Count`, `fn.Avg`, `fn.Coalesce`, ...); dialect-specific APIs live in `pg`, `my`, `lite`.
+- Row projection uses `Select(func(r *deform.Row) T)`, `SelectCol`, `Select2`..`Select5`, `Cols(shape)` (for derived tables/CTEs with `.As("name")`). Never branch column reads on row data.
+- Batch inserts use `InsertBatch(T, items, fn)` or `Insert(T).Rows(Values(T, items, fn))`. PostgreSQL bulk load uses `pg.CopyFrom(Values|ValuesSeq)`.
+- Compiled statements (`CompileSelect`, `CompileReturning`, `CompileExec`, `MustCompile*`) cache immutable SQL, bindings, and `selectPlan`. `WithClient` requires matching dialect, options (incl. `mysql.WithLocation`), and `WithSchema`.
+- MySQL JSON timestamps use `mysql.WithLocation(loc)` (default `time.UTC`).
+- Never scan into `*any` in custom executors; `deform` passes a `sql.Scanner` (`rawScanner`).
+- Transactions: `WithinTx`, `BeginTx`, `Savepoint`, `AfterCommit`, `RequireTx`, `DetachTx`, `TxSessionFrom`, `SQLTxFrom` (requires explicit `Savepoint` on MySQL/SQLite).
+- Test helpers: `deformtest.Tx(t, db)`, `deformtest.CheckModels(t, rels...)`, `deformtest.CheckRowFunc(t, fn)`.
+- Removed v1 APIs (do NOT use): `UpdateBatch`, `BatchSize`, `WhereIf`, `IfPtr`, `EqCol`, `InSub`, `SubQuery`, `ColQuery`, `ReturningQuery`, `SetJSON`, `GetJSON`, `GetJSONPtr`, root `Sum`/`Count`/`Avg`/`Cast*`.

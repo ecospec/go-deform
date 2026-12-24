@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., otel, driver/pgx, benchmarks]
+        module: [., otel, driver/pgx, benchmarks, deformvet, deformgen]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
@@ -41,13 +41,122 @@ jobs:
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then echo "Run gofmt -w on:"; echo "$unformatted"; exit 1; fi
 
+      # Build before vet on Go 1.27.5 to populate fresh export data.
+      - name: go build
+        run: go build ./...
+
       - name: go vet
         run: go vet ./...
 
       - name: go test
         run: go test -race -count=1 ./...
 
-      # Compile and run every benchmark once so they cannot rot.
+      - name: batch6 build
+        if: matrix.module == '.'
+        run: go build -tags batch6 ./...
+
       - name: benchmarks (smoke)
-        if: matrix.module == '.' || matrix.module == 'benchmarks'
+        if: matrix.module == 'benchmarks'
         run: go test -run '^$' -bench . -benchtime 1x ./...
+
+  deformvet:
+    name: deformvet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: build deformvet
+        run: go build -C deformvet -o "$PWD/deformvet-bin" .
+      - name: run deformvet across modules
+        run: |
+          for mod in . otel driver/pgx e2e benchmarks; do
+            echo "=== deformvet ($mod) ==="
+            (cd "$mod" && go build ./... && go vet -vettool="$GITHUB_WORKSPACE/deformvet-bin" ./...)
+          done
+
+  e2e-build:
+    name: e2e (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: '**/go.sum'
+
+      - name: go mod tidy, gofmt, go build, go vet
+        working-directory: e2e
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          test -z "$(gofmt -l .)" || { echo "Run gofmt -w on:"; gofmt -l .; exit 1; }
+          go build ./...
+          go vet ./...
+
+      - name: compile tests
+        run: |
+          go test -C e2e -race -c -gcflags="$NOOPT" -o "$PWD/bin/e2e.test" .
+          go test -C driver/pgx -race -c -gcflags="$NOOPT" -o "$PWD/bin/pgx.test" .
+        env:
+          NOOPT: github.com/ecospec/go-deform/...=-N -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tests
+          path: bin
+          retention-days: 1
+
+  e2e:
+    name: e2e (${{ matrix.name }})
+    needs: e2e-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pg17
+            service: postgres
+            targets: postgres,pg17
+            pg-dsn: postgres://deform:deform@127.0.0.1:15432/deform_e2e?sslmode=disable
+          - name: pg18
+            service: postgres18
+            targets: postgres,pg18
+            pg-dsn: postgres://deform:deform@127.0.0.1:15433/deform_e2e?sslmode=disable
+          - name: mysql8
+            service: mysql
+            targets: mysql
+          - name: sqlite
+            targets: sqlite
+    env:
+      DEFORM_E2E_TARGETS: ${{ matrix.targets }}
+      DEFORM_E2E_REQUIRE_DOCKER: '1'
+      DEFORM_E2E_PG_DSN: ${{ matrix.pg-dsn }}
+      DEFORM_E2E_PG18_DSN: ${{ matrix.pg-dsn }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-tests
+          path: bin
+      - run: chmod +x bin/*.test
+
+      - name: start ${{ matrix.service }}
+        if: matrix.service
+        run: docker compose -f e2e/docker-compose.yml up -d --wait ${{ matrix.service }}
+
+      - name: e2e
+        working-directory: e2e
+        run: ../bin/e2e.test -test.count=1 -test.timeout=10m
+
+      - name: pgx integration
+        if: matrix.pg-dsn
+        working-directory: driver/pgx
+        run: ../../bin/pgx.test -test.count=1 -test.timeout=10m
+
+      - name: server log
+        if: failure() && matrix.service
+        run: docker compose -f e2e/docker-compose.yml logs --tail 200 ${{ matrix.service }}

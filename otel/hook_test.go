@@ -2,6 +2,7 @@ package deformotel
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -371,9 +372,16 @@ func (r *mockRows) Next() bool {
 	r.index++
 	return true
 }
-func (r *mockRows) Scan(dest ...any) error { *dest[0].(*int64) = r.values[r.index-1]; return nil }
-func (r *mockRows) Err() error             { return nil }
-func (r *mockRows) Close() error           { r.closes++; return nil }
+func (r *mockRows) Scan(dest ...any) error {
+	v := r.values[r.index-1]
+	if sc, ok := dest[0].(sql.Scanner); ok {
+		return sc.Scan(v)
+	}
+	*dest[0].(*int64) = v
+	return nil
+}
+func (r *mockRows) Err() error   { return nil }
+func (r *mockRows) Close() error { r.closes++; return nil }
 
 type mockOTelDB struct{ rows *mockRows }
 
@@ -428,5 +436,18 @@ func TestOTelHook_MapperPanicRecordedOnSpan(t *testing.T) {
 	}
 	if ended[0].Status().Code != codes.Error || len(ended[0].Events()) == 0 {
 		t.Fatalf("expected error status and recorded exception event, got status=%v events=%d", ended[0].Status(), len(ended[0].Events()))
+	}
+}
+
+func TestOTelHook_ExpectedErrorIgnored(t *testing.T) {
+	tp, sr, mp, mr := telemetry(t)
+	h := NewHook(WithTracerProvider(tp), WithMeterProvider(mp))
+	_, done := h.Before(t.Context(), &deform.HookInfo{Operation: deform.OpTxBegin, Dialect: "sqlite"})
+	done(deform.HookResult{Err: errors.New("cannot start a transaction within a transaction"), Expected: true})
+	sp := findSpan(t, sr.Ended(), "DB TX")
+	checkSpanError(t, sp, nil, false)
+	dp := histogram(t, mr).DataPoints[0]
+	if _, hasErr := dp.Attributes.Value("error.type"); hasErr {
+		t.Fatalf("expected no error.type attribute when HookResult.Expected is true")
 	}
 }

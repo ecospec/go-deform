@@ -1,130 +1,81 @@
-// Package sqlite implements the SQLite dialect.
+// Package sqlite is the SQLite dialect. Identifiers are quoted with backquotes: SQLite reads an
+// unknown name in double quotes as a string.
 package sqlite
 
 import (
-	"database/sql"
+	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/ecospec/go-deform/dialect"
-	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/driverr"
+	"github.com/ecospec/go-deform/internal/forms"
+	"github.com/ecospec/go-deform/internal/ir"
 )
 
+// Option configures the dialect.
+type Option func(*ir.Dialect)
+
+// SchemaMode says what the schema in a model's tag becomes.
 type SchemaMode uint8
 
 const (
+	// SchemaIgnore drops the schema of a tag; a schema written in code is an error.
 	SchemaIgnore SchemaMode = iota
+	// SchemaAsAttached writes schema.table, where schema is an attached database.
 	SchemaAsAttached
 )
 
-const sqliteTimeLayout = "2006-01-02 15:04:05.999999999"
+// timeLayout is the text of a time.Time, always written in UTC and without an offset, because CURRENT_TIMESTAMP writes
+// none: equal times must be equal text. The date functions of SQLite read it, and the order of the text is the order
+// of the times. It does not depend on the options of the driver.
+const timeLayout = "2006-01-02 15:04:05.999999999"
 
-type sqlite struct {
-	schemaMode      SchemaMode
-	preserveTimeArg bool
-}
-type Option func(*sqlite)
-
-func WithSchemaMode(mode SchemaMode) Option { return func(d *sqlite) { d.schemaMode = mode } }
-
-// WithPreserveTimeArg disables UTC SQLite string normalization for time.Time
-// bind parameters, passing raw time.Time values straight to the driver.
-func WithPreserveTimeArg() Option { return func(d *sqlite) { d.preserveTimeArg = true } }
-
+// New gives the SQLite dialect.
 func New(opts ...Option) dialect.Dialect {
-	d := &sqlite{}
+	d := &ir.Dialect{
+		DB:         ir.SQLite,
+		Forms:      forms.SQLite(),
+		Spellings:  forms.SQLiteSpellings(),
+		Limits:     ir.Limits{Params: 32766},
+		Quote:      '`',
+		SchemaMode: ir.SchemaIgnore,
+		Caps:       ir.Capabilities{MaxParams: 32766, Returning: true, Filter: true, UpsertAlias: true},
+		Types: map[reflect.Type]*ir.TypeRecord{
+			reflect.TypeFor[time.Time](): {
+				Go:     reflect.TypeFor[time.Time](),
+				Names:  [3]string{2: "TEXT"},
+				Kind:   ir.KindTime,
+				Encode: func(v any) (any, error) { return v.(time.Time).UTC().Format(timeLayout), nil },
+			},
+		},
+	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(d)
+		opt(d)
+	}
+	if d.Min != "" {
+		v, ok := driverr.ParseVersion("sqlite", d.Min)
+		if !ok || v < 34500 {
+			panic(fmt.Errorf("deform: sqlite.WithMinVersion: invalid or below baseline 3.45: %q", d.Min))
 		}
 	}
 	return d
 }
 
-func (*sqlite) Name() string               { return "sqlite" }
-func (*sqlite) SupportsReturning() bool    { return true }
-func (*sqlite) SupportsDeleteUsing() bool  { return false }
-func (*sqlite) SupportsFilterClause() bool { return true }
-func (*sqlite) SupportsILike() bool        { return false }
-func (*sqlite) MySQLUseLegacyValues() bool { return false }
-
-func (d *sqlite) TableQualifier(schema, table string) (string, string) {
-	if d.schemaMode == SchemaAsAttached {
-		return schema, table
+// WithSchemaMode chooses what a schema name becomes.
+func WithSchemaMode(mode SchemaMode) Option {
+	return func(d *ir.Dialect) {
+		d.SchemaMode = [...]ir.SchemaMode{ir.SchemaIgnore, ir.SchemaAsAttached}[mode]
 	}
-	return "", table
 }
 
-func (*sqlite) QuoteChar() byte                        { return '"' }
-func (*sqlite) PlaceholderStyle() ast.PlaceholderStyle { return ast.PlaceholderQuestion }
-func (d *sqlite) IdentityQualifier() bool              { return d.schemaMode == SchemaAsAttached }
-
-// NormalizeArg converts time.Time values to SQLite's canonical UTC text layout
-// ("2006-01-02 15:04:05.999999999") so Go non-UTC zones and driver defaults
-// compare and roundtrip consistently against SQLite CURRENT_TIMESTAMP.
-func (d *sqlite) NormalizeArg(v any) any {
-	if d.preserveTimeArg {
-		return v
-	}
-	switch t := v.(type) {
-	case time.Time:
-		return t.UTC().Format(sqliteTimeLayout)
-	case *time.Time:
-		if t == nil {
-			return nil
-		}
-		return t.UTC().Format(sqliteTimeLayout)
-	case sql.NullTime:
-		if !t.Valid {
-			return nil
-		}
-		return t.Time.UTC().Format(sqliteTimeLayout)
-	case sql.Null[time.Time]:
-		if !t.Valid {
-			return nil
-		}
-		return t.V.UTC().Format(sqliteTimeLayout)
-	}
-	return v
+// WithPreserveTimeArg passes time.Time to the driver unchanged instead of as UTC text. With modernc.org/sqlite put
+// _time_format=sqlite&_timezone=UTC into the DSN: without the first the date functions give NULL for what it writes,
+// without the second equal times in two zones are different text. Either way it does not equal CURRENT_TIMESTAMP.
+func WithPreserveTimeArg() Option {
+	return func(d *ir.Dialect) { d.Types[reflect.TypeFor[time.Time]()].Encode = nil }
 }
 
-func (*sqlite) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('"', ident) }
-
-func (*sqlite) WritePlaceholder(w *ast.Writer, _ int) { w.WriteByte('?') }
-
-func (d *sqlite) WriteTableRef(w *ast.Writer, schema, table, alias string) {
-	ast.WriteQualifiedTable(w, d, schema, table, alias)
-}
-
-func (*sqlite) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {
-	if err := ast.ValidateJSONPath(path, kind); err != nil {
-		return err
-	}
-	if kind == ast.JSONRaw {
-		// json_extract converts JSON strings and booleans to SQL scalars.
-		w.WriteByte('(')
-		w.Append(col)
-		w.WriteString(" -> '")
-		w.WriteString(path)
-		w.WriteString("')")
-		return nil
-	}
-	w.WriteString("CAST(")
-	w.WriteString("json_extract(")
-	w.Append(col)
-	w.WriteString(", '")
-	w.WriteString(path)
-	w.WriteString("')")
-	switch kind {
-	case ast.JSONText:
-		w.WriteString(" AS TEXT)")
-	case ast.JSONInt, ast.JSONBool:
-		w.WriteString(" AS INTEGER)")
-	case ast.JSONFloat:
-		w.WriteString(" AS REAL)")
-	}
-	return nil
-}
-
-func (*sqlite) WriteJSONContains(*ast.Writer, ast.Node, any) error {
-	return ast.ErrUnsupportedByDialect
-}
+// WithMinVersion makes ToSQL refuse phrases that library version v does not have; without it nothing is checked.
+// New panics if v is not a version or is below 3.45, the oldest version the library knows.
+func WithMinVersion(v string) Option { return func(d *ir.Dialect) { d.Min = v } }

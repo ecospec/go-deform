@@ -1,125 +1,76 @@
-// Package mysql implements the MySQL dialect.
+// Package mysql is the MySQL dialect.
 package mysql
 
 import (
-	"encoding/json/v2"
+	"fmt"
+	"time"
 
 	"github.com/ecospec/go-deform/dialect"
-	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/driverr"
+	"github.com/ecospec/go-deform/internal/forms"
+	"github.com/ecospec/go-deform/internal/ir"
 )
 
+// Option configures the dialect.
+type Option func(*ir.Dialect)
+
+// SchemaMode says what the schema in a model's tag becomes.
 type SchemaMode uint8
 
 const (
+	// SchemaIgnore drops the schema of a tag; a schema written in code is an error.
 	SchemaIgnore SchemaMode = iota
+	// SchemaAsDatabase writes schema.table.
 	SchemaAsDatabase
+	// SchemaAsPrefix writes schema_table.
 	SchemaAsPrefix
 )
 
-type mysql struct {
-	schemaMode   SchemaMode
-	legacyValues bool
-}
-
-type Option func(*mysql)
-
-func WithSchemaMode(mode SchemaMode) Option { return func(d *mysql) { d.schemaMode = mode } }
-func WithLegacyValuesFunc() Option          { return func(d *mysql) { d.legacyValues = true } }
-
+// New gives the MySQL dialect.
 func New(opts ...Option) dialect.Dialect {
-	d := &mysql{}
+	d := &ir.Dialect{
+		DB:         ir.MySQL,
+		Forms:      forms.MySQL(),
+		Spellings:  forms.MySQLSpellings(),
+		Limits:     ir.Limits{Params: 65535, Identifier: 64},
+		Quote:      '`',
+		SchemaMode: ir.SchemaIgnore,
+		Caps:       ir.Capabilities{MaxParams: 65535, RowLocks: true, ValuesRow: true, UpsertAlias: true},
+		Loc:        time.UTC,
+	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(d)
+		opt(d)
+	}
+	if d.Min != "" {
+		v, ok := driverr.ParseVersion("mysql", d.Min)
+		if !ok || v < 804 {
+			panic(fmt.Errorf("deform: mysql.WithMinVersion: invalid or below baseline 8.4: %q", d.Min))
 		}
 	}
 	return d
 }
 
-func (*mysql) Name() string                 { return "mysql" }
-func (*mysql) SupportsReturning() bool      { return false }
-func (*mysql) SupportsDeleteUsing() bool    { return true }
-func (*mysql) SupportsFilterClause() bool   { return false }
-func (*mysql) SupportsILike() bool          { return false }
-func (d *mysql) MySQLUseLegacyValues() bool { return d.legacyValues }
+// WithSchemaMode chooses what a schema name becomes.
+func WithSchemaMode(mode SchemaMode) Option {
+	return func(d *ir.Dialect) {
+		d.SchemaMode = [...]ir.SchemaMode{ir.SchemaIgnore, ir.SchemaAsDatabase, ir.SchemaAsPrefix}[mode]
+	}
+}
 
-func (d *mysql) TableQualifier(schema, table string) (string, string) {
-	switch d.schemaMode {
-	case SchemaAsDatabase:
-		return schema, table
-	case SchemaAsPrefix:
-		if schema != "" {
-			return "", schema + "_" + table
+// WithLegacyValuesFunc writes VALUES(c) instead of a row alias in ON DUPLICATE KEY UPDATE.
+func WithLegacyValuesFunc() Option { return func(d *ir.Dialect) { d.Caps.UpsertAlias = false } }
+
+// WithMinVersion makes ToSQL refuse phrases that server version v does not have; without it nothing is checked.
+// New panics if v is not a version or is below 8.4, the oldest version the library knows.
+func WithMinVersion(v string) Option { return func(d *ir.Dialect) { d.Min = v } }
+
+// WithLocation sets the wall-clock location used when encoding or decoding MySQL JSON times (nil defaults to time.UTC).
+// It replaces the implicit SELECT TIMESTAMP'2000-01-01 00:00:00' driver probe without doing I/O.
+func WithLocation(loc *time.Location) Option {
+	return func(d *ir.Dialect) {
+		if loc == nil {
+			loc = time.UTC
 		}
+		d.Loc = loc
 	}
-	return "", table
-}
-
-func (*mysql) QuoteChar() byte                        { return '`' }
-func (*mysql) PlaceholderStyle() ast.PlaceholderStyle { return ast.PlaceholderQuestion }
-func (d *mysql) IdentityQualifier() bool              { return d.schemaMode == SchemaAsDatabase }
-
-func (*mysql) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('`', ident) }
-
-func (*mysql) WritePlaceholder(w *ast.Writer, _ int) { w.WriteByte('?') }
-
-func (d *mysql) WriteTableRef(w *ast.Writer, schema, table, alias string) {
-	ast.WriteQualifiedTable(w, d, schema, table, alias)
-}
-
-func (*mysql) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {
-	if err := ast.ValidateJSONPath(path, kind); err != nil {
-		return err
-	}
-	if kind == ast.JSONRaw {
-		w.WriteString("JSON_EXTRACT(")
-		w.Append(col)
-		w.WriteString(", '")
-		w.WriteString(path)
-		w.WriteString("')")
-		return nil
-	}
-	// JSON_EXTRACT returns JSON literal `null` for JSON null values; guard with
-	// JSON_TYPE so scalar paths evaluate to SQL NULL instead of "null" or 0.
-	w.WriteString("(CASE WHEN JSON_TYPE(JSON_EXTRACT(")
-	w.Append(col)
-	w.WriteString(", '")
-	w.WriteString(path)
-	w.WriteString("')) = 'NULL' THEN NULL ELSE ")
-	if kind == ast.JSONInt || kind == ast.JSONFloat || kind == ast.JSONBool {
-		w.WriteString("CAST(")
-	}
-	// Keep booleans as JSON: converting the string "true" to SIGNED yields zero.
-	if kind != ast.JSONBool {
-		w.WriteString("JSON_UNQUOTE(")
-	}
-	w.WriteString("JSON_EXTRACT(")
-	w.Append(col)
-	w.WriteString(", '")
-	w.WriteString(path)
-	w.WriteString("')")
-	if kind != ast.JSONBool {
-		w.WriteByte(')')
-	}
-	switch kind {
-	case ast.JSONInt, ast.JSONBool:
-		w.WriteString(" AS SIGNED)")
-	case ast.JSONFloat:
-		w.WriteString(" AS DOUBLE)")
-	}
-	w.WriteString(" END)")
-	return nil
-}
-
-func (*mysql) WriteJSONContains(w *ast.Writer, col ast.Node, val any) error {
-	data, err := json.Marshal(val)
-	if err != nil {
-		return err
-	}
-	w.WriteString("JSON_CONTAINS(")
-	w.Append(col)
-	w.WriteString(", ")
-	w.AddArg(string(data))
-	w.WriteByte(')')
-	return nil
 }

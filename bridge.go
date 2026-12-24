@@ -1,328 +1,87 @@
 package deform
 
-import (
-	"context"
-	"fmt"
-	"strings"
-	"unique"
+// The functions that start with IR build values for the packages pg, my, lite and fn. Their arguments are types of
+// internal/ir, so no other module can call them.
 
-	"github.com/ecospec/go-deform/internal/ast"
-	"github.com/ecospec/go-deform/internal/pgbridge"
+import (
+	"strings"
+
+	"github.com/ecospec/go-deform/internal/ir"
 )
 
-func init() {
-	pgbridge.Register(pgbridge.Hooks{
-		InspectClient:       inspectClientBridge,
-		ExecOnClient:        execOnClientBridge,
-		ColSQLType:          colSQLTypeBridge,
-		AppendNode:          appendNode,
-		AppendOperand:       appendOperand,
-		SanitizeNode:        sanitizeNode,
-		UnwrapNode:          unwrapAnyExprBridge,
-		UnwrapBoolNode:      unwrapAnyBoolBridge,
-		HasAggregateNode:    hasAggregateNode,
-		SameOrder:           sameOrderNode,
-		TableSourceFromNode: func(name string, n ast.Node) any { return tableSourceFromNode(name, n) },
-	})
-}
+// ExprFromNode reads a node as an expression that is never NULL.
+func ExprFromNode[T any](n Node) ScalarExpr[T] { return ScalarExpr[T]{typedNode[T](n)} }
 
-func inspectClientBridge(client any) (string, string, error) {
-	c, ok := client.(*Client)
-	if !ok || c == nil {
-		return "", "", nil
-	}
-	if c.err != nil {
-		return "", "", c.err
-	}
-	if c.dialect == nil {
-		return "", "", fmt.Errorf("deform: query has no dialect configured")
-	}
-	return c.dialect.Name(), c.schemaOverride, nil
-}
+// IRNullExprFromNode reads a node as an expression that can be NULL.
+func IRNullExprFromNode[T any](n Node) NullScalarExpr[T] { return NullScalarExpr[T]{typedNode[T](n)} }
 
-func execOnClientBridge(ctx context.Context, client any, op, table, query string, args []any) (int64, int64, error, error) {
-	if ctx == nil {
-		return 0, 0, nil, errNilContext
-	}
-	c, ok := client.(*Client)
-	if !ok || c == nil {
-		return 0, 0, nil, ErrNoExecutor
-	}
-	exec, root, inTx, err := c.resolveExec(ctx, accessWrite)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	if err := root.acquire(); err != nil {
-		return 0, 0, nil, err
-	}
-	defer root.release()
-	callCtx := ctx
-	var after func(HookResult)
-	if len(c.hooks) > 0 {
-		dialectName := ""
-		if c.dialect != nil {
-			dialectName = c.dialect.Name()
-		}
-		info := &HookInfo{
-			Operation: OperationKind(op),
-			Dialect:   dialectName,
-			Schema:    c.schemaOverride,
-			Table:     table,
-			SQL:       query,
-			Args:      args,
-			InTx:      inTx,
-		}
-		callCtx, after = runHooks(ctx, c.hooks, info)
-	}
-	preCanceled := callCtx != nil && callCtx.Err() != nil
-	res, err := exec.ExecContext(callCtx, query, args...)
-	if err != nil {
-		root.observeExecErr(callCtx, err, preCanceled)
-	}
-	var rowsAffected, lastID int64
-	var lastIDErr error
-	if err == nil {
-		if res == nil {
-			err = fmt.Errorf("deform: executor returned a nil result")
-		} else {
-			rowsAffected, err = res.RowsAffected()
-			if err == nil {
-				lastID, lastIDErr = res.LastInsertId()
-			}
-		}
-	}
-	if after != nil {
-		after(HookResult{Rows: rowsAffected, Err: err})
-	}
-	return rowsAffected, lastID, lastIDErr, err
-}
+// BoolFromNode reads a node as a condition.
+func BoolFromNode(n Node) BoolExpr { return BoolExpr{ir.NodeOf(n)} }
 
-func colSQLTypeBridge(col any) string {
-	if col == nil {
-		return ""
-	}
-	if cr, ok := col.(ColumnRef); ok {
-		if m := colMeta(cr); m != nil && m.override == nil {
-			return m.sqlType
-		}
-	}
-	if u, ok := col.(nodeUnwrapper); ok {
-		if m, ok := u.unwrapNode().(*columnMeta); ok && m != nil && m.override == nil {
-			return m.sqlType
-		}
-	}
-	return ""
-}
-
-func unwrapAnyExprBridge(v any) ast.Node {
-	if v == nil || isNilUnknown(v) {
-		return errorNode{err: errNilExpr}
-	}
-	if u, ok := v.(nodeUnwrapper); ok {
-		inner := u.unwrapNode()
-		if inner == nil {
-			return errorNode{err: errNilExpr}
-		}
-		if cm, ok := inner.(*columnMeta); ok && cm == nil {
-			return errorNode{err: errUninitializedCol}
-		}
-		return inner
-	}
-	if n, ok := v.(ast.Node); ok {
-		return sanitizeNode(n)
-	}
-	return errorNode{err: errNilExpr}
-}
-
-func unwrapAnyBoolBridge(b any) ast.Node {
-	be, ok := b.(BoolExpr)
-	if !ok || be == nil || isNilUnknown(be) {
-		return errorNode{err: errNilExpr}
-	}
-	if u, ok := be.(nodeUnwrapper); ok {
-		inner := u.unwrapNode()
-		if inner == nil {
-			return errorNode{err: errNilExpr}
-		}
-		return inner
-	}
-	return be
-}
-
-type boolNodeWrapper struct{ node ast.Node }
-
-func (boolNodeWrapper) boolNode() {}
-func (b boolNodeWrapper) AppendSQL(w *ast.Writer) error {
-	return appendNode(w, b.node)
-}
-func (b boolNodeWrapper) appendOperandSQL(w *ast.Writer) error {
-	return appendOperand(w, b.node)
-}
-func (b boolNodeWrapper) unwrapNode() ast.Node { return b.node }
-
-// ExprFromNode wraps a Node as a typed ScalarExpr[V].
-func ExprFromNode[V any](n Node) ScalarExpr[V] {
-	return ScalarExpr[V]{node: sanitizeNode(n)}
-}
-
-// BoolFromNode wraps a Node as a BoolExpr.
-func BoolFromNode(n Node) BoolExpr {
-	if n == nil || isNilUnknown(n) {
-		return boolNodeWrapper{node: errorNode{err: errNilExpr}}
-	}
-	if b, ok := n.(BoolExpr); ok {
-		return b
-	}
-	return boolNodeWrapper{node: sanitizeNode(n)}
-}
-
-// NewAggExpr constructs a typed AggExpr[V] backed by *aggregateNode so
-// .Filter(), .Distinct(), .OrderBy(), .WithinGroup(), .Over(), and .OverNamed()
-// work identically for all aggregate functions.
-func NewAggExpr[V any](name string, args ...Node) AggExpr[V] {
-	if err := validateSubIdent(name, "aggregate name"); err != nil {
-		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &aggregateNode{name: name, err: err}}}
-	}
-	if len(args) == 0 {
-		return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &aggregateNode{
-			name: name,
-			err:  fmt.Errorf("deform: aggregate %s requires at least one argument", name),
-		}}}
-	}
-	cleanArgs := make([]ast.Node, len(args))
-	var argErr error
-	for i, a := range args {
-		if a == nil || isNilUnknown(a) {
-			argErr = errNilExpr
-			cleanArgs[i] = errorNode{err: errNilExpr}
-		} else {
-			cleanArgs[i] = sanitizeNode(a)
-		}
-	}
-	return AggExpr[V]{ScalarExpr: ScalarExpr[V]{node: &aggregateNode{
-		name: name,
-		args: cleanArgs,
-		err:  argErr,
-	}}}
-}
-
-// WindowFuncFromNode wraps a Node as a WindowFuncExpr[V] requiring .Over or .OverNamed.
-func WindowFuncFromNode[V any](n Node) WindowFuncExpr[V] {
-	return WindowFuncExpr[V]{node: sanitizeNode(n)}
-}
-
-// OrderFromNode constructs an OrderExpr from an arbitrary Node, direction, and NULL placement.
+// OrderFromNode writes n dir nulls, e.g. n DESC NULLS LAST.
 func OrderFromNode(n Node, dir, nulls string) OrderExpr {
-	normDir := ""
-	switch strings.ToUpper(strings.TrimSpace(dir)) {
-	case "":
+	o := OrderExpr{ir.NodeOf(n)}
+	switch strings.ToUpper(dir) {
 	case "ASC":
-		normDir = " ASC"
+		o = order(ir.OpAsc, o.n)
 	case "DESC":
-		normDir = " DESC"
-	default:
-		return OrderExpr{expr: errorNode{err: fmt.Errorf("deform: invalid order direction %q", dir)}}
+		o = order(ir.OpDesc, o.n)
 	}
-	normNulls := ""
-	switch strings.ToUpper(strings.TrimSpace(nulls)) {
-	case "":
+	switch strings.ToUpper(nulls) {
 	case "NULLS FIRST":
-		normNulls = " NULLS FIRST"
+		o = o.NullsFirst()
 	case "NULLS LAST":
-		normNulls = " NULLS LAST"
-	default:
-		return OrderExpr{expr: errorNode{err: fmt.Errorf("deform: invalid nulls ordering %q", nulls)}}
+		o = o.NullsLast()
 	}
-	return OrderExpr{expr: sanitizeNode(n), direction: normDir, nulls: normNulls}
+	return o
 }
 
-type nodeTableSource struct {
-	Meta
-	node ast.Node
-	err  error
+// NewAggExpr writes the aggregate name(args), never NULL.
+func NewAggExpr[T any](name string, args ...Node) AggExpr[T] {
+	n := ir.NewCall(ir.AllDatabases, name, ir.NullNever, ir.NodesOf(args...)...)
+	n.SetFlag(ir.FlagAggregate)
+	return AggExpr[T]{ExprFromNode[T](n)}
 }
 
-func (s *nodeTableSource) tableSource() TableSource {
-	if s == nil {
-		return nil
-	}
-	return s
+// IRAggFromNode reads a node as an aggregate that is never NULL, such as COUNT(*).
+func IRAggFromNode[T any](n Node) AggExpr[T] { return AggExpr[T]{ExprFromNode[T](n)} }
+
+// IRNullAggFromNode reads a node as an aggregate that is NULL for an empty group.
+func IRNullAggFromNode[T any](n Node) NullAggExpr[T] { return NullAggExpr[T]{IRNullExprFromNode[T](n)} }
+
+// WindowFuncFromNode reads a node as a window function; Over must follow.
+func WindowFuncFromNode[T any](n Node) WindowFuncExpr[T] { return WindowFuncExpr[T]{typedNode[T](n)} }
+
+// IRNullWindowFuncFromNode reads a node as a window function that can be NULL.
+func IRNullWindowFuncFromNode[T any](n Node) NullWindowFuncExpr[T] {
+	return NullWindowFuncExpr[T]{typedNode[T](n)}
 }
 
-func (s *nodeTableSource) TableAST() ast.TableIdent {
-	if s == nil {
-		return ast.TableIdent{}
-	}
-	return s.Meta.TableAST()
+// IRModifySource attaches a phrase to this reference of s and keeps its Go type.
+func IRModifySource[S Source](s S, m ir.OpaqueModifier) S {
+	r := relOf(s)
+	return rebind(s, r.With(ir.OpenModifier(m)))
 }
 
-func (s *nodeTableSource) TableHandle() unique.Handle[ast.TableIdent] {
-	if s == nil {
-		return unique.Handle[ast.TableIdent]{}
-	}
-	return s.Meta.TableHandle()
+// IRCreateFromStmt reads a statement as a CREATE statement of a satellite package.
+func IRCreateFromStmt(s Statement) *CreateStmt { return &CreateStmt{ir.OpenStmt(s.IRStmt())} }
+
+// IRDropFromStmt reads a statement as a DROP statement of a satellite package.
+func IRDropFromStmt(s Statement) *DropStmt { return &DropStmt{ir.OpenStmt(s.IRStmt())} }
+
+// IRRowsFromStmt reads the rows of a statement of a satellite package with fn. The result has no All of its own,
+// because no client is attached to it: db.All, db.One and db.Iter take it.
+func IRRowsFromStmt[T any](s Statement, fn func(*Row) T) RowsOf[T] {
+	return returning(ir.OpenStmt(s.IRStmt()), fn)
 }
 
-func (s *nodeTableSource) AppendTableSQL(w *ast.Writer) error {
-	if s == nil {
-		return fmt.Errorf("deform: nil table source")
+// typedNode gives a node the type record of T without touching a shared one.
+func typedNode[T any](n Node) *ir.Node {
+	src := ir.NodeOf(n)
+	if src == nil || src.Type() != nil {
+		return src
 	}
-	if s.err != nil {
-		return s.err
-	}
-	return appendNode(w, s.node)
-}
-
-func tableSourceFromNode(name string, n ast.Node) TableSource {
-	err := validateSubIdent(name, "table source name")
-	if err == nil && (n == nil || isNilUnknown(n)) {
-		err = errNilExpr
-	}
-	return &nodeTableSource{
-		Meta: namedQueryMetaShared(name),
-		node: sanitizeNode(n),
-		err:  err,
-	}
-}
-
-func bindColumnMeta(tableName, colName string) columnMeta {
-	err := validateSubIdent(tableName, "table name")
-	if err == nil {
-		err = validateSubIdent(colName, "column name")
-	}
-	meta := namedQueryMetaShared(tableName)
-	info := columnMeta{
-		ident:          meta.TableAST(),
-		handle:         meta.TableHandle(),
-		name:           colName,
-		quotedDouble:   ast.QuoteIdent('"', colName),
-		quotedBacktick: ast.QuoteIdent('`', colName),
-	}
-	if err != nil {
-		info.override = errorNode{err: err}
-	}
-	return info
-}
-
-// BindCol constructs a typed non-null column reference bound to tableName.
-func BindCol[V any](tableName, colName string) Col[V] {
-	var out Col[V]
-	out.setColumn(bindColumnMeta(tableName, colName))
-	return out
-}
-
-// BindNullCol constructs a typed nullable column reference bound to tableName.
-func BindNullCol[V any](tableName, colName string) NullCol[V] {
-	var out NullCol[V]
-	out.setColumn(bindColumnMeta(tableName, colName))
-	return out
-}
-
-// ColMetaName returns the database column name for col when valid and unoverridden.
-func ColMetaName(col ColumnRef) (string, bool) {
-	m := colMeta(col)
-	if m == nil || m.override != nil || m.name == "" {
-		return "", false
-	}
-	return m.name, true
+	c := src.Clone()
+	c.SetType(typeRecord[T]())
+	return c
 }

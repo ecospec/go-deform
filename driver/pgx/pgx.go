@@ -5,7 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"iter"
 	"reflect"
+	"strings"
 	"sync/atomic"
 
 	"github.com/ecospec/go-deform"
@@ -68,6 +71,53 @@ func WrapTx(tx pgx.Tx) deform.TxSession {
 	return &txSession{tx: tx}
 }
 
+// TxFrom returns the underlying pgx.Tx for db's active transaction in ctx.
+func TxFrom(ctx context.Context, db *deform.Client) (pgx.Tx, bool) {
+	if db == nil {
+		return nil, false
+	}
+	sess, ok := db.TxSessionFrom(ctx)
+	if !ok {
+		return nil, false
+	}
+	ts, ok := sess.(*txSession)
+	if !ok || ts == nil {
+		return nil, false
+	}
+	return ts.tx, true
+}
+
+// Listen subscribes to channel on conn and yields incoming notifications until ctx is canceled.
+func Listen(ctx context.Context, conn *pgx.Conn, channel string) iter.Seq2[*pgconn.Notification, error] {
+	return func(yield func(*pgconn.Notification, error) bool) {
+		if conn == nil {
+			yield(nil, deform.ErrNoExecutor)
+			return
+		}
+		quoted := `"` + strings.ReplaceAll(channel, `"`, `""`) + `"`
+		if _, err := conn.Exec(ctx, "LISTEN "+quoted); err != nil {
+			yield(nil, err)
+			return
+		}
+		defer func() {
+			_, _ = conn.Exec(context.Background(), "UNLISTEN "+quoted)
+		}()
+		for {
+			n, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				yield(nil, err)
+				return
+			}
+			if !yield(n, nil) {
+				return
+			}
+		}
+	}
+}
+
 type executor struct {
 	db interface {
 		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -94,6 +144,79 @@ func (e executor) QueryContext(ctx context.Context, query string, args ...any) (
 type adapter struct {
 	executor
 	db DB
+}
+
+func (a *adapter) Place() deform.Place {
+	switch a.db.(type) {
+	case *pgx.Conn, *pgxpool.Conn:
+		return deform.InConn
+	default:
+		return deform.InPool
+	}
+}
+
+func (a *adapter) AcquireConn(ctx context.Context) (deform.TxBeginner, func(discard bool) error, error) {
+	switch db := a.db.(type) {
+	case *pgxpool.Pool:
+		conn, err := db.Acquire(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		release := func(discard bool) error {
+			if discard {
+				_ = conn.Conn().Close(context.Background())
+			}
+			conn.Release()
+			return nil
+		}
+		return NewAdapter(conn), release, nil
+	case *pgx.Conn:
+		return a, func(discard bool) error {
+			if discard {
+				return db.Close(context.Background())
+			}
+			return nil
+		}, nil
+	case *pgxpool.Conn:
+		return a, func(discard bool) error {
+			if discard {
+				_ = db.Conn().Close(context.Background())
+			}
+			return nil
+		}, nil
+	default:
+		return nil, nil, fmt.Errorf("pgxdeform: %T does not support AcquireConn: %w", a.db, deform.ErrUnsupportedByDriver)
+	}
+}
+
+func (a *adapter) LoadData(ctx context.Context, stmt string, data io.Reader) (int64, error) {
+	switch db := a.db.(type) {
+	case *pgxpool.Pool:
+		conn, err := db.Acquire(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer conn.Release()
+		tag, err := conn.Conn().PgConn().CopyFrom(ctx, data, stmt)
+		if err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	case *pgxpool.Conn:
+		tag, err := db.Conn().PgConn().CopyFrom(ctx, data, stmt)
+		if err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	case *pgx.Conn:
+		tag, err := db.PgConn().CopyFrom(ctx, data, stmt)
+		if err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	default:
+		return 0, fmt.Errorf("pgxdeform: %T does not support BulkLoader: %w", a.db, deform.ErrUnsupportedByDriver)
+	}
 }
 
 func (a *adapter) BeginTx(ctx context.Context, opts *deform.TxOptions) (deform.TxSession, error) {
@@ -191,6 +314,21 @@ func (s *txSession) PrepareContext(ctx context.Context, query string) (deform.Pr
 	return &pgxStmt{exec: s, query: query}, nil
 }
 
+func (s *txSession) LoadData(ctx context.Context, stmt string, data io.Reader) (int64, error) {
+	if s.finished.Load() {
+		return 0, deform.ErrTxClosed
+	}
+	conn := s.tx.Conn()
+	if conn == nil {
+		return 0, deform.ErrUnsupportedByDriver
+	}
+	tag, err := conn.PgConn().CopyFrom(ctx, data, stmt)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (s *txSession) Commit(ctx context.Context) error {
 	s.finished.Store(true)
 	return s.tx.Commit(ctx)
@@ -219,11 +357,17 @@ func (s *pgxStmt) ExecContext(ctx context.Context, args ...any) (deform.Result, 
 	if s.closed.Load() {
 		return nil, deform.ErrStmtClosed
 	}
+	if ts, ok := s.exec.(*txSession); ok && ts.finished.Load() {
+		return nil, deform.ErrStmtClosed
+	}
 	return s.exec.ExecContext(ctx, s.query, args...)
 }
 
 func (s *pgxStmt) QueryContext(ctx context.Context, args ...any) (deform.Rows, error) {
 	if s.closed.Load() {
+		return nil, deform.ErrStmtClosed
+	}
+	if ts, ok := s.exec.(*txSession); ok && ts.finished.Load() {
 		return nil, deform.ErrStmtClosed
 	}
 	return s.exec.QueryContext(ctx, s.query, args...)
@@ -238,20 +382,34 @@ type rowSet struct{ pgx.Rows }
 
 func (r rowSet) Close() error { r.Rows.Close(); return nil }
 
+func (r rowSet) Columns() ([]string, error) {
+	fds := r.Rows.FieldDescriptions()
+	names := make([]string, len(fds))
+	for i, fd := range fds {
+		names[i] = fd.Name
+	}
+	return names, nil
+}
+
 type result struct{ pgconn.CommandTag }
 
 func (r result) RowsAffected() (int64, error) { return r.CommandTag.RowsAffected(), nil }
 func (r result) LastInsertId() (int64, error) { return 0, deform.ErrUnsupportedByDialect }
 
 var (
-	_ DB                  = (*pgxpool.Pool)(nil)
-	_ DB                  = (*pgx.Conn)(nil)
-	_ DB                  = (*pgxpool.Conn)(nil)
-	_ deform.TxBeginner   = (*adapter)(nil)
-	_ deform.StmtPreparer = (*adapter)(nil)
-	_ deform.TxSession    = (*txSession)(nil)
-	_ deform.StmtPreparer = (*txSession)(nil)
-	_ deform.PreparedStmt = (*pgxStmt)(nil)
-	_ deform.Rows         = rowSet{}
-	_ deform.Result       = result{}
+	_ DB                   = (*pgxpool.Pool)(nil)
+	_ DB                   = (*pgx.Conn)(nil)
+	_ DB                   = (*pgxpool.Conn)(nil)
+	_ deform.TxBeginner    = (*adapter)(nil)
+	_ deform.PlaceReporter = (*adapter)(nil)
+	_ deform.ConnAcquirer  = (*adapter)(nil)
+	_ deform.BulkLoader    = (*adapter)(nil)
+	_ deform.StmtPreparer  = (*adapter)(nil)
+	_ deform.TxSession     = (*txSession)(nil)
+	_ deform.StmtPreparer  = (*txSession)(nil)
+	_ deform.BulkLoader    = (*txSession)(nil)
+	_ deform.PreparedStmt  = (*pgxStmt)(nil)
+	_ deform.Rows          = rowSet{}
+	_ deform.ColumnNamer   = rowSet{}
+	_ deform.Result        = result{}
 )

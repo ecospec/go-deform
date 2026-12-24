@@ -1,85 +1,41 @@
-// Package postgres implements the PostgreSQL dialect.
+// Package postgres is the PostgreSQL dialect.
 package postgres
 
 import (
-	"encoding/json/v2"
-	"strings"
+	"fmt"
 
 	"github.com/ecospec/go-deform/dialect"
-	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/driverr"
+	"github.com/ecospec/go-deform/internal/forms"
+	"github.com/ecospec/go-deform/internal/ir"
 )
 
-type postgres struct{}
+// Option configures the dialect.
+type Option func(*ir.Dialect)
 
-func New() dialect.Dialect                                            { return postgres{} }
-func (postgres) Name() string                                         { return "postgresql" }
-func (postgres) SupportsReturning() bool                              { return true }
-func (postgres) SupportsDeleteUsing() bool                            { return true }
-func (postgres) SupportsFilterClause() bool                           { return true }
-func (postgres) SupportsILike() bool                                  { return true }
-func (postgres) MySQLUseLegacyValues() bool                           { return false }
-func (postgres) TableQualifier(schema, table string) (string, string) { return schema, table }
-func (postgres) QuoteChar() byte                                      { return '"' }
-func (postgres) PlaceholderStyle() ast.PlaceholderStyle               { return ast.PlaceholderDollar }
-func (postgres) IdentityQualifier() bool                              { return true }
-
-func (postgres) WriteIdent(w *ast.Writer, ident string) { w.WriteQuoted('"', ident) }
-
-func (postgres) WritePlaceholder(w *ast.Writer, index int) {
-	ast.WriteDollarPlaceholder(w, index)
-}
-
-func (d postgres) WriteTableRef(w *ast.Writer, schema, table, alias string) {
-	ast.WriteQualifiedTable(w, d, schema, table, alias)
-}
-
-func (postgres) WriteJSONPath(w *ast.Writer, col ast.Node, path string, kind ast.JSONValueKind) error {
-	var buf [8]string
-	parts, err := ast.JSONPathPartsInto(path, kind, &buf)
-	if err != nil {
-		return err
+// New gives the PostgreSQL dialect.
+func New(opts ...Option) dialect.Dialect {
+	d := &ir.Dialect{
+		DB:         ir.PostgreSQL,
+		Forms:      forms.Postgres(),
+		Spellings:  forms.PostgresSpellings(),
+		Limits:     ir.Limits{Params: 65535, Identifier: 63, IdentifierBytes: true},
+		Quote:      '"',
+		SchemaMode: ir.SchemaNative,
+		Caps:       ir.Capabilities{MaxParams: 65535, Returning: true, Filter: true, RowLocks: true, UpsertAlias: true},
 	}
-	w.WriteByte('(')
-	w.Append(col)
-	if kind == ast.JSONRaw {
-		w.WriteString(" #> '{")
-	} else {
-		w.WriteString(" #>> '{")
+	for _, opt := range opts {
+		opt(d)
 	}
-	for i, part := range parts {
-		if i > 0 {
-			w.WriteByte(',')
-		}
-		// PostgreSQL array input treats unquoted NULL as a null array element.
-		if strings.EqualFold(part, "null") {
-			w.WriteByte('"')
-			w.WriteString(part)
-			w.WriteByte('"')
-		} else {
-			w.WriteString(part)
+	if d.Min != "" {
+		v, ok := driverr.ParseVersion("postgresql", d.Min)
+		if !ok || v < 17 {
+			panic(fmt.Errorf("deform: postgres.WithMinVersion: invalid or below baseline 17: %q", d.Min))
 		}
 	}
-	w.WriteString("}')")
-	switch kind {
-	case ast.JSONInt:
-		w.WriteString("::bigint")
-	case ast.JSONFloat:
-		w.WriteString("::double precision")
-	case ast.JSONBool:
-		w.WriteString("::boolean")
-	}
-	return nil
+	return d
 }
 
-func (postgres) WriteJSONContains(w *ast.Writer, col ast.Node, val any) error {
-	data, err := json.Marshal(val)
-	if err != nil {
-		return err
-	}
-	w.WriteByte('(')
-	w.Append(col)
-	w.WriteString(" @> ")
-	w.AddArg(string(data))
-	w.WriteByte(')')
-	return nil
-}
+// WithMinVersion makes ToSQL refuse phrases that server version v does not have; without it nothing is checked.
+// New panics if v is not a version or is below 17, the oldest version the library knows.
+func WithMinVersion(v string) Option { return func(d *ir.Dialect) { d.Min = v } }

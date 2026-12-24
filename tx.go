@@ -5,629 +5,916 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
-	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/driverr"
+	"github.com/ecospec/go-deform/internal/ir"
 )
 
-const txCleanupTimeout = 5 * time.Second
+type sessionKey struct{}
 
-type txConfig struct {
-	TxOptions
+// mysqlRollbackOnTimeoutCache stores the one-time SELECT @@innodb_rollback_on_timeout result per client family.
+var mysqlRollbackOnTimeoutCache sync.Map // *clientID -> bool
+
+// sessionFrom finds the transaction that began last in ctx, of any client.
+func sessionFrom(ctx context.Context) *ir.Session {
+	s, _ := ctx.Value(sessionKey{}).(*ir.Session)
+	return s
 }
 
-type TxOption func(*txConfig)
-
-func WithIsolation(level sql.IsolationLevel) TxOption {
-	return func(cfg *txConfig) { cfg.Isolation = level }
+// session finds the transaction of this client: the shared BeginTx session if WrapSQLTx wrapped it,
+// an adopted external transaction, or the one in ctx.
+func (c *Client) session(ctx context.Context) *ir.Session {
+	if c.sharedSession != nil {
+		return c.sharedSession
+	}
+	if c.adopted != nil {
+		return c.adopted
+	}
+	s := sessionFrom(ctx)
+	for s != nil && s.Client != any(c.id) {
+		s = s.Outer
+	}
+	return s
 }
 
-func WithReadOnly() TxOption {
-	return func(cfg *txConfig) { cfg.ReadOnly = true }
+// strayTx is the check before a statement or WithinTx runs without a transaction of its own client: within the same
+// family (derived from a bound client via WithExecutor), using another client under a transaction ctx returns
+// ErrWrongPlace unless DetachTx(ctx) is called. Clients created from a NewBuilder template via WithExecutor each get
+// their own family and do not trigger strayTx against each other.
+func (c *Client) strayTx(ctx context.Context) error {
+	if c.session(ctx) != nil || c.family == nil {
+		return nil
+	}
+	for s := sessionFrom(ctx); s != nil; s = s.Outer {
+		if s.Family == any(c.family) {
+			return errStrayTx
+		}
+	}
+	return nil
 }
 
-func configureTx(opts []TxOption) txConfig {
-	var cfg txConfig
+// textTxSession wraps a pinned connection where BEGIN/START TRANSACTION was sent as raw SQL text.
+type textTxSession struct {
+	conn    TxBeginner
+	release func(discard bool) error
+	once    sync.Once
+}
+
+func (t *textTxSession) ExecContext(ctx context.Context, query string, args ...any) (Result, error) {
+	return t.conn.ExecContext(ctx, query, args...)
+}
+
+func (t *textTxSession) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
+	return t.conn.QueryContext(ctx, query, args...)
+}
+
+func (t *textTxSession) Commit(ctx context.Context) error {
+	_, err := t.conn.ExecContext(ctx, "COMMIT")
+	t.done(err != nil)
+	return err
+}
+
+func (t *textTxSession) Rollback(ctx context.Context) error {
+	_, err := t.conn.ExecContext(ctx, "ROLLBACK")
+	t.done(err != nil)
+	return err
+}
+
+func (t *textTxSession) done(discard bool) {
+	t.once.Do(func() {
+		if t.release != nil {
+			_ = t.release(discard)
+		}
+	})
+}
+
+// validateTxOptions checks dialect-specific option combinations before sending BEGIN.
+func (c *Client) validateTxOptions(o *TxOptions) error {
+	for _, p := range o.phrases {
+		if p.Phrase == "WITH CONSISTENT SNAPSHOT" && c.dialect.DB == ir.MySQL {
+			if o.Isolation != sql.LevelRepeatableRead {
+				return &reason{"deform: my.WithConsistentSnapshot requires WithIsolation(sql.LevelRepeatableRead)", ErrShape}
+			}
+		}
+	}
+	for _, then := range o.then {
+		for _, cl := range then.Clauses {
+			if cl.Phrase == "SET TRANSACTION" {
+				for _, n := range cl.Nodes {
+					if strings.EqualFold(n.Name(), "DEFERRABLE") && c.dialect.DB == ir.PostgreSQL {
+						if o.Isolation != sql.LevelSerializable || !o.ReadOnly {
+							return &reason{"deform: pg.WithDeferrable requires WithIsolation(sql.LevelSerializable) and WithReadOnly()", ErrShape}
+						}
+					}
+				}
+			}
+			if cl.Phrase == "SET TRANSACTION SNAPSHOT" && c.dialect.DB == ir.PostgreSQL {
+				if o.Isolation != sql.LevelRepeatableRead && o.Isolation != sql.LevelSerializable {
+					return &reason{"deform: pg.WithSnapshot requires WithIsolation(sql.LevelRepeatableRead) or sql.LevelSerializable", ErrShape}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func buildTextBeginSQL(db ir.Databases, o *TxOptions) string {
+	var sb strings.Builder
+	switch db {
+	case ir.MySQL:
+		sb.WriteString("START TRANSACTION")
+		for _, p := range o.phrases {
+			if p.Phrase != "" {
+				sb.WriteByte(' ')
+				sb.WriteString(p.Phrase)
+			}
+		}
+		if o.ReadOnly {
+			sb.WriteString(", READ ONLY")
+		}
+	case ir.SQLite:
+		sb.WriteString("BEGIN")
+		for _, p := range o.phrases {
+			if p.Phrase != "" {
+				sb.WriteByte(' ')
+				sb.WriteString(p.Phrase)
+			}
+		}
+	default:
+		sb.WriteString("BEGIN")
+		if o.Isolation != sql.LevelDefault {
+			sb.WriteString(" ISOLATION LEVEL ")
+			sb.WriteString(o.Isolation.String())
+		}
+		if o.ReadOnly {
+			sb.WriteString(" READ ONLY")
+		}
+		for _, p := range o.phrases {
+			if p.Phrase != "" {
+				sb.WriteByte(' ')
+				sb.WriteString(p.Phrase)
+			}
+		}
+	}
+	return sb.String()
+}
+
+func (c *Client) beginSession(ctx context.Context, emitBeginHook bool, opts ...TxOption) (TxSession, *ir.Session, error) {
+	if c == nil || c.exec == nil {
+		return nil, nil, ErrNoExecutor
+	}
+	o := &TxOptions{}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt(o)
 		}
 	}
-	return cfg
-}
-
-type txKey struct{ _ uint8 }
-type detachEpochKey struct{}
-
-var txEpochSeq atomic.Uint64
-
-type txRoot struct {
-	session      TxSession
-	dialectName  string
-	readOnly     bool
-	rootDone     <-chan struct{}
-	spSeq        atomic.Uint64
-	spDepth      atomic.Int32
-	inUse        atomic.Bool
-	poisoned     atomic.Bool
-	rollbackOnly atomic.Bool
-	closed       atomic.Bool
-}
-
-type sqlStater interface {
-	SQLState() string
-}
-
-// observeExecErr inspects a database execution error and marks the transaction
-// poisoned when the database has aborted the transaction block (e.g. PostgreSQL
-// 40P01 deadlock, 40001 serialization failure, 25P02 aborted tx, or any non-warning
-// PostgreSQL server error / child cancellation outside a SAVEPOINT).
-// Errors inside an active SAVEPOINT (spDepth > 0) other than whole-tx aborts
-// (25P02/40P01/40001) leave the outer transaction recoverable via ROLLBACK TO SAVEPOINT.
-func (r *txRoot) observeExecErr(ctx context.Context, err error, preCanceled bool) {
-	if r == nil || err == nil {
-		return
+	if err := c.validateTxOptions(o); err != nil {
+		return nil, nil, err
 	}
-	if isDone(r.rootDone) {
-		r.poisoned.Store(true)
-		return
+	// P1-04: When BEGIN phrases require a pinned connection via ConnAcquirer, Session.Place stays ir.InTx
+	// unless the underlying executor itself reported ir.InConn.
+	underlyingPlace := InPool
+	if pr, ok := c.exec.(PlaceReporter); ok {
+		underlyingPlace = pr.Place()
 	}
-	var se sqlStater
-	if errors.As(err, &se) {
-		code := se.SQLState()
-		switch code {
-		case "25P02", "40P01", "40001":
-			r.poisoned.Store(true)
-			return
+	sessPlace := ir.InTx
+	if underlyingPlace == InConn {
+		sessPlace = ir.InConnTx
+	}
+
+	var tx TxSession
+	var shared *ir.TxShared
+	if len(o.phrases) > 0 {
+		acq, ok := c.exec.(ConnAcquirer)
+		if !ok {
+			return nil, nil, &reason{"deform: executor does not implement ConnAcquirer; required for custom BEGIN options", ErrUnsupportedByDriver}
 		}
-		if r.dialectName == "postgresql" && r.spDepth.Load() == 0 && len(code) == 5 &&
-			code != "00000" && !strings.HasPrefix(code, "01") && !strings.HasPrefix(code, "02") {
-			r.poisoned.Store(true)
-			return
+		conn, release, err := acq.AcquireConn(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if c.dialect.DB == ir.MySQL && o.Isolation != sql.LevelDefault {
+			isoSQL := "SET TRANSACTION ISOLATION LEVEL " + strings.ToUpper(o.Isolation.String())
+			if _, err := conn.ExecContext(ctx, isoSQL); err != nil {
+				_ = release(true)
+				return nil, nil, err
+			}
+		}
+		beginSQL := buildTextBeginSQL(c.dialect.DB, o)
+		hctx := ctx
+		var finish func(HookResult)
+		if emitBeginHook {
+			hctx, finish = c.beginHooks(ctx, OpTxBegin, &Rendered{SQL: beginSQL, Places: Place(sessPlace)}, false, false)
+		}
+		if _, err := conn.ExecContext(hctx, beginSQL); err != nil {
+			if finish != nil {
+				finish(HookResult{Err: err})
+			}
+			_ = release(true)
+			return nil, nil, err
+		}
+		if finish != nil {
+			finish(HookResult{})
+		}
+		tx = &textTxSession{conn: conn, release: release}
+		shared = new(ir.TxShared)
+	} else {
+		beg, ok := c.exec.(TxBeginner)
+		if !ok {
+			return nil, nil, ErrNoExecutor
+		}
+		hctx := ctx
+		var finish func(HookResult)
+		if emitBeginHook {
+			hctx, finish = c.beginHooks(ctx, OpTxBegin, &Rendered{SQL: "BEGIN", Places: Place(sessPlace)}, false, false)
+		}
+		var err error
+		tx, err = beg.BeginTx(hctx, o)
+		if err != nil {
+			if finish != nil {
+				finish(HookResult{Err: err})
+			}
+			return nil, nil, err
+		}
+		if finish != nil {
+			finish(HookResult{})
+		}
+		if st, ok := tx.(*stdTx); ok {
+			shared = st.shared
+		} else {
+			shared = new(ir.TxShared)
 		}
 	}
-	if !preCanceled && r.dialectName == "postgresql" && r.spDepth.Load() == 0 && ctx != nil && ctx.Err() != nil {
-		r.poisoned.Store(true)
-	}
-}
 
-func withTxAcquire(root *txRoot, fn func() error) (bool, error) {
-	if acqErr := root.acquire(); acqErr != nil {
-		return false, acqErr
+	s := &ir.Session{
+		Client:   c.id,
+		Family:   c.family,
+		Outer:    sessionFrom(ctx),
+		Exec:     tx,
+		Place:    sessPlace,
+		ReadOnly: o.ReadOnly,
+		State:    ir.TxActive,
+		Levels:   []ir.Level{{}},
+		Shared:   shared,
 	}
-	defer root.release()
-	return true, fn()
-}
+	// P1-01: attach *ir.Session to stdTx.shared so WrapSQLTx(tx) reuses full state & AfterCommit.
+	shared.Attach(s)
 
-func execSavepointSQL(ctx context.Context, root *txRoot, sql string) error {
-	if acqErr := root.acquire(); acqErr != nil {
-		return acqErr
-	}
-	defer root.release()
-	_, err := root.session.ExecContext(ctx, sql)
-	return err
-}
-
-type txBinding struct {
-	root  *txRoot
-	epoch uint64
-}
-
-func (r *txRoot) isClosed() bool {
-	if r == nil {
-		return true
-	}
-	if r.closed.Load() {
-		return true
-	}
-	if fin, ok := r.session.(interface{ TxFinished() bool }); ok && fin.TxFinished() {
-		r.closed.Store(true)
-		return true
-	}
-	return false
-}
-
-func (r *txRoot) acquire() error {
-	if r == nil {
-		return nil
-	}
-	if !r.inUse.CompareAndSwap(false, true) {
-		return ErrConcurrentTxAccess
-	}
-	return nil
-}
-
-func (r *txRoot) release() {
-	if r == nil {
-		return
-	}
-	r.inUse.Store(false)
-}
-
-func isDone(ch <-chan struct{}) bool {
-	if ch == nil {
-		return false
-	}
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
-func currentDetachEpoch(ctx context.Context) uint64 {
-	if ctx == nil {
-		return 0
-	}
-	ep, _ := ctx.Value(detachEpochKey{}).(uint64)
-	return ep
-}
-
-// DetachTx returns a derived context that hides any enclosing client transactions,
-// allowing independent pooled queries or a separate top-level WithinTx.
-func DetachTx(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, detachEpochKey{}, txEpochSeq.Add(1))
-}
-
-func withCtxTx(ctx context.Context, key *txKey, root *txRoot) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, key, txBinding{
-		root:  root,
-		epoch: currentDetachEpoch(ctx),
-	})
-}
-
-func normalizeTxEndErr(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
-	}
-	if ctx != nil && ctx.Err() != nil && errors.Is(err, sql.ErrTxDone) {
-		return ctx.Err()
-	}
-	return err
-}
-
-func (c *Client) requireActiveTx(ctx context.Context) (*txRoot, error) {
-	if ctx == nil {
-		return nil, errNilContext
-	}
-	if c == nil {
-		return nil, ErrNoExecutor
-	}
-	if c.err != nil {
-		return nil, c.err
-	}
-	root := c.resolveTxRoot(ctx)
-	if root == nil {
-		return nil, ErrNoActiveTx
-	}
-	if root.isClosed() {
-		return nil, ErrTxClosed
-	}
-	if root.poisoned.Load() {
-		return nil, ErrTxAborted
-	}
-	return root, nil
-}
-
-// RequireTx verifies that ctx carries an active, open, un-aborted transaction for this client.
-func (c *Client) RequireTx(ctx context.Context) error {
-	_, err := c.requireActiveTx(ctx)
-	return err
-}
-
-// WithinTx runs fn inside a transaction propagated through txCtx.
-// Nested calls join the active transaction (rejecting isolation/read-only overrides
-// with ErrNestedTxOptions) and mark the transaction rollback-only on error.
-// Use Savepoint for partial rollback or DetachTx for an independent transaction.
-func (c *Client) WithinTx(ctx context.Context, fn func(txCtx context.Context) error, opts ...TxOption) (err error) {
-	if ctx == nil {
-		return errNilContext
-	}
-	if fn == nil {
-		return errors.New("deform: nil transaction callback")
-	}
-	if c == nil {
-		return ErrNoExecutor
-	}
-	if c.err != nil {
-		return c.err
-	}
-	cfg := configureTx(opts)
-	if root := c.resolveTxRoot(ctx); root != nil {
-		if root.isClosed() {
-			return ErrTxClosed
+	for _, then := range o.then {
+		rend, _, _, hasSec, err := renderStatement(c, then, false)
+		if err != nil {
+			_ = tx.Rollback(context.Background())
+			s.State = ir.TxClosed
+			return nil, nil, err
 		}
-		if root.poisoned.Load() {
-			return ErrTxAborted
+		hctx, finish := c.beginHooks(ctx, opKindOf(then), rend, true, hasSec)
+		if _, err := tx.ExecContext(hctx, rend.SQL, rend.Args...); err != nil {
+			finish(HookResult{Err: err})
+			_ = tx.Rollback(context.Background())
+			s.State = ir.TxClosed
+			return nil, nil, wrapSecretErr(err, hasSec)
 		}
-		if cfg.Isolation != sql.LevelDefault || cfg.ReadOnly {
+		finish(HookResult{})
+	}
+	return tx, s, nil
+}
+
+// WithinTx runs fn between BEGIN and COMMIT; an error rolls back. Inside a transaction it joins the outer one;
+// if the joined transaction is already lost or aborted, WithinTx returns ErrTxLost or ErrTxAborted even when fn returns nil.
+// When acquiring a pooled connection via ConnAcquirer (e.g. lite.WithImmediate, my.WithConsistentSnapshot), Session.Place
+// stays ir.InTx (never ir.InConnTx). Internal probes and compensating ROLLBACKs use context.WithTimeout(context.WithoutCancel(ctx), 5s).
+func (c *Client) WithinTx(ctx context.Context, fn func(ctx context.Context) error, opts ...TxOption) error {
+	if err := c.strayTx(ctx); err != nil {
+		return err
+	}
+	if outer := c.session(ctx); outer != nil {
+		// Joined nested WithinTx.
+		if outer.TestTx {
+			if len(opts) > 0 && outer.TestLog != nil {
+				outer.TestLog("deformtest.Tx: ignoring nested WithinTx options")
+			}
+			return c.savepointInternal(ctx, outer, false, fn)
+		}
+		if len(opts) > 0 {
 			return ErrNestedTxOptions
 		}
+		if err := outer.Shared.Lost(); err != nil && outer.State != ir.TxClosed {
+			return fmt.Errorf("%w: %w", ErrTxLost, err)
+		}
+		if outer.State == ir.TxClosed {
+			return ErrTxClosed
+		}
+		if outer.State == ir.TxAborted {
+			return fmt.Errorf("%w: %w", ErrTxAborted, outer.Err)
+		}
+		if outer.State == ir.TxRollbackOnly {
+			return fmt.Errorf("%w: %w", ErrTxRollbackOnly, outer.Err)
+		}
+		fnErr := fn(ctx)
+		if err := outer.Shared.Lost(); err != nil {
+			if fnErr != nil {
+				return fmt.Errorf("%w: %w", ErrTxLost, fnErr)
+			}
+			return fmt.Errorf("%w: %w", ErrTxLost, err)
+		}
+		if outer.State == ir.TxAborted {
+			if fnErr != nil {
+				return fmt.Errorf("%w: %w", ErrTxAborted, fnErr)
+			}
+			return fmt.Errorf("%w: %w", ErrTxAborted, outer.Err)
+		}
+		if fnErr != nil {
+			outer.Mu.Lock()
+			if outer.State == ir.TxActive {
+				outer.State = ir.TxRollbackOnly
+				outer.Err = fnErr
+			}
+			outer.Mu.Unlock()
+			return fnErr
+		}
+		if outer.State == ir.TxRollbackOnly {
+			return fmt.Errorf("%w: %w", ErrTxRollbackOnly, outer.Err)
+		}
+		return nil
+	}
+
+	hctx, txFinish := c.beginHooks(ctx, OpTxBegin, &Rendered{SQL: "BEGIN", Places: InTx}, false, false)
+	tx, s, err := c.beginSession(hctx, false, opts...)
+	if err != nil {
+		txFinish(HookResult{Err: err})
+		return err
+	}
+	txCtx := context.WithValue(hctx, sessionKey{}, s)
+	var fnErr error
+	panicked := true
+	func() {
 		defer func() {
-			if r := recover(); r != nil {
-				root.rollbackOnly.Store(true)
-				panic(r)
+			if panicked {
+				rbErr := c.rollbackSession(hctx, s, tx)
+				txFinish(HookResult{Err: rbErr})
 			}
 		}()
-		if err = fn(ctx); err != nil {
-			root.rollbackOnly.Store(true)
-			return err
-		}
-		return nil
-	}
-	if c.exec == nil {
-		return ErrNoExecutor
-	}
-	beginner, ok := c.exec.(TxBeginner)
-	if !ok {
-		return errors.New("deform: executor does not implement TxBeginner")
-	}
-	txCtx, after := runTxHooks(ctx, c, OpTxBegin, "")
-	session, err := beginner.BeginTx(txCtx, &cfg.TxOptions)
-	if err != nil {
-		after(HookResult{Err: err})
-		return err
-	}
-	root := &txRoot{
-		session:     session,
-		dialectName: c.dialectName(),
-		readOnly:    cfg.ReadOnly,
-		rootDone:    ctx.Done(),
-	}
-	txCtx = withCtxTx(txCtx, c.txKey, root)
-
-	rollbackBounded := func() error {
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(txCtx), txCleanupTimeout)
-		defer cancel()
-		rbErr := session.Rollback(cleanCtx)
-		if isDone(root.rootDone) && errors.Is(rbErr, sql.ErrTxDone) {
-			return nil
-		}
-		return normalizeTxEndErr(ctx, rbErr)
-	}
-
-	defer func() {
-		if r := recover(); r != nil {
-			root.closed.Store(true)
-			panicErr := fmt.Errorf("deform: panic in transaction: %v", r)
-			acquired, rbErr := withTxAcquire(root, func() error {
-				if !isDone(root.rootDone) {
-					return rollbackBounded()
-				}
-				_ = rollbackBounded()
-				return nil
-			})
-			if !acquired {
-				root.poisoned.Store(true)
-			}
-			after(HookResult{Err: errors.Join(panicErr, rbErr)})
-			panic(r)
-		}
-		root.closed.Store(true)
-		after(HookResult{Err: err})
+		fnErr = fn(txCtx)
+		panicked = false
 	}()
-
-	err = fn(txCtx)
-	if err != nil {
-		root.closed.Store(true)
-		acquired, rbErr := withTxAcquire(root, rollbackBounded)
-		if !acquired {
-			root.poisoned.Store(true)
-		}
-		err = errors.Join(err, rbErr)
-		return err
+	if panicked {
+		return nil // unreachable; panic continues unwinding
 	}
 
-	if root.poisoned.Load() {
-		root.closed.Store(true)
-		_, _ = withTxAcquire(root, rollbackBounded)
-		err = ErrTxAborted
-		return err
-	}
-	if root.rollbackOnly.Load() {
-		root.closed.Store(true)
-		_, _ = withTxAcquire(root, rollbackBounded)
-		err = ErrTxRollbackOnly
-		return err
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		root.closed.Store(true)
-		_, _ = withTxAcquire(root, rollbackBounded)
-		err = ctxErr
-		return err
-	}
-
-	acquired, commitErr := withTxAcquire(root, func() error {
-		root.closed.Store(true)
-		return session.Commit(txCtx)
-	})
-	if !acquired {
-		root.closed.Store(true)
-		root.poisoned.Store(true)
-		err = commitErr
-		return err
-	}
-	err = normalizeTxEndErr(txCtx, commitErr)
-	return err
-}
-
-// Savepoint runs fn inside an explicit SQL SAVEPOINT on the active transaction in ctx.
-// On error, panic, or sub-context cancellation, both ROLLBACK TO SAVEPOINT and
-// RELEASE SAVEPOINT are executed so savepoint slots never leak.
-func (c *Client) Savepoint(ctx context.Context, fn func(spCtx context.Context) error) (err error) {
-	if ctx == nil {
-		return errNilContext
-	}
-	if fn == nil {
-		return errors.New("deform: nil savepoint callback")
-	}
-	root, err := c.requireActiveTx(ctx)
-	if err != nil {
-		return err
-	}
-	if c.dialect == nil {
-		return errors.New("deform: no dialect configured for savepoint")
-	}
-	if isDone(root.rootDone) {
-		root.poisoned.Store(true)
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
+	// Check if transaction was lost/aborted/rollback-only even if fn returned nil.
+	if lostErr := s.Shared.Lost(); lostErr != nil {
+		_ = c.rollbackSession(hctx, s, tx)
+		retErr := fmt.Errorf("%w: %w", ErrTxLost, lostErr)
+		if fnErr != nil {
+			retErr = fmt.Errorf("%w: %w", ErrTxLost, fnErr)
 		}
-		return ErrTxAborted
+		txFinish(HookResult{Err: retErr})
+		return retErr
 	}
-	if cerr := ctx.Err(); cerr != nil {
-		return cerr
+	if s.State == ir.TxClosed {
+		txFinish(HookResult{Err: fnErr})
+		return fnErr
 	}
-	name := "sp_" + strconv.FormatUint(root.spSeq.Add(1), 10)
-	quoted, _, err := ast.Compile(c.dialect, ast.NodeFunc(func(w *ast.Writer) error {
-		c.dialect.WriteIdent(w, name)
-		return nil
-	}))
-	if err != nil {
-		return err
-	}
-	query := "SAVEPOINT " + quoted
-	spCtx, after := runTxHooks(ctx, c, OpSavepoint, query)
-	if err = execSavepointSQL(spCtx, root, query); err != nil {
-		if !errors.Is(err, ErrConcurrentTxAccess) {
-			root.poisoned.Store(true)
-		}
-		after(HookResult{Err: err})
-		return err
-	}
-	root.spDepth.Add(1)
-	defer root.spDepth.Add(-1)
-
-	rollbackAndRelease := func() error {
-		if isDone(root.rootDone) {
-			root.poisoned.Store(true)
-			return nil
-		}
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(spCtx), txCleanupTimeout)
-		defer cancel()
-		if acqErr := root.acquire(); acqErr != nil {
-			root.poisoned.Store(true)
-			return acqErr
-		}
-		defer root.release()
-		if _, rbErr := root.session.ExecContext(cleanCtx, "ROLLBACK TO SAVEPOINT "+quoted); rbErr != nil {
-			root.poisoned.Store(true)
-			return rbErr
-		}
-		if _, relErr := root.session.ExecContext(cleanCtx, "RELEASE SAVEPOINT "+quoted); relErr != nil {
-			root.poisoned.Store(true)
-			return relErr
-		}
-		return nil
-	}
-
-	prevRollbackOnly := root.rollbackOnly.Load()
-
-	defer func() {
-		if r := recover(); r != nil {
-			panicErr := fmt.Errorf("deform: panic in transaction: %v", r)
-			cleanErr := rollbackAndRelease()
-			if cleanErr == nil && !root.poisoned.Load() {
-				root.rollbackOnly.Store(prevRollbackOnly)
-			}
-			after(HookResult{Err: errors.Join(panicErr, cleanErr)})
-			panic(r)
-		}
-		after(HookResult{Err: err})
-	}()
-
-	err = fn(spCtx)
-	if err != nil {
-		cleanErr := rollbackAndRelease()
-		if cleanErr == nil && !root.poisoned.Load() {
-			root.rollbackOnly.Store(prevRollbackOnly)
-		}
-		err = errors.Join(err, cleanErr)
-		return err
-	}
-	if spErr := spCtx.Err(); spErr != nil {
-		cleanErr := rollbackAndRelease()
-		if cleanErr == nil && !root.poisoned.Load() {
-			root.rollbackOnly.Store(prevRollbackOnly)
-		}
-		err = errors.Join(spErr, cleanErr)
-		return err
-	}
-	if isDone(root.rootDone) {
-		root.poisoned.Store(true)
-		if cerr := ctx.Err(); cerr != nil {
-			err = cerr
+	if fnErr != nil || s.State == ir.TxAborted || s.State == ir.TxRollbackOnly {
+		rbErr := c.rollbackSession(hctx, s, tx)
+		var retErr error
+		if fnErr != nil {
+			retErr = errors.Join(fnErr, rbErr)
+		} else if s.State == ir.TxAborted {
+			retErr = fmt.Errorf("%w: %w", ErrTxAborted, s.Err)
 		} else {
-			err = ErrTxAborted
+			retErr = fmt.Errorf("%w: %w", ErrTxRollbackOnly, s.Err)
 		}
-		return err
+		txFinish(HookResult{Err: retErr})
+		return retErr
 	}
-	if !prevRollbackOnly && root.rollbackOnly.Load() {
-		cleanErr := rollbackAndRelease()
-		if cleanErr == nil && !root.poisoned.Load() {
-			root.rollbackOnly.Store(false)
+	// Collect AfterCommit hooks before commit.
+	s.Mu.Lock()
+	var afters []any
+	for _, lvl := range s.Levels {
+		afters = append(afters, lvl.AfterCommit...)
+	}
+	s.Mu.Unlock()
+
+	commitErr := tx.Commit(hctx)
+	s.Mu.Lock()
+	s.State = ir.TxClosed
+	s.Mu.Unlock()
+	if commitErr != nil {
+		txFinish(HookResult{Err: commitErr})
+		return commitErr
+	}
+	txFinish(HookResult{})
+
+	for _, raw := range afters {
+		cb, ok := raw.(func(context.Context) error)
+		if !ok || cb == nil {
+			continue
 		}
-		err = errors.Join(ErrTxRollbackOnly, cleanErr)
-		return err
-	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(spCtx), txCleanupTimeout)
-	defer cancel()
-	if relErr := execSavepointSQL(cleanCtx, root, "RELEASE SAVEPOINT "+quoted); relErr != nil {
-		root.poisoned.Store(true)
-		err = relErr
-		return err
+		if cbErr := cb(ctx); cbErr != nil {
+			return fmt.Errorf("%w: %w", ErrAfterCommit, cbErr)
+		}
 	}
 	return nil
 }
 
-// BeginTx starts a manually managed transaction. The caller must commit or roll
-// back the session and use the returned context for repository queries.
-// Unlike WithinTx (which wraps the entire closure in a single OpTxBegin hook),
-// BeginTx emits discrete OpTxBegin, OpTxCommit, and OpTxRollback hook events.
+func (c *Client) rollbackSession(ctx context.Context, s *ir.Session, tx TxSession) error {
+	s.Mu.Lock()
+	alreadyClosed := s.State == ir.TxClosed
+	s.State = ir.TxClosed
+	s.Mu.Unlock()
+	if alreadyClosed {
+		return nil
+	}
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return tx.Rollback(rbCtx)
+}
+
+// BeginTx sends BEGIN and leaves COMMIT or ROLLBACK to the caller.
 func (c *Client) BeginTx(ctx context.Context, opts ...TxOption) (TxSession, context.Context, error) {
-	if ctx == nil {
-		return nil, ctx, errNilContext
+	if err := c.strayTx(ctx); err != nil {
+		return nil, nil, err
 	}
-	if c == nil {
-		return nil, ctx, ErrNoExecutor
+	if outer := c.session(ctx); outer != nil && outer.TestTx {
+		if len(opts) > 0 && outer.TestLog != nil {
+			outer.TestLog("deformtest.Tx: ignoring nested BeginTx options")
+		}
+		spName := outer.Shared.NextSavepoint()
+		ex, _ := outer.Exec.(Executor)
+		if _, err := ex.ExecContext(ctx, "SAVEPOINT "+spName); err != nil {
+			return nil, nil, err
+		}
+		outer.Mu.Lock()
+		outer.Levels = append(outer.Levels, ir.Level{Name: spName, ExplicitSavepoint: false})
+		outer.Mu.Unlock()
+		return &savepointTxSession{client: c, session: outer, name: spName, ex: ex}, ctx, nil
 	}
-	if c.err != nil {
-		return nil, ctx, c.err
-	}
-	if c.exec == nil {
-		return nil, ctx, ErrNoExecutor
-	}
-	beginner, ok := c.exec.(TxBeginner)
-	if !ok {
-		return nil, ctx, errors.New("deform: executor does not implement TxBeginner")
-	}
-	cfg := configureTx(opts)
-	beginCtx, afterBegin := runTxHooks(ctx, c, OpTxBegin, "")
-	session, err := beginner.BeginTx(beginCtx, &cfg.TxOptions)
-	afterBegin(HookResult{Err: err})
+	tx, s, err := c.beginSession(ctx, true, opts...)
 	if err != nil {
-		return nil, ctx, err
+		return nil, nil, err
 	}
-	root := &txRoot{
-		dialectName: c.dialectName(),
-		readOnly:    cfg.ReadOnly,
-		rootDone:    ctx.Done(),
-	}
-	wrapped := &hookedTxSession{session: session, client: c, root: root}
-	root.session = wrapped
-	// Bind to original ctx (not beginCtx whose span already ended).
-	return wrapped, withCtxTx(ctx, c.txKey, root), nil
+	wrapped := &managedTxSession{client: c, session: s, tx: tx}
+	return wrapped, context.WithValue(ctx, sessionKey{}, s), nil
 }
 
-type hookedTxSession struct {
-	session TxSession
+type managedTxSession struct {
 	client  *Client
-	root    *txRoot
+	session *ir.Session
+	tx      TxSession
 }
 
-func (s *hookedTxSession) ExecContext(ctx context.Context, query string, args ...any) (Result, error) {
-	return s.session.ExecContext(ctx, query, args...)
+func (m *managedTxSession) ExecContext(ctx context.Context, query string, args ...any) (Result, error) {
+	return m.tx.ExecContext(ctx, query, args...)
 }
-func (s *hookedTxSession) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
-	return s.session.QueryContext(ctx, query, args...)
+
+func (m *managedTxSession) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
+	return m.tx.QueryContext(ctx, query, args...)
 }
-func (s *hookedTxSession) PrepareContext(ctx context.Context, query string) (PreparedStmt, error) {
-	preparer, ok := s.session.(StmtPreparer)
-	if !ok {
-		return nil, errors.New("deform: executor does not implement StmtPreparer")
+
+func (m *managedTxSession) Commit(ctx context.Context) error {
+	m.session.Mu.Lock()
+	if m.session.State == ir.TxClosed {
+		m.session.Mu.Unlock()
+		return ErrTxClosed
 	}
-	return preparer.PrepareContext(ctx, query)
+	if m.session.State == ir.TxAborted {
+		err := m.session.Err
+		m.session.Mu.Unlock()
+		return fmt.Errorf("%w: %w", ErrTxAborted, err)
+	}
+	if m.session.State == ir.TxRollbackOnly {
+		err := m.session.Err
+		m.session.Mu.Unlock()
+		return fmt.Errorf("%w: %w", ErrTxRollbackOnly, err)
+	}
+	var afters []any
+	for _, lvl := range m.session.Levels {
+		afters = append(afters, lvl.AfterCommit...)
+	}
+	m.session.Mu.Unlock()
+
+	if lostErr := m.session.Shared.Lost(); lostErr != nil {
+		return fmt.Errorf("%w: %w", ErrTxLost, lostErr)
+	}
+	err := m.tx.Commit(ctx)
+	m.session.Mu.Lock()
+	m.session.State = ir.TxClosed
+	m.session.Mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, raw := range afters {
+		if cb, ok := raw.(func(context.Context) error); ok && cb != nil {
+			if cbErr := cb(ctx); cbErr != nil {
+				return fmt.Errorf("%w: %w", ErrAfterCommit, cbErr)
+			}
+		}
+	}
+	return nil
 }
-func (s *hookedTxSession) bindStmt(ctx context.Context, stmt PreparedStmt) (PreparedStmt, bool, error) {
-	if binder, ok := s.session.(txStmtBinder); ok {
-		return binder.bindStmt(ctx, stmt)
+
+func (m *managedTxSession) Rollback(ctx context.Context) error {
+	m.session.Mu.Lock()
+	already := m.session.State == ir.TxClosed
+	m.session.State = ir.TxClosed
+	m.session.Mu.Unlock()
+	if already {
+		return nil
 	}
-	return nil, false, nil
+	return m.tx.Rollback(ctx)
 }
-func (s *hookedTxSession) Commit(ctx context.Context) error {
-	if ctx == nil {
-		return errNilContext
-	}
-	if s.root != nil {
-		if err := s.root.acquire(); err != nil {
-			return err
-		}
-		defer s.root.release()
-		if s.root.closed.Swap(true) {
-			return ErrTxClosed
-		}
-		if s.root.poisoned.Load() {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txCleanupTimeout)
-			defer cancel()
-			_ = s.session.Rollback(cleanCtx)
-			return ErrTxAborted
-		}
-		if s.root.rollbackOnly.Load() {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txCleanupTimeout)
-			defer cancel()
-			_ = s.session.Rollback(cleanCtx)
-			return ErrTxRollbackOnly
-		}
-	}
-	hCtx, after := runTxHooks(ctx, s.client, OpTxCommit, "")
-	err := normalizeTxEndErr(ctx, s.session.Commit(hCtx))
-	after(HookResult{Err: err})
-	return err
+
+type savepointTxSession struct {
+	client  *Client
+	session *ir.Session
+	name    string
+	ex      Executor
+	done    bool
 }
-func (s *hookedTxSession) Rollback(ctx context.Context) error {
-	if ctx == nil {
-		return errNilContext
+
+func (s *savepointTxSession) ExecContext(ctx context.Context, query string, args ...any) (Result, error) {
+	return s.ex.ExecContext(ctx, query, args...)
+}
+
+func (s *savepointTxSession) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
+	return s.ex.QueryContext(ctx, query, args...)
+}
+
+func (s *savepointTxSession) Commit(ctx context.Context) error {
+	if s.done {
+		return ErrTxClosed
 	}
-	if s.root != nil {
-		if err := s.root.acquire(); err != nil {
-			return err
-		}
-		defer s.root.release()
-		if s.root.closed.Swap(true) {
-			return ErrTxClosed
-		}
-	}
-	hCtx, after := runTxHooks(ctx, s.client, OpTxRollback, "")
-	err := normalizeTxEndErr(ctx, s.session.Rollback(hCtx))
-	after(HookResult{Err: err})
+	s.done = true
+	_, err := s.ex.ExecContext(ctx, "RELEASE SAVEPOINT "+s.name)
+	s.client.mergeSavepointLevel(s.session, s.name)
 	return err
 }
 
-// TxFinished reports whether Commit or Rollback has been called on this session.
-func (s *hookedTxSession) TxFinished() bool {
+func (s *savepointTxSession) Rollback(ctx context.Context) error {
+	if s.done {
+		return nil
+	}
+	s.done = true
+	_, err := s.ex.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+s.name)
+	s.client.dropSavepointLevel(ctx, s.session, s.name)
+	return err
+}
+
+// Savepoint runs fn between SAVEPOINT and RELEASE SAVEPOINT; an error rolls back to the savepoint.
+func (c *Client) Savepoint(ctx context.Context, fn func(ctx context.Context) error) error {
+	s := c.session(ctx)
 	if s == nil {
-		return true
+		return ErrNoActiveTx
 	}
-	if s.root != nil && s.root.closed.Load() {
-		return true
-	}
-	fin, ok := s.session.(interface{ TxFinished() bool })
-	return ok && fin.TxFinished()
+	return c.savepointInternal(ctx, s, true, fn)
 }
 
-// InTx reports whether queries on this client use an active, open transaction in ctx.
+func (c *Client) savepointInternal(ctx context.Context, s *ir.Session, explicit bool, fn func(ctx context.Context) error) error {
+	if err := s.Shared.Lost(); err != nil && s.State != ir.TxClosed {
+		return fmt.Errorf("%w: %w", ErrTxLost, err)
+	}
+	if s.State == ir.TxClosed {
+		return ErrTxClosed
+	}
+	if s.State == ir.TxAborted {
+		return fmt.Errorf("%w: %w", ErrTxAborted, s.Err)
+	}
+	if s.State == ir.TxRollbackOnly {
+		return fmt.Errorf("%w: %w", ErrTxRollbackOnly, s.Err)
+	}
+	ex, ok := s.Exec.(Executor)
+	if !ok {
+		return ErrNoExecutor
+	}
+	spName := s.Shared.NextSavepoint()
+	hctx, finish := c.beginHooks(ctx, OpSavepoint, &Rendered{SQL: "SAVEPOINT " + spName}, true, false)
+	if _, err := ex.ExecContext(hctx, "SAVEPOINT "+spName); err != nil {
+		c.handleTxErr(hctx, s, err)
+		finish(HookResult{Err: err})
+		return err
+	}
+	finish(HookResult{})
+
+	s.Mu.Lock()
+	s.Levels = append(s.Levels, ir.Level{Name: spName, ExplicitSavepoint: explicit})
+	s.Mu.Unlock()
+
+	var fnErr error
+	panicked := true
+	func() {
+		defer func() {
+			if panicked {
+				c.rollbackSavepoint(ctx, s, ex, spName)
+			}
+		}()
+		fnErr = fn(ctx)
+		panicked = false
+	}()
+	if panicked {
+		return nil
+	}
+
+	if lostErr := s.Shared.Lost(); lostErr != nil {
+		if fnErr != nil {
+			return fmt.Errorf("%w: %w", ErrTxLost, fnErr)
+		}
+		return fmt.Errorf("%w: %w", ErrTxLost, lostErr)
+	}
+	// PG 40001 / 40P01 aborts the entire transaction even inside a savepoint.
+	if s.State == ir.TxAborted {
+		if de, ok := AsDBError(s.Err); ok && c.dialect.DB == ir.PostgreSQL && (de.Code == "40001" || de.Code == "40P01") {
+			c.dropSavepointLevel(ctx, s, spName)
+			if fnErr != nil {
+				return fnErr
+			}
+			return fmt.Errorf("%w: %w", ErrTxAborted, s.Err)
+		}
+	}
+	if fnErr != nil || s.State == ir.TxAborted || s.State == ir.TxRollbackOnly {
+		c.rollbackSavepoint(ctx, s, ex, spName)
+		s.Mu.Lock()
+		if s.State == ir.TxAborted || s.State == ir.TxRollbackOnly {
+			s.State = ir.TxActive
+			s.Err = nil
+		}
+		s.Mu.Unlock()
+		return fnErr
+	}
+	if _, err := ex.ExecContext(ctx, "RELEASE SAVEPOINT "+spName); err != nil {
+		c.handleTxErr(ctx, s, err)
+		return err
+	}
+	c.mergeSavepointLevel(s, spName)
+	return nil
+}
+
+func (c *Client) rollbackSavepoint(ctx context.Context, s *ir.Session, ex Executor, spName string) {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = ex.ExecContext(rbCtx, "ROLLBACK TO SAVEPOINT "+spName)
+	c.dropSavepointLevel(rbCtx, s, spName)
+	// Release savepoint on SQLite/PG to avoid stack accumulation after rollback-to.
+	if c.dialect.DB != ir.MySQL {
+		_, _ = ex.ExecContext(rbCtx, "RELEASE SAVEPOINT "+spName)
+	}
+}
+
+func (c *Client) mergeSavepointLevel(s *ir.Session, spName string) {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	if len(s.Levels) < 2 {
+		return
+	}
+	top := s.Levels[len(s.Levels)-1]
+	if top.Name != spName {
+		return
+	}
+	s.Levels = s.Levels[:len(s.Levels)-1]
+	parent := &s.Levels[len(s.Levels)-1]
+	parent.AfterCommit = append(parent.AfterCommit, top.AfterCommit...)
+	parent.TempTables = append(parent.TempTables, top.TempTables...)
+}
+
+func (c *Client) dropSavepointLevel(ctx context.Context, s *ir.Session, spName string) {
+	s.Mu.Lock()
+	var temps []*ir.Rel
+	if len(s.Levels) >= 2 && s.Levels[len(s.Levels)-1].Name == spName {
+		top := s.Levels[len(s.Levels)-1]
+		temps = top.TempTables
+		s.Levels = s.Levels[:len(s.Levels)-1]
+	}
+	s.Mu.Unlock()
+	if len(temps) > 0 && (c.dialect.DB == ir.MySQL || c.dialect.DB == ir.SQLite) {
+		if ex, ok := s.Exec.(Executor); ok {
+			for _, rel := range temps {
+				_, _ = ex.ExecContext(ctx, `DROP TABLE IF EXISTS "`+strings.ReplaceAll(rel.ID.Name, `"`, `""`)+`"`)
+			}
+		}
+	}
+}
+
+// handleTxErr updates TxShared / Session state according to the 5-state machine after a statement or query fails inside a tx.
+func (c *Client) handleTxErr(ctx context.Context, s *ir.Session, err error) {
+	if s == nil || err == nil {
+		return
+	}
+	// Context cancellation on PG / MySQL leaves server-side tx state indeterminate -> lost.
+	if ctx.Err() != nil && (c.dialect.DB == ir.PostgreSQL || c.dialect.DB == ir.MySQL) {
+		s.Shared.Lose(err)
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if c.dialect.DB == ir.PostgreSQL || c.dialect.DB == ir.MySQL {
+			s.Shared.Lose(err)
+			return
+		}
+	}
+	de, hasDB := AsDBError(err)
+	if hasDB && de.Kind == ConnectionLost {
+		s.Shared.Lose(err)
+		return
+	}
+
+	switch c.dialect.DB {
+	case ir.PostgreSQL:
+		if hasDB && (de.Code == "40001" || de.Code == "40P01" || de.Code == "25P02") {
+			s.Mu.Lock()
+			if s.State == ir.TxActive || s.State == ir.TxRollbackOnly {
+				s.State = ir.TxAborted
+				s.Err = err
+			}
+			s.Mu.Unlock()
+		}
+	case ir.MySQL:
+		if !hasDB {
+			return
+		}
+		switch de.Code {
+		case "1213", "1206":
+			s.Shared.Lose(err)
+		case "1205":
+			if c.mysqlRollsBackOnTimeout(ctx, s) {
+				s.Shared.Lose(err)
+			}
+		}
+	case ir.SQLite:
+		if hasDB {
+			pc := driverr.SQLitePrimaryCode(err)
+			if pc == 5 || pc == 517 {
+				return
+			}
+		}
+		c.probeSQLiteTxAlive(ctx, s, err)
+	}
+}
+
+func (c *Client) mysqlRollsBackOnTimeout(ctx context.Context, s *ir.Session) bool {
+	if c.family != nil {
+		if v, ok := mysqlRollbackOnTimeoutCache.Load(c.family); ok {
+			return v.(bool)
+		}
+	}
+	ex, ok := s.Exec.(Executor)
+	if !ok {
+		return true
+	}
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	rows, err := ex.QueryContext(probeCtx, "SELECT @@innodb_rollback_on_timeout")
+	if err != nil {
+		return true // conservative: treat as lost if probe fails
+	}
+	defer func() { _ = rows.Close() }()
+	rollbackOn := true
+	if rows.Next() {
+		var rs rawScanner
+		if err := rows.Scan(&rs); err == nil {
+			if b, err := parseDriverBool(rs.val); err == nil {
+				rollbackOn = b
+			}
+		}
+	}
+	if c.family != nil {
+		mysqlRollbackOnTimeoutCache.Store(c.family, rollbackOn)
+	}
+	return rollbackOn
+}
+
+func (c *Client) probeSQLiteTxAlive(ctx context.Context, s *ir.Session, origErr error) {
+	ex, ok := s.Exec.(Executor)
+	if !ok {
+		s.Shared.Lose(origErr)
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	hctx, finish := c.beginHooks(probeCtx, OpTxBegin, &Rendered{SQL: "BEGIN"}, true, false)
+	_, err := ex.ExecContext(hctx, "BEGIN")
+	if err == nil {
+		// BEGIN succeeded => SQLite had already rolled back the previous transaction!
+		finish(HookResult{})
+		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer rbCancel()
+		_, _ = ex.ExecContext(rbCtx, "ROLLBACK")
+		s.Shared.Lose(origErr)
+		return
+	}
+	if _, ok := AsDBError(err); ok && driverr.SQLitePrimaryCode(err) == 1 && strings.Contains(strings.ToLower(err.Error()), "cannot start a transaction within a transaction") {
+		finish(HookResult{Err: err, Expected: true})
+		return
+	}
+	finish(HookResult{Err: err})
+	s.Shared.Lose(origErr)
+}
+
+// InTx reports whether ctx carries a transaction of this client, or the client was made for one.
 func (c *Client) InTx(ctx context.Context) bool {
-	if c == nil {
-		return false
-	}
-	root := c.resolveTxRoot(ctx)
-	return root != nil && !root.isClosed()
+	s := c.session(ctx)
+	return s != nil && s.State != ir.TxClosed
 }
 
-func (c *Client) txHookInfo(op OperationKind, sql string) *HookInfo {
-	info := &HookInfo{Operation: op, Schema: c.schemaOverride, SQL: sql, InTx: true}
-	if c.dialect != nil {
-		info.Dialect = c.dialect.Name()
+// RequireTx returns ErrNoActiveTx, ErrTxClosed, ErrTxAborted or ErrTxLost when ctx carries no usable
+// transaction of this client.
+func (c *Client) RequireTx(ctx context.Context) error {
+	s := c.session(ctx)
+	if s == nil {
+		return ErrNoActiveTx
 	}
-	return info
+	if err := s.Shared.Lost(); err != nil && s.State != ir.TxClosed {
+		return fmt.Errorf("%w: %w", ErrTxLost, err)
+	}
+	switch s.State {
+	case ir.TxClosed:
+		return ErrTxClosed
+	case ir.TxAborted:
+		return fmt.Errorf("%w: %w", ErrTxAborted, s.Err)
+	}
+	return nil
 }
+
+// DetachTx returns a context without the transaction.
+func DetachTx(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sessionKey{}, (*ir.Session)(nil))
+}
+
+// TxSessionFrom returns the driver's transaction of this client in ctx. Driver adapters build their own TxFrom on
+// it; deform still ends the transaction. On MySQL and SQLite code that is handed the transaction runs inside
+// db.Savepoint only (checked via ir.Level.ExplicitSavepoint, not len(Levels), so deformtest.Tx does not falsely pass).
+func (c *Client) TxSessionFrom(ctx context.Context) (TxSession, bool) {
+	s := c.session(ctx)
+	if s == nil {
+		return nil, false
+	}
+	if c.dialect.DB == ir.MySQL || c.dialect.DB == ir.SQLite {
+		s.Mu.Lock()
+		explicit := len(s.Levels) > 0 && s.Levels[len(s.Levels)-1].ExplicitSavepoint
+		s.Mu.Unlock()
+		if !explicit {
+			return nil, false
+		}
+	}
+	tx, ok := s.Exec.(TxSession)
+	return tx, ok
+}
+
+// SQLTxFrom returns the *sql.Tx of this client in ctx for another library; deform still ends the transaction.
+// There is none when the BEGIN was sent as text, as for lite.WithImmediate and my.WithConsistentSnapshot.
+func (c *Client) SQLTxFrom(ctx context.Context) (*sql.Tx, bool) {
+	s, _ := c.TxSessionFrom(ctx)
+	tx, ok := s.(*stdTx)
+	if !ok {
+		return nil, false
+	}
+	return tx.tx, true
+}
+
+// AfterCommit runs fn after the outermost COMMIT of this client succeeds; a rollback, also one to a savepoint
+// around the call, drops it. Without a usable transaction it returns the error of RequireTx and fn never runs.
+// A transaction begun by deform's BeginTx and re-wrapped with WrapSQLTx shares the original session and keeps
+// AfterCommit usable; only a transaction begun outside deform (adopted) returns ErrNoActiveTx, because deform does not
+// see its COMMIT.
+func (c *Client) AfterCommit(ctx context.Context, fn func(ctx context.Context) error) error {
+	if err := c.RequireTx(ctx); err != nil {
+		return err
+	}
+	if c.adopted != nil {
+		return fmt.Errorf("%w: the caller commits this one (AfterCommit); run the function after your own Commit", ErrNoActiveTx)
+	}
+	s := c.session(ctx)
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	last := &s.Levels[len(s.Levels)-1]
+	last.AfterCommit = append(last.AfterCommit, fn)
+	return nil
+}
+
+// TxOption configures BEGIN.
+type TxOption func(*TxOptions)
+
+// WithIsolation writes the isolation level of the transaction.
+func WithIsolation(level sql.IsolationLevel) TxOption {
+	return func(o *TxOptions) { o.Isolation = level }
+}
+
+// WithReadOnly makes the transaction READ ONLY.
+func WithReadOnly() TxOption { return func(o *TxOptions) { o.ReadOnly = true } }
+
+// TxOptions is what an executor receives to begin a transaction.
+type TxOptions struct {
+	Isolation sql.IsolationLevel
+	ReadOnly  bool
+
+	phrases []ir.Clause // for the BEGIN itself, sent as text on a connection from ConnAcquirer
+	then    []*ir.Stmt  // sent right after BEGIN
+}
+
+// IRPhrase adds a phrase to BEGIN, for options of one database.
+func (o *TxOptions) IRPhrase(c ir.OpaqueClause) { o.phrases = append(o.phrases, ir.OpenClause(c)) }
+
+// IRThen adds a statement that runs right after BEGIN, for options of one database.
+func (o *TxOptions) IRThen(s ir.OpaqueStmt) { o.then = append(o.then, ir.OpenStmt(s)) }

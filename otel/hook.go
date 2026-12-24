@@ -162,7 +162,7 @@ func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Conte
 		end := time.Now()
 		defer span.End(trace.WithTimestamp(end))
 		metricAttrs := attrs
-		if res.Err != nil && !(h.ignoreErrNoRows && errors.Is(res.Err, deform.ErrNoRows)) {
+		if res.Err != nil && !res.Expected && !(h.ignoreErrNoRows && errors.Is(res.Err, deform.ErrNoRows)) {
 			span.RecordError(res.Err)
 			span.SetStatus(codes.Error, res.Err.Error())
 			metricAttrs = append(metricAttrs, attribute.String("error.type", unwrapErrorType(res.Err)))

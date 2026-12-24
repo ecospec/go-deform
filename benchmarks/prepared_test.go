@@ -8,6 +8,7 @@ import (
 
 	"github.com/ecospec/go-deform"
 	dpostgres "github.com/ecospec/go-deform/dialect/postgres"
+	"github.com/ecospec/go-deform/fn"
 	"github.com/jmoiron/sqlx"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -177,37 +178,37 @@ func BenchmarkPreparedBind(b *testing.B) {
 		}).From(dUsers).Where(dUsers.ID.EqExpr(id.Value()), dUsers.Balance.Gt(100)).OrderBy(dUsers.ID.Desc()).Limit(20)
 	})
 	selComplex := deform.MustCompileSelect(func(minBal *deform.Params[int64]) *deform.SelectQuery[complexRow] {
-		total := deform.Sum(dOrders.Amount)
+		total := fn.Sum(dOrders.Amount)
 		return dq.Select(func(r *deform.Row) complexRow {
-			return complexRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Total: r.Get(total)}
-		}).From(dUsers).Join(dOrders, dOrders.UserID.EqCol(dUsers.ID)).
-			Where(dOrders.Status.Eq("paid"), dUsers.Balance.GtExpr(minBal.Value()), dUsers.DeptID.In(depts...)).
+			return complexRow{ID: r.Get(dUsers.ID), Name: r.Get(dUsers.Name), Total: r.Get(total.NotNull())}
+		}).From(dUsers).Join(dOrders, dOrders.UserID.EqExpr(dUsers.ID)).
+			Where(dOrders.Status.Eq("paid"), dUsers.Balance.GtExpr(minBal.Value()), dUsers.DeptID.In(depts)).
 			GroupBy(dUsers.ID, dUsers.Name).Having(total.Gt(1000)).OrderBy(total.Desc()).Limit(10).Offset(20)
 	})
-	ins := deform.MustCompileExec(func(deptID *deform.Params[int64]) deform.ExecQuery {
+	ins := deform.MustCompileExec(func(deptID *deform.Params[int64]) deform.Statement {
 		return dq.Insert(dUsers).SetExpr(dUsers.DeptID, deptID.Value()).Set(dUsers.Name, "alice").Set(dUsers.Balance, 100)
 	})
-	upd := deform.MustCompileExec(func(val *deform.Params[int64]) deform.ExecQuery {
+	upd := deform.MustCompileExec(func(val *deform.Params[int64]) deform.Statement {
 		v := val.Value()
 		return dq.Update(dUsers).Set(dUsers.Name, "bob").SetExpr(dUsers.Balance, v).Where(dUsers.ID.EqExpr(v))
 	})
 
 	for _, tc := range []struct {
 		shape string
-		bind  func(int64) (string, []any)
+		bind  func(int64) (string, []any, error)
 	}{
-		{"SelectSimple", selSimple.Bind},
-		{"SelectComplex", selComplex.Bind},
-		{"Insert", ins.Bind},
-		{"Update", upd.Bind},
+		{"SelectSimple", selSimple.ToSQL},
+		{"SelectComplex", selComplex.ToSQL},
+		{"Insert", ins.ToSQL},
+		{"Update", upd.ToSQL},
 	} {
 		b.Run("shape="+tc.shape+"/lib=deform", func(b *testing.B) {
 			b.ReportAllocs()
 			var i int64
 			for b.Loop() {
 				i++
-				if s, a := tc.bind(i + 1000); s == "" || len(a) == 0 {
-					b.Fatal("empty SQL or args")
+				if s, a, err := tc.bind(i + 1000); err != nil || s == "" || len(a) == 0 {
+					b.Fatalf("empty SQL/args or err: %v", err)
 				}
 			}
 		})

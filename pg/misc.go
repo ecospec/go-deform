@@ -1,365 +1,218 @@
 package pg
 
 import (
-	"fmt"
-	"slices"
 	"time"
 
 	"github.com/ecospec/go-deform"
-	"github.com/ecospec/go-deform/internal/ast"
+	"github.com/ecospec/go-deform/internal/build"
 )
 
-// ---------------------------------------------------------------------------
-// Conditional & Null Helpers
-// ---------------------------------------------------------------------------
-
+// Greatest writes GREATEST(exprs).
 func Greatest[V any](exprs ...deform.Expr[V]) deform.ScalarExpr[V] {
-	if len(exprs) == 0 {
-		return errorExpr[V](fmt.Errorf("pg: Greatest requires at least one expression"))
-	}
-	return funcExpr[V]("GREATEST", unwrapExprs(exprs)...)
+	return deform.ExprFromNode[V](db.Call("GREATEST", build.List(exprs)))
 }
 
+// Least writes LEAST(exprs).
 func Least[V any](exprs ...deform.Expr[V]) deform.ScalarExpr[V] {
-	if len(exprs) == 0 {
-		return errorExpr[V](fmt.Errorf("pg: Least requires at least one expression"))
-	}
-	return funcExpr[V]("LEAST", unwrapExprs(exprs)...)
+	return deform.ExprFromNode[V](db.Call("LEAST", build.List(exprs)))
 }
 
-type simpleCaseBranch struct {
-	when ast.Node
-	then ast.Node
-}
-
-// SimpleCaseBuilder builds an immutable PostgreSQL simple CASE expr WHEN ... THEN ... END expression.
-type SimpleCaseBuilder[S, V any] struct {
-	subject  ast.Node
-	branches []simpleCaseBranch
-	err      error
-}
-
-// SimpleCase starts a strongly typed simple CASE <subject> WHEN <val> THEN <then> ... END expression.
-func SimpleCase[S, V any](subject deform.Expr[S]) *SimpleCaseBuilder[S, V] {
-	return &SimpleCaseBuilder[S, V]{subject: unwrapExpr(subject)}
-}
-
-func (b *SimpleCaseBuilder[S, V]) When(val S, then deform.Expr[V]) *SimpleCaseBuilder[S, V] {
-	if b == nil {
-		return &SimpleCaseBuilder[S, V]{err: errNilNode}
-	}
-	if b.err != nil {
-		return &SimpleCaseBuilder[S, V]{err: b.err}
-	}
-	cloned := slices.Clone(b.branches)
-	cloned = append(cloned, simpleCaseBranch{when: valNode(val), then: unwrapExpr(then)})
-	return &SimpleCaseBuilder[S, V]{subject: b.subject, branches: cloned}
-}
-
-func (b *SimpleCaseBuilder[S, V]) WhenExpr(val deform.Expr[S], then deform.Expr[V]) *SimpleCaseBuilder[S, V] {
-	if b == nil {
-		return &SimpleCaseBuilder[S, V]{err: errNilNode}
-	}
-	if b.err != nil {
-		return &SimpleCaseBuilder[S, V]{err: b.err}
-	}
-	cloned := slices.Clone(b.branches)
-	cloned = append(cloned, simpleCaseBranch{when: unwrapExpr(val), then: unwrapExpr(then)})
-	return &SimpleCaseBuilder[S, V]{subject: b.subject, branches: cloned}
-}
-
-func (b *SimpleCaseBuilder[S, V]) Else(expr deform.Expr[V]) deform.ScalarExpr[V] {
-	if b == nil {
-		return errorExpr[V](errNilNode)
-	}
-	if b.err != nil {
-		return errorExpr[V](b.err)
-	}
-	return b.finish(unwrapExpr(expr))
-}
-
-func (b *SimpleCaseBuilder[S, V]) End() deform.ScalarExpr[V] {
-	if b == nil {
-		return errorExpr[V](errNilNode)
-	}
-	if b.err != nil {
-		return errorExpr[V](b.err)
-	}
-	return b.finish(nil)
-}
-
-func (b *SimpleCaseBuilder[S, V]) finish(otherwise ast.Node) deform.ScalarExpr[V] {
-	if len(b.branches) == 0 {
-		return errorExpr[V](fmt.Errorf("pg: SimpleCase requires at least one WHEN branch"))
-	}
-	children := make([]ast.Node, 0, 1+2*len(b.branches)+1)
-	children = append(children, b.subject)
-	for _, br := range b.branches {
-		children = append(children, br.when, br.then)
-	}
-	if otherwise != nil {
-		children = append(children, otherwise)
-	}
-	branches := slices.Clone(b.branches)
-	subj := b.subject
-	return deform.ExprFromNode[V](&customASTNode{
-		kind:         "simple_case",
-		key:          len(branches),
-		children:     children,
-		operandParen: false,
-		appendFn: func(w *ast.Writer) error {
-			w.WriteString("CASE ")
-			if err := appendNode(w, subj); err != nil {
-				return err
-			}
-			for _, br := range branches {
-				w.WriteString(" WHEN ")
-				if err := appendNode(w, br.when); err != nil {
-					return err
-				}
-				w.WriteString(" THEN ")
-				if err := appendNode(w, br.then); err != nil {
-					return err
-				}
-			}
-			if otherwise != nil {
-				w.WriteString(" ELSE ")
-				if err := appendNode(w, otherwise); err != nil {
-					return err
-				}
-			}
-			w.WriteString(" END")
-			return nil
-		},
-	})
-}
-
-// ---------------------------------------------------------------------------
-// UUID Functions (PG17 & PG18)
-// ---------------------------------------------------------------------------
-
+// GenRandomUUID writes GEN_RANDOM_UUID().
 func GenRandomUUID() deform.ScalarExpr[UUID] {
-	return funcExpr[UUID]("GEN_RANDOM_UUID")
+	return deform.ExprFromNode[UUID](db.Call("GEN_RANDOM_UUID"))
 }
 
-// UUIDv4 emits UUIDV4() (PostgreSQL 18+).
+// UUIDv4 writes UUIDV4() (PostgreSQL 18+).
 func UUIDv4() deform.ScalarExpr[UUID] {
-	return funcExpr[UUID]("UUIDV4")
+	return deform.ExprFromNode[UUID](build.Since(18, db.Call("UUIDV4")))
 }
 
-// UUIDv7 emits UUIDV7() (PostgreSQL 18+).
+// UUIDv7 writes UUIDV7() (PostgreSQL 18+).
 func UUIDv7() deform.ScalarExpr[UUID] {
-	return funcExpr[UUID]("UUIDV7")
+	return deform.ExprFromNode[UUID](build.Since(18, db.Call("UUIDV7")))
 }
 
-// UUIDv7Shift emits UUIDV7(shift) (PostgreSQL 18+).
+// UUIDv7Shift writes UUIDV7(shift) (PostgreSQL 18+).
 func UUIDv7Shift(shift deform.Expr[Interval]) deform.ScalarExpr[UUID] {
-	return funcExpr[UUID]("UUIDV7", unwrapExpr(shift))
+	return deform.ExprFromNode[UUID](build.Since(18, db.Call("UUIDV7", shift)))
 }
 
-// UUIDExtractTimestamp emits UUID_EXTRACT_TIMESTAMP(u) (PostgreSQL 17+).
+// UUIDExtractTimestamp writes UUID_EXTRACT_TIMESTAMP(u) (PostgreSQL 17+).
 func UUIDExtractTimestamp(u deform.Expr[UUID]) deform.ScalarExpr[time.Time] {
-	return funcExpr[time.Time]("UUID_EXTRACT_TIMESTAMP", unwrapExpr(u))
+	return deform.ExprFromNode[time.Time](build.Nullable(db.Call("UUID_EXTRACT_TIMESTAMP", u)))
 }
 
-// UUIDExtractVersion emits UUID_EXTRACT_VERSION(u) (PostgreSQL 17+).
+// UUIDExtractVersion writes UUID_EXTRACT_VERSION(u) (PostgreSQL 17+).
 func UUIDExtractVersion(u deform.Expr[UUID]) deform.ScalarExpr[int64] {
-	return funcExpr[int64]("UUID_EXTRACT_VERSION", unwrapExpr(u))
+	return deform.ExprFromNode[int64](build.Nullable(db.Call("UUID_EXTRACT_VERSION", u)))
 }
 
-// ---------------------------------------------------------------------------
-// Type / Formatting / System Functions
-// ---------------------------------------------------------------------------
-
+// ToChar writes TO_CHAR(expr, format).
 func ToChar(expr deform.Node, format deform.Expr[string]) deform.ScalarExpr[string] {
-	return funcExpr[string]("TO_CHAR", sanitizeASTNode(expr), unwrapExpr(format))
+	return deform.ExprFromNode[string](db.Call("TO_CHAR", expr, format))
 }
 
+// ToDate writes TO_DATE(text, format).
 func ToDate(text, format deform.Expr[string]) deform.ScalarExpr[Date] {
-	return funcExpr[Date]("TO_DATE", unwrapExpr(text), unwrapExpr(format))
+	return deform.ExprFromNode[Date](db.Call("TO_DATE", text, format))
 }
 
+// ToNumber writes TO_NUMBER(text, format).
 func ToNumber(text, format deform.Expr[string]) deform.ScalarExpr[Numeric] {
-	return funcExpr[Numeric]("TO_NUMBER", unwrapExpr(text), unwrapExpr(format))
+	return deform.ExprFromNode[Numeric](db.Call("TO_NUMBER", text, format))
 }
 
-// ToBin emits TO_BIN(n) (PostgreSQL 17+).
+// ToBin writes TO_BIN(n) (PostgreSQL 17+).
 func ToBin[V any](n deform.Expr[V]) deform.ScalarExpr[string] {
-	return funcExpr[string]("TO_BIN", unwrapExpr(n))
+	return deform.ExprFromNode[string](db.Call("TO_BIN", n))
 }
 
-// ToOct emits TO_OCT(n) (PostgreSQL 17+).
+// ToOct writes TO_OCT(n) (PostgreSQL 17+).
 func ToOct[V any](n deform.Expr[V]) deform.ScalarExpr[string] {
-	return funcExpr[string]("TO_OCT", unwrapExpr(n))
+	return deform.ExprFromNode[string](db.Call("TO_OCT", n))
 }
 
+// PGTypeOf writes PG_TYPEOF(expr).
 func PGTypeOf(expr deform.Node) deform.ScalarExpr[string] {
-	return funcExpr[string]("PG_TYPEOF", sanitizeASTNode(expr))
+	return deform.ExprFromNode[string](db.Call("PG_TYPEOF", expr))
 }
 
+// CurrentDatabase writes CURRENT_DATABASE().
 func CurrentDatabase() deform.ScalarExpr[string] {
-	return funcExpr[string]("CURRENT_DATABASE")
+	return deform.ExprFromNode[string](db.Call("CURRENT_DATABASE"))
 }
 
+// CurrentSchema writes CURRENT_SCHEMA().
 func CurrentSchema() deform.ScalarExpr[string] {
-	return funcExpr[string]("CURRENT_SCHEMA")
+	return deform.ExprFromNode[string](db.Call("CURRENT_SCHEMA"))
 }
 
+// CurrentUser writes CURRENT_USER.
 func CurrentUser() deform.ScalarExpr[string] {
-	return deform.ExprFromNode[string](litSQLNode("CURRENT_USER"))
+	return deform.ExprFromNode[string](db.Keyword("CURRENT_USER"))
 }
 
+// SessionUser writes SESSION_USER.
 func SessionUser() deform.ScalarExpr[string] {
-	return deform.ExprFromNode[string](litSQLNode("SESSION_USER"))
+	return deform.ExprFromNode[string](db.Keyword("SESSION_USER"))
 }
 
+// Version writes VERSION().
 func Version() deform.ScalarExpr[string] {
-	return funcExpr[string]("VERSION")
+	return deform.ExprFromNode[string](db.Call("VERSION"))
 }
 
+// NumNonnulls writes NUM_NONNULLS(exprs).
 func NumNonnulls(exprs ...deform.Node) deform.ScalarExpr[int64] {
-	if len(exprs) == 0 {
-		return errorExpr[int64](fmt.Errorf("pg: NumNonnulls requires at least one expression"))
-	}
-	return funcExpr[int64]("NUM_NONNULLS", exprs...)
+	return deform.ExprFromNode[int64](db.Call("NUM_NONNULLS", build.List(exprs)))
 }
 
+// NumNulls writes NUM_NULLS(exprs).
 func NumNulls(exprs ...deform.Node) deform.ScalarExpr[int64] {
-	if len(exprs) == 0 {
-		return errorExpr[int64](fmt.Errorf("pg: NumNulls requires at least one expression"))
-	}
-	return funcExpr[int64]("NUM_NULLS", exprs...)
+	return deform.ExprFromNode[int64](db.Call("NUM_NULLS", build.List(exprs)))
 }
 
-// MergeAction emits MERGE_ACTION() for use in MERGE ... RETURNING (PostgreSQL 17+).
+// MergeAction writes MERGE_ACTION() for use in MERGE ... RETURNING (PostgreSQL 17+).
 func MergeAction() deform.ScalarExpr[string] {
-	return funcExpr[string]("MERGE_ACTION")
+	return deform.ExprFromNode[string](db.Call("MERGE_ACTION"))
 }
 
-// ---------------------------------------------------------------------------
-// Binary / Bit / Crypto Functions (PG17 & PG18)
-// ---------------------------------------------------------------------------
-
+// Encode writes ENCODE(data, format).
 func Encode(data deform.Expr[[]byte], format deform.Expr[string]) deform.ScalarExpr[string] {
-	return funcExpr[string]("ENCODE", unwrapExpr(data), unwrapExpr(format))
+	return deform.ExprFromNode[string](db.Call("ENCODE", data, format))
 }
 
+// Decode writes DECODE(data, format).
 func Decode(data, format deform.Expr[string]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("DECODE", unwrapExpr(data), unwrapExpr(format))
+	return deform.ExprFromNode[[]byte](db.Call("DECODE", data, format))
 }
 
+// Convert writes CONVERT(data, srcEncoding, destEncoding).
 func Convert(data deform.Expr[[]byte], srcEncoding, destEncoding deform.Expr[string]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("CONVERT", unwrapExpr(data), unwrapExpr(srcEncoding), unwrapExpr(destEncoding))
+	return deform.ExprFromNode[[]byte](db.Call("CONVERT", data, srcEncoding, destEncoding))
 }
 
+// ConvertFrom writes CONVERT_FROM(data, srcEncoding).
 func ConvertFrom(data deform.Expr[[]byte], srcEncoding deform.Expr[string]) deform.ScalarExpr[string] {
-	return funcExpr[string]("CONVERT_FROM", unwrapExpr(data), unwrapExpr(srcEncoding))
+	return deform.ExprFromNode[string](db.Call("CONVERT_FROM", data, srcEncoding))
 }
 
+// ConvertTo writes CONVERT_TO(str, destEncoding).
 func ConvertTo(str, destEncoding deform.Expr[string]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("CONVERT_TO", unwrapExpr(str), unwrapExpr(destEncoding))
+	return deform.ExprFromNode[[]byte](db.Call("CONVERT_TO", str, destEncoding))
 }
 
+// MD5Bytes writes MD5(data).
 func MD5Bytes(data deform.Expr[[]byte]) deform.ScalarExpr[string] {
-	return funcExpr[string]("MD5", unwrapExpr(data))
+	return deform.ExprFromNode[string](db.Call("MD5", data))
 }
 
+// SHA224 writes SHA224(data).
 func SHA224(data deform.Expr[[]byte]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("SHA224", unwrapExpr(data))
+	return deform.ExprFromNode[[]byte](db.Call("SHA224", data))
 }
 
+// SHA256 writes SHA256(data).
 func SHA256(data deform.Expr[[]byte]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("SHA256", unwrapExpr(data))
+	return deform.ExprFromNode[[]byte](db.Call("SHA256", data))
 }
 
+// SHA384 writes SHA384(data).
 func SHA384(data deform.Expr[[]byte]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("SHA384", unwrapExpr(data))
+	return deform.ExprFromNode[[]byte](db.Call("SHA384", data))
 }
 
+// SHA512 writes SHA512(data).
 func SHA512(data deform.Expr[[]byte]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("SHA512", unwrapExpr(data))
+	return deform.ExprFromNode[[]byte](db.Call("SHA512", data))
 }
 
+// CRC32 writes CRC32(data).
 func CRC32(data deform.Expr[[]byte]) deform.ScalarExpr[int64] {
-	return funcExpr[int64]("CRC32", unwrapExpr(data))
+	return deform.ExprFromNode[int64](build.Since(18, db.Call("CRC32", data)))
 }
 
-// CRC32C emits CRC32C(data) (PostgreSQL 18+).
+// CRC32C writes CRC32C(data) (PostgreSQL 18+).
 func CRC32C(data deform.Expr[[]byte]) deform.ScalarExpr[int64] {
-	return funcExpr[int64]("CRC32C", unwrapExpr(data))
+	return deform.ExprFromNode[int64](build.Since(18, db.Call("CRC32C", data)))
 }
 
+// GetBit writes GET_BIT(data, offset).
 func GetBit(data deform.Node, offset deform.Node) deform.ScalarExpr[int64] {
-	return funcExpr[int64]("GET_BIT", sanitizeASTNode(data), sanitizeASTNode(offset))
+	return deform.ExprFromNode[int64](db.Call("GET_BIT", data, offset))
 }
 
+// SetBit writes SET_BIT(data, offset, newValue).
 func SetBit[V any](data deform.Expr[V], offset, newValue deform.Node) deform.ScalarExpr[V] {
-	return funcExpr[V]("SET_BIT", unwrapExpr(data), sanitizeASTNode(offset), sanitizeASTNode(newValue))
+	return deform.ExprFromNode[V](db.Call("SET_BIT", data, offset, newValue))
 }
 
+// GetByte writes GET_BYTE(data, offset).
 func GetByte(data deform.Expr[[]byte], offset deform.Node) deform.ScalarExpr[int64] {
-	return funcExpr[int64]("GET_BYTE", unwrapExpr(data), sanitizeASTNode(offset))
+	return deform.ExprFromNode[int64](db.Call("GET_BYTE", data, offset))
 }
 
+// SetByte writes SET_BYTE(data, offset, newValue).
 func SetByte(data deform.Expr[[]byte], offset, newValue deform.Node) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("SET_BYTE", unwrapExpr(data), sanitizeASTNode(offset), sanitizeASTNode(newValue))
+	return deform.ExprFromNode[[]byte](db.Call("SET_BYTE", data, offset, newValue))
 }
 
+// BitCount writes BIT_COUNT(data).
 func BitCount(data deform.Node) deform.ScalarExpr[int64] {
-	return funcExpr[int64]("BIT_COUNT", sanitizeASTNode(data))
+	return deform.ExprFromNode[int64](db.Call("BIT_COUNT", data))
 }
 
-// ReverseBytes emits REVERSE(data) on bytea (PostgreSQL 18+).
+// ReverseBytes writes REVERSE(data) on bytea (PostgreSQL 18+).
 func ReverseBytes(data deform.Expr[[]byte]) deform.ScalarExpr[[]byte] {
-	return funcExpr[[]byte]("REVERSE", unwrapExpr(data))
+	return deform.ExprFromNode[[]byte](build.Since(18, db.Call("REVERSE", data)))
 }
 
+// SubstrBytes writes SUBSTR(data, start, count).
 func SubstrBytes(data deform.Expr[[]byte], start deform.Node, count ...deform.Node) deform.ScalarExpr[[]byte] {
-	if len(count) > 1 {
-		return errorExpr[[]byte](fmt.Errorf("pg: SubstrBytes accepts at most 1 count argument"))
-	}
-	args := []ast.Node{unwrapExpr(data), sanitizeASTNode(start)}
-	if len(count) == 1 {
-		args = append(args, sanitizeASTNode(count[0]))
-	}
-	return funcExpr[[]byte]("SUBSTR", args...)
+	return deform.ExprFromNode[[]byte](db.Call("SUBSTR", data, start, build.List(count)))
 }
 
+// OverlayBytes writes OVERLAY(data, placing, from, count).
 func OverlayBytes(data, placing deform.Expr[[]byte], from deform.Node, count ...deform.Node) deform.ScalarExpr[[]byte] {
-	if len(count) > 1 {
-		return errorExpr[[]byte](fmt.Errorf("pg: OverlayBytes accepts at most 1 count argument"))
-	}
-	cd, cp, cf := unwrapExpr(data), unwrapExpr(placing), sanitizeASTNode(from)
-	children := []ast.Node{cd, cp, cf}
-	var ccnt ast.Node
-	if len(count) == 1 {
-		ccnt = sanitizeASTNode(count[0])
-		children = append(children, ccnt)
-	}
-	return deform.ExprFromNode[[]byte](&customASTNode{
-		kind:     "overlay_bytes",
-		children: children,
-		appendFn: func(w *ast.Writer) error {
-			w.WriteString("OVERLAY(")
-			if err := appendNode(w, cd); err != nil {
-				return err
-			}
-			w.WriteString(" PLACING ")
-			if err := appendNode(w, cp); err != nil {
-				return err
-			}
-			w.WriteString(" FROM ")
-			if err := appendNode(w, cf); err != nil {
-				return err
-			}
-			if ccnt != nil {
-				w.WriteString(" FOR ")
-				if err := appendNode(w, ccnt); err != nil {
-					return err
-				}
-			}
-			w.WriteByte(')')
-			return nil
-		},
-	})
+	return deform.ExprFromNode[[]byte](db.Syntax("OVERLAY", data, db.Keyword("PLACING"), placing, db.Keyword("FROM"), from, build.List(count)))
 }
