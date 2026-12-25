@@ -51,6 +51,10 @@ func MySQL() map[ir.FormID]*ir.Form {
 			{Text: "CASCADE", Go: "DropStmt.Cascade", Verdict: ir.Ignored, Instead: "drop the dependent objects yourself"},
 		}},
 		{ID: "ALTER TABLE", Place: noTx, Commits: true, Since: 804},
+		{ID: "ALTER TABLE ADD PARTITION", Place: noTx, Commits: true, Since: 804},
+		{ID: "ALTER TABLE DROP PARTITION", Place: noTx, Commits: true, Since: 804},
+		{ID: "ALTER TABLE TRUNCATE PARTITION", Place: noTx, Commits: true, Since: 804},
+		{ID: "ALTER TABLE REORGANIZE PARTITION", Place: noTx, Commits: true, Since: 804},
 		{ID: "RENAME TABLE", Place: noTx, Commits: true, Since: 804},
 		{ID: "CREATE INDEX", Place: noTx, Commits: true, Since: 804, Phrases: []ir.PhraseSpec{
 			{Text: "IF NOT EXISTS", Go: "CreateIndexStmt.IfNotExists", Verdict: ir.Unsupported, Instead: "use CreateAll(...).IfNotExists()"},

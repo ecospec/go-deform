@@ -170,14 +170,22 @@ func RegisterErrorClassifier(fn func(error) (DBError, bool)) {
 
 // AsDBError finds the database error inside err. An error that matches ErrAfterCommit has none: the
 // transaction is committed, so nothing may be retried or reported as a conflict.
+// When err was redacted because the statement carried a Secret, AsDBError preserves the classified
+// Kind, Code, Table, Constraint and Columns while replacing Message with the redacted summary so
+// secret values quoted by the server never leak through DBError.Message.
 func AsDBError(err error) (DBError, bool) {
 	if errors.Is(err, ErrAfterCommit) {
 		return DBError{}, false
 	}
+	var re *redactedError
+	isRedacted := errors.As(err, &re)
 	classifiers.RLock()
 	defer classifiers.RUnlock()
 	for _, fn := range classifiers.fns {
 		if e, ok := fn(err); ok {
+			if isRedacted && re != nil {
+				e.Message = re.msg
+			}
 			return e, true
 		}
 	}

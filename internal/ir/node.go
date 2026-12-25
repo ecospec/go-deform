@@ -154,11 +154,18 @@ func NewCall(dbs Databases, name string, null NullRule, args ...*Node) *Node {
 
 // Param builds a bound parameter.
 func Param(v any) *Node {
+	if e, ok := v.(Expr); ok {
+		if inner := Open(e.IRNode_wrapGoValueInVal()); inner != nil && inner.op == OpParam {
+			if sec, isSec := inner.val.(Secret); isSec {
+				return &Node{op: OpParam, kind: KindText, null: NullNever, dbs: AllDatabases, val: sec}
+			}
+		}
+	}
 	var k ValueKind
 	switch v.(type) {
 	case int, int64, int32, int16, int8, uint, uint64, uint32, uint16, uint8, float64, float32:
 		k = KindNumber
-	case string:
+	case string, Secret:
 		k = KindText
 	case bool:
 		k = KindBool

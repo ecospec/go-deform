@@ -42,26 +42,13 @@ func (r *renderer) renderNode(n *ir.Node) {
 	}
 
 	// AD-04: PG $n scoped replay lookup for self-typed expressions in SELECT/GROUP BY/DISTINCT ON/ORDER BY.
+	// Placeholder reuse itself happens at the single addParam chokepoint so casts (e.g. COALESCE/Comparison) stay AST-identical.
 	if r.db == ir.PostgreSQL && len(r.replayFrames) > 0 && n.Op() != ir.OpSubquery {
 		f := r.replayFrames[len(r.replayFrames)-1]
 		if f.reused == nil && f.active == nil {
 			if _, _, finish := r.tryBeginReplay(n); finish != nil {
 				defer finish()
 			}
-		}
-	}
-
-	// If currently replaying a previously numbered PG term, emit the recorded placeholder instead of allocating new $n.
-	if r.db == ir.PostgreSQL && len(r.replayFrames) > 0 {
-		f := r.replayFrames[len(r.replayFrames)-1]
-		if f.reused != nil && (n.Op() == ir.OpParam) {
-			if f.pos < len(f.reused) {
-				r.writePlaceholder(f.reused[f.pos])
-				f.pos++
-				return
-			}
-			r.fail(ErrShape, "internal parameter replay overflow")
-			return
 		}
 	}
 
@@ -198,6 +185,9 @@ func (r *renderer) renderNode(n *ir.Node) {
 		r.renderNode(n.X())
 		r.w(" IGNORE NULLS")
 	case ir.OpRespectNulls:
+		if r.db == ir.PostgreSQL && !r.checkSince(19, "RESPECT NULLS") {
+			return
+		}
 		r.renderNode(n.X())
 		r.w(" RESPECT NULLS")
 	case ir.OpOver:
@@ -255,7 +245,7 @@ func (r *renderer) renderColumn(n *ir.Node) {
 			return
 		}
 		if rel.ID.Kind == ir.RelExcluded && r.db == ir.MySQL && r.mysqlExcluded != nil {
-			if r.mysqlExcludedFromSelect {
+			if !r.mysqlWroteExcludedAlias {
 				r.w("VALUES(")
 				r.writeIdent(n.Name())
 				r.wb(')')
@@ -293,6 +283,23 @@ func (r *renderer) renderIdentNode(n *ir.Node) {
 	}
 }
 
+func (r *renderer) renderRawArg(arg *ir.Node) {
+	if arg == nil {
+		r.w("NULL")
+		return
+	}
+	if arg.Op() == ir.OpSubquery {
+		st, ok := arg.Val().(*ir.Stmt)
+		if !ok || st == nil {
+			r.fail(ErrShape, "empty statement in raw template")
+			return
+		}
+		r.renderNestedQuery(st, false)
+		return
+	}
+	r.renderNode(arg)
+}
+
 func (r *renderer) renderRawExpr(n *ir.Node) {
 	tpl := n.Name()
 	if err := forms.ValidateRawSyntax(r.db, tpl, false); err != nil {
@@ -308,12 +315,7 @@ func (r *renderer) renderRawExpr(n *ir.Node) {
 	for i, part := range parts {
 		r.w(part)
 		if i < argc {
-			arg := n.ArgAt(i)
-			if arg == nil {
-				r.w("NULL")
-			} else {
-				r.renderNode(arg)
-			}
+			r.renderRawArg(n.ArgAt(i))
 		}
 	}
 }
@@ -351,8 +353,15 @@ func (r *renderer) renderNestedQuery(st *ir.Stmt, isLateral bool) {
 	}
 	savedProj := r.currentProj
 	savedSetOp := r.setOpLeftCols
+	savedPlan := r.plan
+	savedInWrite := r.inWrite
+	savedAllowGlobal := r.allowGlobal
+	savedAllowEmptySet := r.allowEmptySet
 	r.currentProj = nil
 	r.setOpLeftCols = nil
+	r.inWrite = false
+	r.allowGlobal = false
+	r.allowEmptySet = false
 	// Push scope marker for correlation / shadowing checks (AD-06).
 	parentScope := (*renderScope)(nil)
 	if len(r.scopes) > 0 {
@@ -380,6 +389,10 @@ func (r *renderer) renderNestedQuery(st *ir.Stmt, isLateral bool) {
 	r.outerRels = prevOuter
 	r.currentProj = savedProj
 	r.setOpLeftCols = savedSetOp
+	r.plan = savedPlan
+	r.inWrite = savedInWrite
+	r.allowGlobal = savedAllowGlobal
+	r.allowEmptySet = savedAllowEmptySet
 	r.inWhere = savedInSub
 }
 
@@ -466,6 +479,21 @@ func (r *renderer) renderCall(n *ir.Node) {
 			r.w("COUNT(*)")
 			return
 		}
+	case "PI":
+		if r.db == ir.MySQL && n.NumArgs() == 0 {
+			r.w("(PI() + 0E0)")
+			return
+		}
+	case "SIGN":
+		if r.db == ir.PostgreSQL && n.NumArgs() == 1 && nodeIsInt(n.X()) {
+			r.w("CAST(SIGN(")
+			r.renderNode(n.X())
+			r.w(") AS bigint)")
+			return
+		}
+	case "GROUP_CONCAT":
+		r.renderMySQLGroupConcat(n, false, nil)
+		return
 	}
 	// Write function name (schema-qualified identifiers checked if dotted)
 	if strings.Contains(name, ".") {
@@ -1286,66 +1314,363 @@ func (r *renderer) renderCase(n *ir.Node) {
 	r.w(" END")
 }
 
-func (r *renderer) renderJSONPath(n *ir.Node) {
-	doc := n.ArgAt(0)
-	// Build JSON path string (e.g. "$.a[0].b")
-	pathStr := "$"
-	rawPath := false
-	argc := n.NumArgs()
-	for i := 1; i < argc; i++ {
-		seg := n.ArgAt(i)
-		switch seg.Op() {
-		case ir.OpJSONKey:
-			s := fmt.Sprint(seg.Val())
-			if strings.HasPrefix(s, "$") && argc == 2 {
-				pathStr = s
-				rawPath = true
-			} else {
-				pathStr += "." + s
+func isSimpleJSONKey(k string) bool {
+	if len(k) == 0 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isAlpha {
+				return false
 			}
-		case ir.OpJSONAt:
-			pathStr += fmt.Sprintf("[%v]", seg.Val())
-		case ir.OpJSONAtLast:
-			pathStr += "[last]"
+		} else if !isAlpha && !isDigit {
+			return false
 		}
 	}
+	return true
+}
+
+func escapeJSONPathKey(k string) string {
+	if isSimpleJSONKey(k) {
+		return "." + k
+	}
+	var sb strings.Builder
+	sb.Grow(len(k) + 4)
+	sb.WriteString(`."`)
+	for i := 0; i < len(k); i++ {
+		switch k[i] {
+		case '\\':
+			sb.WriteString(`\\`)
+		case '"':
+			sb.WriteString(`\"`)
+		case '\n':
+			sb.WriteString(`\n`)
+		case '\r':
+			sb.WriteString(`\r`)
+		case '\t':
+			sb.WriteString(`\t`)
+		default:
+			sb.WriteByte(k[i])
+		}
+	}
+	sb.WriteByte('"')
+	return sb.String()
+}
+
+func (r *renderer) extractJSONPathSegs(pathNode *ir.Node) (segs []*ir.Node, rawPath string, ok bool) {
+	if pathNode == nil || pathNode.Op() != ir.OpJSONPath {
+		r.fail(ErrShape, "expected JSONPath expression")
+		return nil, "", false
+	}
+	argc := pathNode.NumArgs()
+	if argc < 2 {
+		r.fail(ErrShape, "JSON path requires at least one segment")
+		return nil, "", false
+	}
+	if argc == 2 {
+		first := pathNode.ArgAt(1)
+		if first != nil && first.Op() == ir.OpJSONKey && first.X() == nil && first.Flag()&ir.FlagLiteral != 0 && strings.HasPrefix(first.Name(), "$") {
+			if first.Name() == "$" {
+				r.fail(ErrShape, "JSON path requires at least one segment beyond root $")
+				return nil, "", false
+			}
+			return nil, first.Name(), true
+		}
+	}
+	segs = make([]*ir.Node, 0, argc-1)
+	for i := 1; i < argc; i++ {
+		seg := pathNode.ArgAt(i)
+		if seg == nil {
+			r.fail(ErrShape, "nil JSON path segment")
+			return nil, "", false
+		}
+		switch seg.Op() {
+		case ir.OpJSONKey, ir.OpJSONAtLast:
+		case ir.OpJSONAt:
+			idx, ok := jsonAtIndex(seg)
+			if !ok {
+				r.fail(ErrShape, "invalid JSON array index segment")
+				return nil, "", false
+			}
+			if idx < 0 {
+				r.fail(ErrOperandType, "JSON array index %d cannot be negative; use deform.AtLast()", idx)
+				return nil, "", false
+			}
+		default:
+			r.fail(ErrShape, "unknown JSON path segment op %d", seg.Op())
+			return nil, "", false
+		}
+		segs = append(segs, seg)
+	}
+	return segs, "", true
+}
+
+func jsonAtIndex(seg *ir.Node) (int, bool) {
+	if seg == nil || seg.Op() != ir.OpJSONAt {
+		return 0, false
+	}
+	if x := seg.X(); x != nil {
+		if i, ok := x.Val().(int); ok {
+			return i, true
+		}
+	}
+	if i, ok := seg.Val().(int); ok {
+		return i, true
+	}
+	return 0, false
+}
+
+func (r *renderer) renderSQLJSONPathExpr(segs []*ir.Node, rawPath string, forSQLite bool) {
+	if rawPath != "" {
+		r.writeStringLit(rawPath)
+		return
+	}
+	hasDyn := false
+	for _, seg := range segs {
+		if seg.Op() == ir.OpJSONKey && seg.X() != nil {
+			hasDyn = true
+			break
+		}
+	}
+	if !hasDyn {
+		var sb strings.Builder
+		sb.WriteByte('$')
+		for _, seg := range segs {
+			switch seg.Op() {
+			case ir.OpJSONKey:
+				sb.WriteString(escapeJSONPathKey(seg.Name()))
+			case ir.OpJSONAt:
+				idx, _ := jsonAtIndex(seg)
+				sb.WriteByte('[')
+				sb.WriteString(strconv.Itoa(idx))
+				sb.WriteByte(']')
+			case ir.OpJSONAtLast:
+				if forSQLite {
+					sb.WriteString("[#-1]")
+				} else {
+					sb.WriteString("[last]")
+				}
+			}
+		}
+		r.writeStringLit(sb.String())
+		return
+	}
+	// Dynamic KeyExpr path concatenation with quote/backslash escaping.
+	if forSQLite {
+		r.w("('$'")
+		for _, seg := range segs {
+			r.w(" || ")
+			switch seg.Op() {
+			case ir.OpJSONKey:
+				if seg.X() != nil {
+					r.w(`'."' || replace(replace(`)
+					r.renderNode(seg.X())
+					r.w(`, '\', '\\'), '"', '\"') || '"'`)
+				} else {
+					r.writeStringLit(escapeJSONPathKey(seg.Name()))
+				}
+			case ir.OpJSONAt:
+				idx, _ := jsonAtIndex(seg)
+				r.writeStringLit("[" + strconv.Itoa(idx) + "]")
+			case ir.OpJSONAtLast:
+				r.writeStringLit("[#-1]")
+			}
+		}
+		r.wb(')')
+		return
+	}
+	r.w("CONCAT('$'")
+	for _, seg := range segs {
+		r.w(", ")
+		switch seg.Op() {
+		case ir.OpJSONKey:
+			if seg.X() != nil {
+				r.w(`'."', REPLACE(REPLACE(`)
+				r.renderNode(seg.X())
+				r.writeStringLit(`\`)
+				r.w(", ")
+				r.writeStringLit(`\\`)
+				r.w("), ")
+				r.writeStringLit(`"`)
+				r.w(", ")
+				r.writeStringLit(`\"`)
+				r.w(`), '"'`)
+			} else {
+				r.writeStringLit(escapeJSONPathKey(seg.Name()))
+			}
+		case ir.OpJSONAt:
+			idx, _ := jsonAtIndex(seg)
+			r.writeStringLit("[" + strconv.Itoa(idx) + "]")
+		case ir.OpJSONAtLast:
+			r.writeStringLit("[last]")
+		}
+	}
+	r.wb(')')
+}
+
+func (r *renderer) renderPGJSONPathArray(segs []*ir.Node, rawPath string) bool {
+	if rawPath != "" {
+		// Parse simple $.a.b / $.a[0].b raw path into PG text[] elements; reject JSONPath filter expressions.
+		if strings.ContainsAny(rawPath, "?*@()") {
+			r.fail(ErrUnsupportedByDialect, "PostgreSQL JSONSet/JSONRemove requires segment paths (Path(\"a\", \"b\") or PathOf), not filter jsonpath %q", rawPath)
+			return false
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(rawPath, "$"), ".")
+		if trimmed == "" {
+			r.fail(ErrShape, "JSON path requires at least one segment")
+			return false
+		}
+		var parts []string
+		cur := strings.Builder{}
+		for i := 0; i < len(trimmed); i++ {
+			switch trimmed[i] {
+			case '.':
+				if cur.Len() > 0 {
+					parts = append(parts, cur.String())
+					cur.Reset()
+				}
+			case '[':
+				if cur.Len() > 0 {
+					parts = append(parts, cur.String())
+					cur.Reset()
+				}
+				end := strings.IndexByte(trimmed[i:], ']')
+				if end < 0 {
+					r.fail(ErrShape, "unclosed '[' in JSON path %q", rawPath)
+					return false
+				}
+				idxTok := trimmed[i+1 : i+end]
+				if idxTok == "last" || idxTok == "#-1" {
+					idxTok = "-1"
+				}
+				parts = append(parts, idxTok)
+				i += end
+			default:
+				cur.WriteByte(trimmed[i])
+			}
+		}
+		if cur.Len() > 0 {
+			parts = append(parts, cur.String())
+		}
+		if len(parts) == 0 {
+			r.fail(ErrShape, "JSON path requires at least one segment")
+			return false
+		}
+		r.w("ARRAY[")
+		for i, p := range parts {
+			if i > 0 {
+				r.w(", ")
+			}
+			r.writeStringLit(p)
+		}
+		r.w("]::text[]")
+		return true
+	}
+	r.w("ARRAY[")
+	for i, seg := range segs {
+		if i > 0 {
+			r.w(", ")
+		}
+		switch seg.Op() {
+		case ir.OpJSONKey:
+			if seg.X() != nil {
+				r.renderNode(seg.X())
+			} else {
+				r.writeStringLit(seg.Name())
+			}
+		case ir.OpJSONAt:
+			idx, _ := jsonAtIndex(seg)
+			r.writeStringLit(strconv.Itoa(idx))
+		case ir.OpJSONAtLast:
+			r.writeStringLit("-1")
+		}
+	}
+	r.w("]::text[]")
+	return true
+}
+
+func (r *renderer) renderJSONPath(n *ir.Node) {
+	doc := n.ArgAt(0)
+	segs, rawPath, ok := r.extractJSONPathSegs(n)
+	if !ok {
+		return
+	}
 	// D5-3: SQLite $-prefixed Path[time.Time] fails in ToSQL with ErrOperandType.
-	if r.db == ir.SQLite && rawPath && n.Type() != nil && n.Type().Go == reflect.TypeFor[time.Time]() {
-		r.fail(ErrOperandType, "SQLite JSON path %q cannot decode directly as time.Time; use Path[string]", pathStr)
+	if r.db == ir.SQLite && rawPath != "" && n.Type() != nil && n.Type().Go == reflect.TypeFor[time.Time]() {
+		r.fail(ErrOperandType, "SQLite JSON path %q cannot decode directly as time.Time; use Path[string]", rawPath)
 		return
 	}
 	if r.db == ir.PostgreSQL {
-		if rawPath {
-			r.w("jsonb_path_query_first(")
-			r.renderNode(doc)
-			r.w(", ")
-			r.writeStringLit(pathStr)
-			r.w("::jsonpath)")
-			return
+		needCast := n.Kind() != ir.KindJSON && n.Kind() != ir.KindText
+		castName := ""
+		if needCast {
+			castName = r.castTargetName(n.Type())
 		}
-		r.renderNode(doc)
-		for i := 1; i < argc; i++ {
-			seg := n.ArgAt(i)
-			if i == argc-1 && n.Kind() == ir.KindText {
-				r.w(" ->> ")
+		if castName != "" {
+			r.w("CAST(")
+		}
+		if rawPath != "" {
+			if n.Kind() == ir.KindJSON {
+				r.w("jsonb_path_query_first(")
+				r.renderNode(doc)
+				r.w(", ")
+				r.writeStringLit(rawPath)
+				r.w("::jsonpath)")
 			} else {
-				r.w(" -> ")
+				r.w("(jsonb_path_query_first(")
+				r.renderNode(doc)
+				r.w(", ")
+				r.writeStringLit(rawPath)
+				r.w("::jsonpath) #>> '{}'::text[])")
 			}
-			if seg.Op() == ir.OpJSONAt {
-				r.w(fmt.Sprint(seg.Val()))
-			} else if seg.Op() == ir.OpJSONAtLast {
-				r.w("-1")
-			} else {
-				r.writeStringLit(fmt.Sprint(seg.Val()))
+		} else {
+			r.wb('(')
+			r.renderNode(doc)
+			for i, seg := range segs {
+				if i == len(segs)-1 && n.Kind() != ir.KindJSON {
+					r.w(" ->> ")
+				} else {
+					r.w(" -> ")
+				}
+				switch seg.Op() {
+				case ir.OpJSONAt:
+					idx, _ := jsonAtIndex(seg)
+					r.w(strconv.Itoa(idx))
+				case ir.OpJSONAtLast:
+					r.w("-1")
+				case ir.OpJSONKey:
+					if seg.X() != nil {
+						r.renderNode(seg.X())
+					} else {
+						r.writeStringLit(seg.Name())
+					}
+				}
 			}
+			r.wb(')')
+		}
+		if castName != "" {
+			r.w(" AS ")
+			r.w(castName)
+			r.wb(')')
 		}
 		return
 	}
 	if r.db == ir.MySQL {
+		if n.Kind() == ir.KindJSON {
+			r.w("JSON_EXTRACT(")
+			r.renderNode(doc)
+			r.w(", ")
+			r.renderSQLJSONPathExpr(segs, rawPath, false)
+			r.wb(')')
+			return
+		}
 		r.w("JSON_VALUE(")
 		r.renderNode(doc)
 		r.w(", ")
-		r.writeStringLit(pathStr)
+		r.renderSQLJSONPathExpr(segs, rawPath, false)
 		if retType := r.mysqlJSONReturning(n); retType != "" {
 			r.w(" RETURNING ")
 			r.w(retType)
@@ -1357,7 +1682,7 @@ func (r *renderer) renderJSONPath(n *ir.Node) {
 	r.w("json_extract(")
 	r.renderNode(doc)
 	r.w(", ")
-	r.writeStringLit(pathStr)
+	r.renderSQLJSONPathExpr(segs, rawPath, true)
 	r.wb(')')
 }
 
@@ -1379,81 +1704,148 @@ func (r *renderer) mysqlJSONReturning(n *ir.Node) string {
 	return ""
 }
 
-func (r *renderer) renderJSONSet(n *ir.Node) {
-	doc := n.ArgAt(0)
-	val := n.ArgAt(n.NumArgs() - 1)
-	pathStr := "$"
-	for i := 1; i < n.NumArgs()-1; i++ {
-		seg := n.ArgAt(i)
-		switch seg.Op() {
-		case ir.OpJSONKey:
-			pathStr += "." + fmt.Sprint(seg.Val())
-		case ir.OpJSONAt:
-			pathStr += fmt.Sprintf("[%v]", seg.Val())
-		case ir.OpJSONAtLast:
-			pathStr += "[last]"
-		}
+func (r *renderer) renderJSONSetValue(val, pathNode *ir.Node) {
+	if val == nil {
+		r.w("NULL")
+		return
+	}
+	if val.Op() == ir.OpParam {
+		r.renderJSONValueParam(val)
+		return
+	}
+	valKind := val.Kind()
+	if valKind == 0 && pathNode != nil {
+		valKind = pathNode.Kind()
 	}
 	switch r.db {
 	case ir.PostgreSQL:
-		pgPath := "{" + strings.TrimPrefix(strings.ReplaceAll(strings.TrimPrefix(pathStr, "$."), ".", ","), "$") + "}"
+		if valKind == ir.KindJSON {
+			r.w("CAST(")
+			r.renderNode(val)
+			r.w(" AS jsonb)")
+		} else {
+			r.w("to_jsonb(")
+			r.renderNode(val)
+			r.wb(')')
+		}
+	case ir.MySQL:
+		switch valKind {
+		case ir.KindBool:
+			r.w("IF(")
+			r.renderNode(val)
+			r.w(", CAST('true' AS JSON), CAST('false' AS JSON))")
+		case ir.KindJSON:
+			r.w("CAST(")
+			r.renderNode(val)
+			r.w(" AS JSON)")
+		default:
+			r.renderNode(val)
+		}
+	case ir.SQLite:
+		switch valKind {
+		case ir.KindBool:
+			r.w("(CASE WHEN ")
+			r.renderNode(val)
+			r.w(" THEN json('true') ELSE json('false') END)")
+		case ir.KindJSON:
+			r.w("json(")
+			r.renderNode(val)
+			r.wb(')')
+		default:
+			r.renderNode(val)
+		}
+	}
+}
+
+func (r *renderer) renderJSONSet(n *ir.Node) {
+	if n.NumArgs() < 3 {
+		r.fail(ErrShape, "JSONSet requires document, path, and value")
+		return
+	}
+	doc := n.ArgAt(0)
+	pathNode := n.ArgAt(1)
+	val := n.ArgAt(2)
+	segs, rawPath, ok := r.extractJSONPathSegs(pathNode)
+	if !ok {
+		return
+	}
+	switch r.db {
+	case ir.PostgreSQL:
 		r.w("jsonb_set(")
 		r.renderNode(doc)
 		r.w(", ")
-		r.writeStringLit(pgPath)
-		r.w("::text[], ")
-		r.renderJSONValueParam(val)
+		if !r.renderPGJSONPathArray(segs, rawPath) {
+			return
+		}
+		r.w(", ")
+		r.renderJSONSetValue(val, pathNode)
 		r.w(", true)")
 	case ir.MySQL:
 		r.w("JSON_SET(")
 		r.renderNode(doc)
 		r.w(", ")
-		r.writeStringLit(pathStr)
+		r.renderSQLJSONPathExpr(segs, rawPath, false)
 		r.w(", ")
-		r.renderJSONValueParam(val)
+		r.renderJSONSetValue(val, pathNode)
 		r.wb(')')
 	case ir.SQLite:
 		r.w("json_set(")
 		r.renderNode(doc)
 		r.w(", ")
-		r.writeStringLit(pathStr)
+		r.renderSQLJSONPathExpr(segs, rawPath, true)
 		r.w(", ")
-		r.renderJSONValueParam(val)
+		r.renderJSONSetValue(val, pathNode)
 		r.wb(')')
 	}
 }
 
 func (r *renderer) renderJSONRemove(n *ir.Node) {
+	argc := n.NumArgs()
+	if argc < 2 {
+		r.fail(ErrShape, "JSONRemove requires at least one path")
+		return
+	}
 	doc := n.ArgAt(0)
-	pathStr := "$"
-	for i := 1; i < n.NumArgs(); i++ {
-		seg := n.ArgAt(i)
-		switch seg.Op() {
-		case ir.OpJSONKey:
-			pathStr += "." + fmt.Sprint(seg.Val())
-		case ir.OpJSONAt:
-			pathStr += fmt.Sprintf("[%v]", seg.Val())
+	type parsedPath struct {
+		segs []*ir.Node
+		raw  string
+	}
+	paths := make([]parsedPath, 0, argc-1)
+	for i := 1; i < argc; i++ {
+		segs, rawPath, ok := r.extractJSONPathSegs(n.ArgAt(i))
+		if !ok {
+			return
 		}
+		paths = append(paths, parsedPath{segs: segs, raw: rawPath})
 	}
 	switch r.db {
 	case ir.PostgreSQL:
-		pgPath := "{" + strings.TrimPrefix(strings.ReplaceAll(strings.TrimPrefix(pathStr, "$."), ".", ","), "$") + "}"
-		r.wb('(')
+		for range paths {
+			r.wb('(')
+		}
 		r.renderNode(doc)
-		r.w(" #- ")
-		r.writeStringLit(pgPath)
-		r.w("::text[])")
+		for _, p := range paths {
+			r.w(" #- ")
+			if !r.renderPGJSONPathArray(p.segs, p.raw) {
+				return
+			}
+			r.wb(')')
+		}
 	case ir.MySQL:
 		r.w("JSON_REMOVE(")
 		r.renderNode(doc)
-		r.w(", ")
-		r.writeStringLit(pathStr)
+		for _, p := range paths {
+			r.w(", ")
+			r.renderSQLJSONPathExpr(p.segs, p.raw, false)
+		}
 		r.wb(')')
 	case ir.SQLite:
 		r.w("json_remove(")
 		r.renderNode(doc)
-		r.w(", ")
-		r.writeStringLit(pathStr)
+		for _, p := range paths {
+			r.w(", ")
+			r.renderSQLJSONPathExpr(p.segs, p.raw, true)
+		}
 		r.wb(')')
 	}
 }
@@ -1600,7 +1992,65 @@ func (r *renderer) renderAggFilter(n *ir.Node) {
 	r.wb(')')
 }
 
+func (r *renderer) renderMySQLGroupConcat(n *ir.Node, distinct bool, orderNode *ir.Node) {
+	var exprs []*ir.Node
+	var seps []*ir.Node
+	argc := n.NumArgs()
+	for i := 0; i < argc; i++ {
+		a := n.ArgAt(i)
+		if a == nil {
+			continue
+		}
+		if a.Op() == ir.OpOrderBy {
+			orderNode = a
+			continue
+		}
+		if a.Op() == ir.OpKeyword && a.Name() == "SEPARATOR" {
+			if i+1 < argc {
+				seps = append(seps, n.ArgAt(i+1))
+				i++
+			}
+			continue
+		}
+		exprs = append(exprs, a)
+	}
+	if len(seps) > 1 {
+		r.fail(ErrShape, "my.GroupConcat accepts at most one separator")
+		return
+	}
+	r.w("GROUP_CONCAT(")
+	if distinct {
+		r.w("DISTINCT ")
+	}
+	for i, e := range exprs {
+		if i > 0 {
+			r.w(", ")
+		}
+		r.renderNode(e)
+	}
+	if orderNode != nil {
+		r.w(" ORDER BY ")
+		r.renderArgList(orderNode, ", ")
+	}
+	if len(seps) == 1 {
+		r.w(" SEPARATOR ")
+		prevLit := r.inLitCtx
+		r.inLitCtx = true
+		r.renderNode(seps[0])
+		r.inLitCtx = prevLit
+	}
+	r.wb(')')
+}
+
 func (r *renderer) renderAggDistinct(n *ir.Node) {
+	if strings.EqualFold(n.Name(), "GROUP_CONCAT") {
+		r.renderMySQLGroupConcat(n, true, nil)
+		return
+	}
+	if n.X() != nil && strings.EqualFold(n.X().Name(), "GROUP_CONCAT") {
+		r.renderMySQLGroupConcat(n.X(), true, nil)
+		return
+	}
 	r.w(n.Name())
 	r.w("(DISTINCT ")
 	r.renderArgList(n, ", ")
@@ -1608,6 +2058,29 @@ func (r *renderer) renderAggDistinct(n *ir.Node) {
 }
 
 func (r *renderer) renderAggOrderBy(n *ir.Node) {
+	if strings.EqualFold(n.Name(), "GROUP_CONCAT") {
+		r.renderMySQLGroupConcat(n, false, nil)
+		return
+	}
+	if n.X() != nil && (strings.EqualFold(n.X().Name(), "GROUP_CONCAT") ||
+		(n.X().Op() == ir.OpAggDistinct && n.X().X() != nil && strings.EqualFold(n.X().X().Name(), "GROUP_CONCAT"))) {
+		var ord *ir.Node
+		if n.Y() != nil && n.Y().Op() == ir.OpOrderBy {
+			ord = n.Y()
+		} else if n.NumArgs() > 1 {
+			ord = ir.NewNode(ir.OpOrderBy, ir.NullNever, n.Rest()...)
+			if n.Y() != nil {
+				ord = ir.NewNode(ir.OpOrderBy, ir.NullNever, append([]*ir.Node{n.Y()}, n.Rest()...)...)
+			}
+		}
+		gcNode := n.X()
+		isDist := gcNode.Op() == ir.OpAggDistinct
+		if isDist && !strings.EqualFold(gcNode.Name(), "GROUP_CONCAT") && gcNode.X() != nil {
+			gcNode = gcNode.X()
+		}
+		r.renderMySQLGroupConcat(gcNode, isDist, ord)
+		return
+	}
 	r.w(n.Name())
 	r.wb('(')
 	argc := n.NumArgs()
@@ -1698,11 +2171,11 @@ func (r *renderer) renderFrame(n *ir.Node) {
 }
 
 func (r *renderer) renderBound(n *ir.Node) {
-	r.w(n.Name())
 	if n.X() != nil {
-		r.wb(' ')
 		r.renderNode(n.X())
+		r.wb(' ')
 	}
+	r.w(n.Name())
 }
 
 func (r *renderer) renderOrderExpr(n *ir.Node) {
@@ -1833,6 +2306,19 @@ func (r *renderer) renderOrderTarget(n *ir.Node) {
 	r.renderNode(n)
 }
 
+func isGoIntVal(v any) bool {
+	switch v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return true
+	}
+	return false
+}
+
+func isGoStringSliceVal(v any) bool {
+	_, ok := v.([]string)
+	return ok
+}
+
 func (r *renderer) renderInfix(n *ir.Node) {
 	op := n.Name()
 	if r.db == ir.MySQL {
@@ -1847,7 +2333,29 @@ func (r *renderer) renderInfix(n *ir.Node) {
 	r.wb(' ')
 	r.w(op)
 	r.wb(' ')
-	r.renderNode(n.Y())
+	rhs := n.Y()
+	if r.db == ir.PostgreSQL && rhs != nil && rhs.Op() == ir.OpParam {
+		switch op {
+		case "->", "->>", "-":
+			if isGoIntVal(rhs.Val()) {
+				r.renderParam(rhs, "integer")
+				r.wb(')')
+				return
+			}
+			if op == "-" && isGoStringSliceVal(rhs.Val()) {
+				r.renderParam(rhs, "text[]")
+				r.wb(')')
+				return
+			}
+		case "#>", "#>>", "#-", "?|", "?&":
+			if isGoStringSliceVal(rhs.Val()) {
+				r.renderParam(rhs, "text[]")
+				r.wb(')')
+				return
+			}
+		}
+	}
+	r.renderNode(rhs)
 	r.wb(')')
 }
 
@@ -1860,6 +2368,35 @@ func (r *renderer) renderPrefix(n *ir.Node) {
 }
 
 func (r *renderer) renderPostfix(n *ir.Node) {
+	switch n.Name() {
+	case "OPCLASS":
+		r.renderNode(n.X())
+		for i := 1; i < n.NumArgs(); i++ {
+			r.wb(' ')
+			a := n.ArgAt(i)
+			if a != nil && a.Op() == ir.OpIdent {
+				if parts, ok := a.Val().([]string); ok && len(parts) > 0 {
+					for j, p := range parts {
+						if j > 0 {
+							r.wb('.')
+						}
+						r.writeIdent(p)
+					}
+					continue
+				}
+			}
+			r.renderNode(a)
+		}
+		return
+	case "PREFIX":
+		r.renderNode(n.X())
+		if n.NumArgs() > 1 {
+			r.wb('(')
+			r.renderNode(n.ArgAt(1))
+			r.wb(')')
+		}
+		return
+	}
 	r.renderNode(n.X())
 	r.wb(' ')
 	r.w(n.Name())
@@ -1869,7 +2406,347 @@ func (r *renderer) renderPostfix(n *ir.Node) {
 	}
 }
 
+func (r *renderer) renderSyntaxSpaceList(n *ir.Node) {
+	argc := n.NumArgs()
+	for i := range argc {
+		a := n.ArgAt(i)
+		if a == nil {
+			continue
+		}
+		if i > 0 {
+			r.wb(' ')
+		}
+		r.renderNode(a)
+	}
+}
+
+func (r *renderer) renderJSONTableColumnsCall(colsCall *ir.Node, withOuterParens bool) {
+	if colsCall == nil {
+		return
+	}
+	r.w("COLUMNS")
+	if withOuterParens {
+		r.w(" (")
+	} else {
+		r.wb(' ')
+	}
+	argc := colsCall.NumArgs()
+	for i := range argc {
+		if i > 0 {
+			r.w(", ")
+		}
+		r.renderNode(colsCall.ArgAt(i))
+	}
+	if withOuterParens {
+		r.wb(')')
+	}
+}
+
 func (r *renderer) renderSyntax(n *ir.Node) {
+	switch n.Name() {
+	case "":
+		r.renderSyntaxSpaceList(n)
+		return
+	case "NESTED PATH":
+		r.w("NESTED PATH ")
+		if n.X() != nil {
+			r.renderNode(n.X())
+		}
+		if n.Y() != nil {
+			r.wb(' ')
+			r.renderJSONTableColumnsCall(n.Y(), true)
+		}
+		return
+	case "MATCH":
+		r.w("MATCH(")
+		argc := n.NumArgs()
+		againstIdx := argc
+		for i := range argc {
+			a := n.ArgAt(i)
+			if a != nil && a.Op() == ir.OpKeyword && a.Name() == "AGAINST" {
+				againstIdx = i
+				break
+			}
+			if i > 0 {
+				r.w(", ")
+			}
+			r.renderNode(a)
+		}
+		r.wb(')')
+		if againstIdx < argc {
+			r.w(" AGAINST (")
+			if againstIdx+1 < argc {
+				r.renderNode(n.ArgAt(againstIdx + 1))
+			}
+			for i := againstIdx + 2; i < argc; i++ {
+				r.wb(' ')
+				r.renderNode(n.ArgAt(i))
+			}
+			r.wb(')')
+		}
+		return
+	case "PARTITION":
+		if nodeContainsParam(n) {
+			r.fail(ErrArgsInDDL, "DDL partition bounds cannot take bound parameters")
+			return
+		}
+		r.w("PARTITION ")
+		if n.NumArgs() >= 2 {
+			r.renderNode(n.ArgAt(0))
+			r.wb(' ')
+			r.renderNode(n.ArgAt(1))
+			r.w(" (")
+			prevBare, prevLit := r.bareCols, r.inLitCtx
+			r.bareCols, r.inLitCtx = true, true
+			for i := 2; i < n.NumArgs(); i++ {
+				if i > 2 {
+					r.w(", ")
+				}
+				r.renderNode(n.ArgAt(i))
+			}
+			r.bareCols, r.inLitCtx = prevBare, prevLit
+			r.wb(')')
+		}
+		return
+	case "tokenize=":
+		r.w("tokenize=")
+		if n.X() != nil {
+			prevLit := r.inLitCtx
+			r.inLitCtx = true
+			r.renderNode(n.X())
+			r.inLitCtx = prevLit
+		}
+		return
+	case "content=":
+		r.w("content=")
+		if n.X() != nil && n.X().Rel() != nil {
+			r.writeLiteral(n.X().Rel().ID.Name, nil)
+		} else if n.X() != nil {
+			r.renderNode(n.X())
+		}
+		return
+	case "content_rowid=":
+		r.w("content_rowid=")
+		if n.X() != nil && n.X().Op() == ir.OpColumn {
+			r.writeLiteral(n.X().Name(), nil)
+		} else if n.X() != nil {
+			r.renderNode(n.X())
+		}
+		return
+	case "prefix=":
+		r.w("prefix=")
+		var parts []string
+		for i := range n.NumArgs() {
+			if a := n.ArgAt(i); a != nil {
+				parts = append(parts, fmt.Sprint(a.Val()))
+			}
+		}
+		r.writeLiteral(strings.Join(parts, " "), nil)
+		return
+	case "JSON_TABLE":
+		if r.db == ir.PostgreSQL {
+			r.w("JSON_TABLE(")
+			if n.NumArgs() >= 2 {
+				r.renderNode(n.ArgAt(0))
+				r.w(", ")
+				r.renderNode(n.ArgAt(1))
+			}
+			var colsCall *ir.Node
+			var passing []*ir.Node
+			var trailing []*ir.Node
+			inPassing := 0
+			for i := 2; i < n.NumArgs(); i++ {
+				a := n.ArgAt(i)
+				if a == nil {
+					continue
+				}
+				if a.Op() == ir.OpCall && a.Name() == "COLUMNS" {
+					colsCall = a
+					continue
+				}
+				if a.Op() == ir.OpKeyword && a.Name() == "PASSING" {
+					inPassing = 4 // PASSING val AS name
+				}
+				if inPassing > 0 {
+					passing = append(passing, a)
+					inPassing--
+				} else {
+					trailing = append(trailing, a)
+				}
+			}
+			for _, p := range passing {
+				r.wb(' ')
+				r.renderNode(p)
+			}
+			if colsCall != nil && colsCall.NumArgs() > 0 {
+				r.wb(' ')
+				r.renderJSONTableColumnsCall(colsCall, true)
+			} else if r.funcTableRel != nil && len(r.funcTableRel.Outs) > 0 {
+				r.w(" COLUMNS (")
+				for i, o := range r.funcTableRel.Outs {
+					if i > 0 {
+						r.w(", ")
+					}
+					r.writeIdent(o.Name)
+					opts, _ := splitTagFlags(o.Tag)
+					isOrd := false
+					for _, p := range opts {
+						if strings.EqualFold(strings.TrimSpace(p), "ordinality") {
+							isOrd = true
+						}
+					}
+					if isOrd {
+						r.w(" FOR ORDINALITY")
+						continue
+					}
+					r.wb(' ')
+					sqlType := r.columnSQLType(r.funcTableRel, ir.Column{Name: o.Name, Type: o.Type, Tag: o.Tag, Nullable: o.Nullable})
+					if r.err != nil {
+						return
+					}
+					if sqlType == "" {
+						sqlType = "text"
+					}
+					r.w(sqlType)
+					r.w(" PATH ")
+					jpath := o.Path
+					if jpath == "" {
+						if isSimpleJSONKey(o.Name) {
+							jpath = "$." + o.Name
+						} else {
+							jpath = `$.` + `"` + strings.ReplaceAll(strings.ReplaceAll(o.Name, `\`, `\\`), `"`, `\"`) + `"`
+						}
+					}
+					r.writeLiteral(jpath, nil)
+				}
+				r.wb(')')
+			} else {
+				r.fail(ErrShape, "pg.JSONTable requires at least one column in shape or JSONTableCol")
+				return
+			}
+			for _, tr := range trailing {
+				r.wb(' ')
+				r.renderNode(tr)
+			}
+			r.wb(')')
+			return
+		}
+	case "XMLTABLE":
+		r.w("XMLTABLE(")
+		var nsNodes []*ir.Node
+		var mainNodes []*ir.Node
+		var colsCall *ir.Node
+		argc := n.NumArgs()
+		for i := 0; i < argc; i++ {
+			a := n.ArgAt(i)
+			if a == nil {
+				continue
+			}
+			if a.Op() == ir.OpCall && a.Name() == "COLUMNS" {
+				colsCall = a
+				continue
+			}
+			if a.Op() == ir.OpKeyword && a.Name() == "XMLNAMESPACES" && i+3 < argc {
+				nsNodes = append(nsNodes, n.ArgAt(i+1), n.ArgAt(i+2), n.ArgAt(i+3))
+				i += 3
+				continue
+			}
+			if a.Op() == ir.OpKeyword && a.Name() == "XMLNAMESPACES DEFAULT" && i+1 < argc {
+				nsNodes = append(nsNodes, dbKeywordNode("DEFAULT"), n.ArgAt(i+1))
+				i++
+				continue
+			}
+			mainNodes = append(mainNodes, a)
+		}
+		if len(nsNodes) > 0 {
+			r.w("XMLNAMESPACES(")
+			wroteNS := false
+			for i := 0; i < len(nsNodes); {
+				if wroteNS {
+					r.w(", ")
+				}
+				if nsNodes[i].Op() == ir.OpKeyword && nsNodes[i].Name() == "DEFAULT" && i+1 < len(nsNodes) {
+					r.w("DEFAULT ")
+					r.renderNode(nsNodes[i+1])
+					i += 2
+				} else if i+2 < len(nsNodes) {
+					r.renderNode(nsNodes[i])
+					r.w(" AS ")
+					r.renderNode(nsNodes[i+2])
+					i += 3
+				} else {
+					r.renderNode(nsNodes[i])
+					i++
+				}
+				wroteNS = true
+			}
+			r.w("), ")
+		}
+		for i, m := range mainNodes {
+			if i > 0 {
+				r.wb(' ')
+			}
+			r.renderNode(m)
+		}
+		if colsCall != nil {
+			r.wb(' ')
+			r.renderJSONTableColumnsCall(colsCall, false)
+		}
+		r.wb(')')
+		return
+	case "XMLELEMENT":
+		r.w("XMLELEMENT(")
+		argc := n.NumArgs()
+		if argc >= 2 && n.ArgAt(0) != nil && n.ArgAt(0).Op() == ir.OpKeyword && n.ArgAt(0).Name() == "NAME" {
+			r.w("NAME ")
+			r.renderNode(n.ArgAt(1))
+			for i := 2; i < argc; i++ {
+				r.w(", ")
+				r.renderNode(n.ArgAt(i))
+			}
+		} else {
+			r.renderArgList(n, ", ")
+		}
+		r.wb(')')
+		return
+	case "XMLFOREST":
+		r.w("XMLFOREST(")
+		r.renderArgList(n, ", ")
+		r.wb(')')
+		return
+	case "XMLPI":
+		r.w("XMLPI(NAME ")
+		if n.NumArgs() > 0 {
+			r.renderNode(n.ArgAt(0))
+		}
+		for i := 1; i < n.NumArgs(); i++ {
+			r.w(", ")
+			r.renderNode(n.ArgAt(i))
+		}
+		r.wb(')')
+		return
+	case "XMLROOT":
+		r.w("XMLROOT(")
+		if n.NumArgs() >= 2 {
+			r.renderNode(n.ArgAt(0))
+			r.w(", VERSION ")
+			if s, ok := n.ArgAt(1).Val().(string); ok && strings.EqualFold(s, "NO VALUE") {
+				r.w("NO VALUE")
+			} else {
+				r.renderNode(n.ArgAt(1))
+			}
+			if n.NumArgs() >= 3 && n.ArgAt(2) != nil {
+				r.w(", STANDALONE ")
+				if s, ok := n.ArgAt(2).Val().(string); ok {
+					r.w(strings.ToUpper(s))
+				} else {
+					r.renderNode(n.ArgAt(2))
+				}
+			}
+		}
+		r.wb(')')
+		return
+	}
 	r.w(n.Name())
 	r.wb('(')
 	argc := n.NumArgs()
@@ -1887,6 +2764,28 @@ func (r *renderer) renderSyntax(n *ir.Node) {
 		r.renderNode(a)
 	}
 	r.wb(')')
+}
+
+func nodeContainsParam(n *ir.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Op() == ir.OpParam {
+		return true
+	}
+	for i := range n.NumArgs() {
+		if nodeContainsParam(n.ArgAt(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func dbKeywordNode(word string) *ir.Node {
+	n := ir.NewNode(ir.OpKeyword, ir.NullNever)
+	n.SetDBs(ir.AllDatabases)
+	n.SetName(word)
+	return n
 }
 
 func (r *renderer) renderArgList(n *ir.Node, sep string) {

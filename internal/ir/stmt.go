@@ -171,14 +171,15 @@ func (s *Stmt) Edit(fn func(*Attrs)) *Stmt {
 
 // Clause is one phrase of a statement.
 type Clause struct {
-	Phrase string // as the form table spells it, e.g. "LEFT JOIN", "IF NOT EXISTS"
-	DBs    Databases
-	Since  uint16
-	Nodes  []*Node
-	Rels   []*Rel
-	Sets   []Assign
-	Objs   []*Object
-	Stmts  []*Stmt
+	Phrase    string // as the form table spells it, e.g. "LEFT JOIN", "IF NOT EXISTS"
+	DBs       Databases
+	Since     uint16
+	ForColumn bool // true when attached to a specific column (Nodes[0]) via TableDef
+	Nodes     []*Node
+	Rels      []*Rel
+	Sets      []Assign
+	Objs      []*Object
+	Stmts     []*Stmt
 }
 
 // Phrase builds a clause that is only keywords, available on every database.

@@ -1,10 +1,4 @@
-//go:build batch6
-
 package fn
-
-// The two functions in this file are not part of the first release: the databases do not agree on them. MySQL sends PI()
-// with six decimals, and SIGN of a bigint is double precision on PostgreSQL. Until that is settled write
-// deform.Lit(math.Pi) and fn.Call[float64]("SIGN", x). Build with -tags batch6 to compile them.
 
 import (
 	"github.com/ecospec/go-deform"

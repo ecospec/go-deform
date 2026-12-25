@@ -56,6 +56,7 @@ type RelID struct {
 	Name       string
 	Body       *Stmt   // derived table, CTE, RETURNING of a write statement
 	Rows       *RowSet // Go data used as a row source
+	Call       *Node   // table-valued function call (FuncTable / RecordTable / JSONTable / XMLTable)
 }
 
 // Same reports whether a column of s can be read from r: the same definition under the same alias.
@@ -105,6 +106,8 @@ const (
 // Out is one output column of a relation.
 type Out struct {
 	Name     string
+	Tag      string
+	Path     string
 	Node     *Node
 	Type     *TypeRecord
 	Nullable bool

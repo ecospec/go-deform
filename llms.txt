@@ -1,19 +1,55 @@
-# go-deform v2 — LLM Guide
+# go-deform v2 — LLM & Developer Quick Reference
 
 ## Module Layout
 - Core (zero 3P deps): `github.com/ecospec/go-deform` (`.`, `dialect`, `dialect/postgres`, `dialect/mysql`, `dialect/sqlite`, `fn`, `pg`, `my`, `lite`, `deformtest`)
 - Optional modules: `driver/pgx` (`pgxdeform`), `otel` (`deformotel`), `deformvet`, `deformgen`, `benchmarks`, `e2e`
 - Go version: `1.27` (always run `go build ./...` BEFORE `go vet ./...`)
 
-## Essential API Rules (v2 Clean Break)
-- Models embed `deform.Meta` (`table:"..."`), `deform.View`, `deform.UpdatableView`, `deform.External`, or `deform.Derived` and are bound via `NewTable`, `NewTempTable`, `NewView`, `NewExternal`.
-- Columns are `Col[T]`, `NullCol[T]`, `JSONCol[T]`, `NullJSONCol[T]`. Column comparisons use `Eq`/`Neq`/`Gt`/`Gte`/`Lt`/`Lte` for Go values and `EqExpr`/etc. for expressions/columns. `In`/`NotIn` take slices (`[]T`) or `*SelectQuery[T]`.
-- Portable functions live in `fn` (`fn.Sum`, `fn.Count`, `fn.Avg`, `fn.Coalesce`, ...); dialect-specific APIs live in `pg`, `my`, `lite`.
-- Row projection uses `Select(func(r *deform.Row) T)`, `SelectCol`, `Select2`..`Select5`, `Cols(shape)` (for derived tables/CTEs with `.As("name")`). Never branch column reads on row data.
-- Batch inserts use `InsertBatch(T, items, fn)` or `Insert(T).Rows(Values(T, items, fn))`. PostgreSQL bulk load uses `pg.CopyFrom(Values|ValuesSeq)`.
-- Compiled statements (`CompileSelect`, `CompileReturning`, `CompileExec`, `MustCompile*`) cache immutable SQL, bindings, and `selectPlan`. `WithClient` requires matching dialect, options (incl. `mysql.WithLocation`), and `WithSchema`.
-- MySQL JSON timestamps use `mysql.WithLocation(loc)` (default `time.UTC`).
-- Never scan into `*any` in custom executors; `deform` passes a `sql.Scanner` (`rawScanner`).
-- Transactions: `WithinTx`, `BeginTx`, `Savepoint`, `AfterCommit`, `RequireTx`, `DetachTx`, `TxSessionFrom`, `SQLTxFrom` (requires explicit `Savepoint` on MySQL/SQLite).
-- Test helpers: `deformtest.Tx(t, db)`, `deformtest.CheckModels(t, rels...)`, `deformtest.CheckRowFunc(t, fn)`.
-- Removed v1 APIs (do NOT use): `UpdateBatch`, `BatchSize`, `WhereIf`, `IfPtr`, `EqCol`, `InSub`, `SubQuery`, `ColQuery`, `ReturningQuery`, `SetJSON`, `GetJSON`, `GetJSONPtr`, root `Sum`/`Count`/`Avg`/`Cast*`.
+## Struct Tags & Model Binding
+- Relation markers (embed anonymously):
+  - `deform.Meta` (`table:"orders"` and optional replaceable `schema:"billing"`) -> `deform.NewTable(OrdersTable{})` or `deform.NewTempTable(...)`
+  - `deform.View` / `deform.UpdatableView` (`view:"active_orders"`, optional `schema:"..."`) -> `deform.NewView(...)` with `DefineView(v *deform.ViewDef) *deform.SelectQuery[S]`
+  - `deform.External` (`table:"ext_tbl" schema:"fixed_schema"`) -> `deform.NewExternal(...)` (`WithSchema` NEVER rewrites an `External` relation's schema)
+  - `deform.Derived` -> projection shapes for `Cols(shape)` / `ReturningAs("name", shape)` / `JSONTable`
+- Column tags (`Col[T]`, `NullCol[T]`, `JSONCol[T]`, `NullJSONCol[T]`):
+  - Format: `` `db:"column_name[,pk][,auto][,type:...][,pg:...][,mysql:...][,sqlite:...][,mark:...]"` ``
+  - Dialect override keys are `pg:` (NOT `postgres:`), `mysql:`, and `sqlite:`. On MySQL DDL, `string` and `[]byte` columns require `mysql:varchar(N)` / `mysql:text` / `mysql:blob` / `mysql:varbinary(N)` (or portable `type:...`). Use `type:date` for `DATE` columns mapped to `time.Time`.
+- Handle tags (`PrimaryKey`, `Unique`, `Check`, `ForeignKey`, `Index`, `Trigger`, `pg.Exclude`, `pg.Policy`):
+  - Every handle field MUST carry `` `name:"sql_object_name"` `` and be defined in `func (t MyTable) DefineTable(d *deform.TableDef)` (value receiver, never pointer receiver).
+  - Foreign keys use `.References(...)` for parent columns: `d.ForeignKey(t.UserFK, t.UserID).References(Users.ID).OnDelete(deform.Cascade)` (never pass foreign columns as arguments to `d.ForeignKey(...)`).
+- JSONTable column shapes (`pg.JSONTable` / `my.JSONTable`):
+  - Tag fields with `` `db:"col_name[,ordinality]" path:"$.json.path"` ``.
+
+## Queries, Writes & Pagination
+- Comparisons: `Eq`/`Neq`/`Gt`/`Gte`/`Lt`/`Lte` take Go values; `EqExpr`/`NeqExpr`/`GtExpr`/`GteExpr`/`LtExpr`/`LteExpr` take SQL expressions/columns. `In`/`NotIn` take `[]T` slices or `*SelectQuery[T]`.
+- Portable functions in `fn`: `fn.Count`, `fn.CountAll`, `fn.Sum`, `fn.Min`, `fn.Max`, `fn.Coalesce`, `fn.NullIf`, `fn.Lower`, `fn.Upper`, `fn.Cast*`, etc. (`fn.Avg` does NOT exist because SQL `AVG` return types differ across engines; use `pg.Avg`, `my.Avg`, or `lite.Avg`).
+- Row projection: `Select(func(r *deform.Row) T)`, `SelectCol(e)`, `Select2`..`Select5`, `Cols(shape)`.
+  - `r.Get(col)` returns `T` for `Col[T]` and `*T` for `NullCol[T]` (including `*deform.RawJSON` and `*[]byte`). Use `r.GetPtr(col)` for `*T`, `r.GetNull(col)` for `sql.Null[T]`, and `r.Nullable(nonNullKey, func(r *deform.Row) T)` for `LEFT JOIN` structs.
+  - **Never branch column reads (`r.Get*` / `r.Nullable`) on row data** (`if`, `switch`, `for`, `&&`, `||`, or after conditional `return`).
+  - `One(ctx) (T, error)` returns `deform.ErrNoRows` / `deform.ErrTooManyRows`; **`OneOrNil(ctx) (T, bool, error)` returns 3 values** `(val, found, err)`.
+  - `Page(page, perPage)` is **1-based** (`page >= 1`, `perPage >= 1`; `page <= 0` fails with `ErrInvalidArgument`).
+- Writes & DDL:
+  - `Insert(T)` / `Update(T)`: `.Set(col, val)`, `.SetExpr(col, expr)`, `.SetOpt(col, ptr)` (`nil` skips assignment; to write `NULL` use `.SetNull(nullCol)` or `deform.SetPtr(nullCol, ptr)` via `.Apply(...)`), `.SetDefault(col)`.
+  - `Update` and `Delete` require `.Where(...)` unless `.AllowGlobal()` is called; an `Update` with zero assignments requires `.AllowEmptySet()`.
+  - Batch inserts: `InsertBatch(T, items, func(item E, w *deform.RowWriter) { ... })` or `Insert(T).Rows(Values(T, items, fn))`. PostgreSQL COPY: `pg.CopyFrom(T, Values(T, items, fn))`.
+  - Schema creation: `db.CreateTable(T).IfNotExists().Exec(ctx)` or `db.CreateAll(T1, T2).Exec(ctx)` (runs topological FK creation + indexes).
+- Raw SQL: `deform.Raw[T]("expr with ?", arg)`, `deform.RawCond("cond with ?", arg)`, `db.Exec(ctx, deform.RawStmt("SELECT ... WHERE id = ?", id))`. Use `??` for a literal `?` operator (e.g. PG JSONB `payload ?? 'key'`). Multi-statement SQL and `XA` / raw `BEGIN`/`COMMIT` are rejected.
+
+## Transactions, Errors, Drivers & Observability
+- Transactions:
+  - `db.WithinTx(ctx, func(txCtx context.Context) error { ... }, opts...)` (always pass `txCtx` to inner queries, or `deform.DetachTx(txCtx)` to run outside).
+  - **`db.BeginTx(ctx, opts...) (*deform.Tx, context.Context, error)` returns 3 values** `(tx, txCtx, err)`.
+  - `my.WithConsistentSnapshot()` requires `deform.Isolation(deform.RepeatableRead)` on MySQL.
+  - `db.AfterCommit(txCtx, fn)` runs post-commit hooks on `deform`-managed transactions (including `WrapSQLTx` / `pgxdeform.WrapTx` of a `deform.BeginTx` transaction; external non-`deform` transactions return `ErrNoActiveTx`).
+- Error inspection & secrets:
+  - **`deform.DBError` intentionally does NOT implement `error`** — never call `errors.As(err, &dbErr)`! Always call **`dbErr, ok := deform.AsDBError(err)`** (returns `(deform.DBError, bool)`), or helpers `deform.IsUniqueViolation(err)`, `deform.IsForeignKeyViolation(err)`, `deform.Violates(err, Tbl.ConstraintHandle)`, `deform.IsRetryableTx(err)`.
+  - Wrap sensitive parameters with `deform.Secret(str)`: redacted to `***` across logs, hooks, `InlineSQL`, and `AsDBError(err).Message`.
+- `driver/pgx` (`pgxdeform`):
+  - `pgxdeform.NewClient(poolOrConn, opts...)`, `pgxdeform.NewAdapter(poolOrConn)`, `pgxdeform.WrapTx(tx)`, `pgxdeform.TxFrom(txCtx, db)`.
+  - `pgxdeform.Listen(ctx, conn, channel)`: always break/finish the returned `iter.Seq2` loop (which executes `UNLISTEN`) **before** calling `conn.Close(ctx)`.
+- `otel` (`deformotel`):
+  - Attach via `deform.NewClient(exec, dialect, deform.WithHooks(deformotel.NewHook(deformotel.WithDBQueryText(true))))`. Emits OTel SemConv spans and `db.client.operation.duration` metrics.
+- Testing & static analysis:
+  - `deformtest.Tx(t, db)`, `deformtest.CheckModels(t, rels...)`, `deformtest.CheckRowFunc(t, ReadModel)`.
+  - `go vet -vettool=/path/to/deformvet ./...` statically checks `rowbranch`, `modeltag`, `outerctx`, `definetable`, `discarded`, `unexecuted`, and `methodvalue`.
+- Removed v1 APIs (do NOT use): `UpdateBatch`, `BatchSize`, `WhereIf`, `IfPtr`, `EqCol`, `InSub`, `SubQuery`, `ColQuery`, `ReturningQuery`, `SetJSON`, `GetJSON`, `GetJSONPtr`, `d.UniqueIndex`, root `Sum`/`Count`/`Avg`/`Cast*`.

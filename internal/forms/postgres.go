@@ -49,8 +49,13 @@ func Postgres() map[ir.FormID]*ir.Form {
 		{ID: "TRUNCATE", Place: anyP, Since: 17},
 		{ID: "CREATE TABLE", Place: anyP, Since: 17},
 		{ID: "CREATE TABLE AS", Place: anyP, Since: 17},
+		{ID: "CREATE TABLE PARTITION OF", Place: anyP, Since: 17},
 		{ID: "DROP TABLE", Place: anyP, Since: 17},
 		{ID: "ALTER TABLE", Place: anyP, Since: 17},
+		{ID: "ALTER TABLE ATTACH PARTITION", Place: anyP, Since: 17},
+		{ID: "ALTER TABLE DETACH PARTITION", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
+			{Text: "CONCURRENTLY", Go: "DetachPartitionStmt.Concurrently", Place: noTx, Verdict: ir.Supported},
+		}},
 		{ID: "RENAME TABLE", Place: anyP, Since: 17},
 		{ID: "CREATE INDEX", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
 			{Text: "CONCURRENTLY", Go: "CreateIndexStmt.Concurrently", Place: noTx, Verdict: ir.Supported},
@@ -63,6 +68,7 @@ func Postgres() map[ir.FormID]*ir.Form {
 		{ID: "DROP VIEW", Place: anyP, Since: 17},
 		{ID: "RENAME VIEW", Place: anyP, Since: 17},
 		{ID: "CREATE MATERIALIZED VIEW", Place: anyP, Since: 17},
+		{ID: "DROP MATERIALIZED VIEW", Place: anyP, Since: 17},
 		{ID: "REFRESH MATERIALIZED VIEW", Place: anyP, Since: 17, Phrases: []ir.PhraseSpec{
 			{Text: "CONCURRENTLY", Go: "RefreshMatView.Concurrently", Place: noTx, Verdict: ir.Supported},
 		}},

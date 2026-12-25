@@ -32,6 +32,11 @@ var BeginTestTxFn func(ctx any, client any, logf func(string, ...any)) (txCtx an
 // force step-2 DefineTable/DefineView and validate CreateAll rendering.
 var CheckModelFn func(rel *Rel) error
 
+// CheckRowFuncFn is registered by package deform's init so deformtest.CheckRowFunc can
+// plan a row function directly against its bound expressions and verify consistent reads
+// across varied typed and NULL sample rows without false ErrNotVisible or dialect hardcoding.
+var CheckRowFuncFn func(run func(any)) error
+
 // TxShared is what holds for a transaction whichever client looks at it, so every client that wraps the same *sql.Tx has
 // the same one. It must not hold that *sql.Tx. When BeginTx started the transaction, origin points at its *Session so
 // WrapSQLTx(tx) reuses Place, ReadOnly, State, Err and Levels; for an external transaction origin is nil and TxState

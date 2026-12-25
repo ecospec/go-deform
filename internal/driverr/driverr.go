@@ -79,6 +79,10 @@ func Classify(err error) (Info, bool) {
 			info = got
 			return true
 		}
+		if got, ok := classifyConnLostMsg(e); ok {
+			info = got
+			return true
+		}
 		return false
 	}) {
 		return info, true
@@ -121,6 +125,22 @@ func stringField(rv reflect.Value, name string) string {
 		return ""
 	}
 	return f.String()
+}
+
+func classifyConnLostMsg(err error) (Info, bool) {
+	if err == nil {
+		return Info{}, false
+	}
+	msg := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(msg)
+	// go-sql-driver/mysql exports ErrInvalidConn = errors.New("invalid connection") (distinct from driver.ErrBadConn)
+	// when a pinned *sql.Tx / *sql.Conn socket is severed by MySQL KILL or server disconnect.
+	if lower == "invalid connection" || lower == "bad connection" || lower == "driver: bad connection" ||
+		strings.HasSuffix(lower, ": invalid connection") || strings.Contains(lower, "connection reset by peer") ||
+		strings.Contains(lower, "broken pipe") || strings.Contains(lower, "conn closed") {
+		return Info{Kind: ConnectionLost, Message: msg}, true
+	}
+	return Info{}, false
 }
 
 func classifyPG(err error) (Info, bool) {

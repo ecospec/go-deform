@@ -261,8 +261,9 @@ func (c *Client) beginSession(ctx context.Context, emitBeginHook bool, opts ...T
 		Levels:   []ir.Level{{}},
 		Shared:   shared,
 	}
-	// P1-01: attach *ir.Session to stdTx.shared so WrapSQLTx(tx) reuses full state & AfterCommit.
+	// P1-01: attach *ir.Session to stdTx.shared (and external adapter origin registry) so WrapSQLTx / pgxdeform.WrapTx reuses full state & AfterCommit.
 	shared.Attach(s)
+	registerTxOrigin(tx, s)
 
 	for _, then := range o.then {
 		rend, _, _, hasSec, err := renderStatement(c, then, false)
@@ -511,10 +512,12 @@ func (m *managedTxSession) Commit(ctx context.Context) error {
 	for _, raw := range afters {
 		if cb, ok := raw.(func(context.Context) error); ok && cb != nil {
 			if cbErr := cb(ctx); cbErr != nil {
+				unregisterTxOrigin(m.tx)
 				return fmt.Errorf("%w: %w", ErrAfterCommit, cbErr)
 			}
 		}
 	}
+	unregisterTxOrigin(m.tx)
 	return nil
 }
 
@@ -523,6 +526,7 @@ func (m *managedTxSession) Rollback(ctx context.Context) error {
 	already := m.session.State == ir.TxClosed
 	m.session.State = ir.TxClosed
 	m.session.Mu.Unlock()
+	unregisterTxOrigin(m.tx)
 	if already {
 		return nil
 	}

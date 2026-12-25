@@ -191,10 +191,16 @@ func (db DB) Clause(phrase string, args ...any) ir.Clause {
 		switch x := a.(type) {
 		case *ir.Object:
 			c.Objs = append(c.Objs, x)
+		case ir.OpaqueObject:
+			c.Objs = append(c.Objs, ir.OpenObject(x))
 		case []*ir.Object:
 			c.Objs = append(c.Objs, x...)
 		case stmt:
 			c.Stmts = append(c.Stmts, ir.OpenStmt(x.IRStmt()))
+		case ir.OpaqueStmt:
+			c.Stmts = append(c.Stmts, ir.OpenStmt(x))
+		case *ir.Stmt:
+			c.Stmts = append(c.Stmts, x)
 		case relation:
 			c.Rels = append(c.Rels, ir.OpenRel(x.IRRel()))
 		case ir.Assign:

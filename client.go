@@ -113,13 +113,13 @@ func (c *Client) setExec(exec Executor) {
 		return
 	}
 	if tx, ok := exec.(TxSession); ok {
+		if origin := lookupTxOrigin(tx); origin != nil {
+			c.sharedSession = origin
+			return
+		}
 		var shared *ir.TxShared
 		if t, ok := tx.(*stdTx); ok {
 			shared = t.shared
-			if origin := shared.Origin(); origin != nil {
-				c.sharedSession = origin
-				return
-			}
 		} else {
 			shared = new(ir.TxShared)
 		}
@@ -392,10 +392,13 @@ func primarySchema(c *Client, s *ir.Stmt) string {
 	if s == nil {
 		return ""
 	}
-	for _, phrase := range []string{"INTO", "UPDATE", "FROM", "TABLE"} {
-		if cl, ok := firstClause(s, phrase); ok && len(cl.Rels) > 0 && cl.Rels[0] != nil {
-			if cl.Rels[0].ID.Schema != "" {
+	for _, phrase := range []string{"INTO", "UPDATE", "TABLE", "MATERIALIZED VIEW", "VIEW", "VIRTUAL TABLE", "FROM"} {
+		if cl, ok := firstClause(s, phrase); ok {
+			if len(cl.Rels) > 0 && cl.Rels[0] != nil && cl.Rels[0].ID.Schema != "" {
 				return cl.Rels[0].ID.Schema
+			}
+			if len(cl.Objs) > 0 && cl.Objs[0] != nil && cl.Objs[0].Owner != nil && cl.Objs[0].Owner.ID.Schema != "" {
+				return cl.Objs[0].Owner.ID.Schema
 			}
 		}
 	}

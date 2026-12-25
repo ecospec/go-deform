@@ -86,6 +86,7 @@ func releaseRenderer(r *renderer) {
 	r.outerRels = r.outerRels[:0]
 	r.mysqlExcluded = nil
 	r.mysqlExcludedFromSelect = false
+	r.mysqlWroteExcludedAlias = false
 	r.sqliteReturningRel = nil
 	r.aggDepth = 0
 	r.inWhere = false
@@ -103,6 +104,13 @@ func releaseRenderer(r *renderer) {
 	r.hasNullableKey = false
 	r.cursorCols = nil
 	r.nullableKeyCols = nil
+	r.cteVirtualCols = nil
+	r.inTriggerBody = false
+	r.triggerTarget = nil
+	r.triggerTiming = ""
+	r.triggerOnlyDelete = false
+	r.triggerInsertOnly = false
+	r.funcTableRel = nil
 	rendererPool.Put(r)
 }
 
@@ -185,6 +193,7 @@ type renderer struct {
 	outerRels       []*ir.Rel
 	replayFrames    []*replayFrame
 	renderingBodies []*ir.Stmt
+	funcTableRel    *ir.Rel
 
 	reads   []string
 	targets []string
@@ -219,9 +228,16 @@ type renderer struct {
 
 	mysqlExcluded           *ir.Rel
 	mysqlExcludedFromSelect bool
+	mysqlWroteExcludedAlias bool
 	sqliteReturningRel      *ir.Rel
 	currentProj             []*ir.Node
 	setOpLeftCols           []ir.Out
+	cteVirtualCols          []string
+	inTriggerBody           bool
+	triggerTarget           *ir.Rel
+	triggerTiming           string
+	triggerOnlyDelete       bool
+	triggerInsertOnly       bool
 
 	err error
 }
@@ -278,6 +294,7 @@ func (r *renderer) reset(c *Client) {
 	r.unscoped = nil
 	r.mysqlExcluded = nil
 	r.mysqlExcludedFromSelect = false
+	r.mysqlWroteExcludedAlias = false
 	r.sqliteReturningRel = nil
 	r.currentProj = nil
 	r.setOpLeftCols = nil
@@ -446,10 +463,18 @@ func (r *renderer) writeRelRefName(rel *ir.Rel) {
 		return
 	}
 	if rel.ID.Kind == ir.RelOld {
+		if r.inTriggerBody && r.triggerInsertOnly {
+			r.fail(ErrNotVisible, "OLD row is not available in an INSERT-only trigger")
+			return
+		}
 		r.w("old")
 		return
 	}
 	if rel.ID.Kind == ir.RelNew {
+		if r.inTriggerBody && r.triggerOnlyDelete {
+			r.fail(ErrNotVisible, "NEW row is not available in a DELETE-only trigger")
+			return
+		}
 		r.w("new")
 		return
 	}
@@ -720,6 +745,28 @@ func (r *renderer) addParam(v any, n *ir.Node, castType string) {
 		r.writeLiteral(v, n)
 		return
 	}
+	// AD-04: When replaying a previously numbered PG term, emit the recorded $n placeholder (with identical CAST)
+	// without allocating a new parameter slot or duplicating args/bindings.
+	if r.db == ir.PostgreSQL && len(r.replayFrames) > 0 {
+		f := r.replayFrames[len(r.replayFrames)-1]
+		if f.reused != nil {
+			if f.pos >= len(f.reused) {
+				r.fail(ErrShape, "internal parameter replay overflow")
+				return
+			}
+			if castType != "" {
+				r.w("CAST(")
+			}
+			r.writePlaceholder(f.reused[f.pos])
+			f.pos++
+			if castType != "" {
+				r.w(" AS ")
+				r.w(castType)
+				r.wb(')')
+			}
+			return
+		}
+	}
 	if castType != "" {
 		r.w("CAST(")
 	}
@@ -842,13 +889,26 @@ func (r *renderer) encodeValue(v any, n *ir.Node) any {
 		}
 		return tm
 	}
-	if n != nil && n.Type() != nil && n.Type().Encode != nil {
-		enc, err := n.Type().Encode(v)
-		if err != nil {
-			r.err = err
-			return nil
+	var rec *ir.TypeRecord
+	if n != nil {
+		rec = n.Type()
+	}
+	if rec == nil {
+		rec = ir.RegisteredType(reflect.TypeOf(v))
+	}
+	if rec != nil {
+		ir.MarkUsed(rec)
+		if rec.Encode != nil {
+			enc, err := rec.Encode(v)
+			if err != nil {
+				r.err = err
+				return nil
+			}
+			if _, ok := enc.(ir.Secret); ok {
+				r.hasSecret = true
+			}
+			return enc
 		}
-		return enc
 	}
 	if r.dialect.Types != nil {
 		if rec := r.dialect.Types[reflect.TypeOf(v)]; rec != nil && rec.Encode != nil {
@@ -937,14 +997,42 @@ func (r *renderer) writeLiteral(v any, n *ir.Node) {
 		r.writeStringLit(string(b))
 		return
 	}
-	if n != nil && n.Type() != nil && n.Type().Literal != nil {
-		lit, err := n.Type().Literal(r.db, v)
-		if err != nil {
-			r.fail(ErrLiteral, "%v", err)
+	var litRec *ir.TypeRecord
+	if n != nil {
+		litRec = n.Type()
+	}
+	if litRec == nil {
+		litRec = ir.RegisteredType(reflect.TypeOf(v))
+	}
+	if litRec != nil {
+		ir.MarkUsed(litRec)
+		if litRec.Literal != nil {
+			lit, err := litRec.Literal(r.db, v)
+			if err != nil {
+				r.fail(ErrLiteral, "%v", err)
+				return
+			}
+			r.w(lit)
 			return
 		}
-		r.w(lit)
-		return
+		if litRec.Encode != nil {
+			ev, err := litRec.Encode(v)
+			if err != nil {
+				r.fail(ErrLiteral, "%v", err)
+				return
+			}
+			if s, ok := ev.(ir.Secret); ok {
+				r.hasSecret = true
+				if r.inlineMode {
+					r.w("'***'")
+					return
+				}
+				sv, _ := s.Value()
+				ev = sv
+			}
+			r.writeLiteral(ev, nil)
+			return
+		}
 	}
 	switch x := v.(type) {
 	case bool:

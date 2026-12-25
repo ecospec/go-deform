@@ -314,8 +314,8 @@ func Cycle(r Source, mark, path Column, cols ...Column) Source {
 // FuncTable writes call AS name (columns), for a function that returns rows.
 func FuncTable[S shapeStruct](name string, shape S, call Node) S {
 	return shaped("FuncTable", shape, &ir.Rel{
-		ID:   ir.RelID{Kind: ir.RelFuncTable, Name: name},
-		Outs: []ir.Out{{Name: name, Node: ir.NodeOf(call)}},
+		ID:   ir.RelID{Kind: ir.RelFuncTable, Name: name, Call: ir.NodeOf(call)},
+		Outs: outputs(shape),
 	})
 }
 

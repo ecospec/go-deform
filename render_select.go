@@ -76,25 +76,7 @@ func (r *renderer) renderSelectInner(s *ir.Stmt, form *ir.Form, isSubquery, isLa
 	}
 
 	// MySQL optimizer hints (single /*+ ... */ comment!).
-	if r.db == ir.MySQL {
-		var hints []string
-		for _, c := range s.Clauses {
-			if c.Phrase == "HINT" {
-				for _, n := range c.Nodes {
-					if s, ok := n.Val().(string); ok && s != "" {
-						hints = append(hints, s)
-					} else if n.Name() != "" {
-						hints = append(hints, n.Name())
-					}
-				}
-			}
-		}
-		if len(hints) > 0 {
-			r.w("/*+ ")
-			r.w(strings.Join(hints, " "))
-			r.w(" */ ")
-		}
-	}
+	r.renderMySQLHints(s, false)
 
 	// Step 1/2: plan and render projection.
 	var p *selectPlan
@@ -130,7 +112,11 @@ func (r *renderer) renderSelectInner(s *ir.Stmt, form *ir.Form, isSubquery, isLa
 		n := 0
 		for _, o := range s.Proj.Outs {
 			if o.Node == nil {
-				continue
+				if slices.Contains(r.cteVirtualCols, o.Name) {
+					continue
+				}
+				r.fail(ErrShape, "field %q of Cols shape was not set; set every field, or name it in SearchDepthFirst/Cycle inside With", o.Name)
+				return
 			}
 			if n > 0 {
 				r.w(", ")
@@ -348,12 +334,82 @@ func (r *renderer) renderCTE(cte *ir.Rel) {
 		}
 	}
 	r.wb('(')
+	var searchMod *ir.Modifier
+	var cycleMod *ir.Modifier
+	var virtualCols []string
+	for i := range cte.Mods {
+		m := &cte.Mods[i]
+		switch m.Phrase {
+		case "SEARCH DEPTH FIRST", "SEARCH BREADTH FIRST":
+			if r.db != ir.PostgreSQL {
+				r.fail(ErrUnsupportedByDialect, "%s is only supported on PostgreSQL", m.Phrase)
+				return
+			}
+			if len(m.Nodes) < 2 || m.Nodes[0] == nil {
+				r.fail(ErrShape, "%s requires a sequence column and at least one BY column", m.Phrase)
+				return
+			}
+			searchMod = m
+			virtualCols = append(virtualCols, m.Nodes[0].Name())
+		case "CYCLE":
+			if r.db != ir.PostgreSQL {
+				r.fail(ErrUnsupportedByDialect, "CYCLE is only supported on PostgreSQL")
+				return
+			}
+			if len(m.Nodes) < 3 || m.Nodes[0] == nil || m.Nodes[1] == nil {
+				r.fail(ErrShape, "CYCLE requires mark, path, and at least one tracked column")
+				return
+			}
+			cycleMod = m
+			virtualCols = append(virtualCols, m.Nodes[0].Name(), m.Nodes[1].Name())
+		}
+	}
 	if cte.ID.Body != nil {
+		switch cte.ID.Body.Form {
+		case "INSERT", "UPDATE", "DELETE", "MERGE":
+			if r.db != ir.PostgreSQL {
+				r.fail(ErrUnsupportedByDialect, "writable CTE (%s in WITH) is only supported on PostgreSQL", cte.ID.Body.Form)
+				return
+			}
+			if len(r.scopes) > 1 {
+				r.fail(ErrShape, "WITH clause containing a data-modifying statement (%s) must be at the top level", cte.ID.Body.Form)
+				return
+			}
+		}
+		prevVirtual := r.cteVirtualCols
+		r.cteVirtualCols = virtualCols
 		r.renderNestedQuery(cte.ID.Body, false)
+		r.cteVirtualCols = prevVirtual
 	} else if cte.ID.Rows != nil {
 		r.renderRowSetSource(cte.ID.Rows, cte.ID.Name)
 	}
 	r.wb(')')
+	if searchMod != nil {
+		r.wb(' ')
+		r.w(searchMod.Phrase)
+		r.w(" BY ")
+		for i, n := range searchMod.Nodes[1:] {
+			if i > 0 {
+				r.w(", ")
+			}
+			r.writeIdent(n.Name())
+		}
+		r.w(" SET ")
+		r.writeIdent(searchMod.Nodes[0].Name())
+	}
+	if cycleMod != nil {
+		r.w(" CYCLE ")
+		for i, n := range cycleMod.Nodes[2:] {
+			if i > 0 {
+				r.w(", ")
+			}
+			r.writeIdent(n.Name())
+		}
+		r.w(" SET ")
+		r.writeIdent(cycleMod.Nodes[0].Name())
+		r.w(" USING ")
+		r.writeIdent(cycleMod.Nodes[1].Name())
+	}
 }
 
 func (r *renderer) renderSelectBodyClauses(s *ir.Stmt, sc *renderScope, includeOrderLimit bool) {
@@ -694,17 +750,71 @@ func (r *renderer) renderRel(rel *ir.Rel) {
 			r.writeIdent(name)
 		}
 	case rel.ID.Kind == ir.RelFuncTable:
+		call := rel.ID.Call
 		if len(rel.Mods) > 0 && len(rel.Mods[0].Nodes) > 0 {
-			r.renderNode(rel.Mods[0].Nodes[0])
-		} else if len(rel.Outs) > 0 && rel.Outs[0].Node != nil {
-			r.renderNode(rel.Outs[0].Node)
+			call = rel.Mods[0].Nodes[0]
 		}
+		isRecord := call != nil && call.Op() == ir.OpPostfix && call.Name() == "AS RECORD"
+		actualCall := call
+		if isRecord {
+			actualCall = call.X()
+		}
+		if r.db == ir.MySQL && actualCall != nil && strings.EqualFold(actualCall.Name(), "JSON_TABLE") && actualCall.NumArgs() == 2 {
+			r.renderMySQLJSONTableFunc(actualCall, rel.Outs)
+		} else if actualCall != nil {
+			prevFT := r.funcTableRel
+			r.funcTableRel = rel
+			r.renderNode(actualCall)
+			r.funcTableRel = prevFT
+		}
+		alias := rel.ID.Name
 		if rel.Alias != "" {
+			alias = rel.Alias
+		}
+		if alias != "" {
 			r.w(" AS ")
-			r.writeIdent(rel.Alias)
-		} else if rel.ID.Name != "" {
-			r.w(" AS ")
-			r.writeIdent(rel.ID.Name)
+			r.writeIdent(alias)
+		}
+		if isRecord {
+			if r.db != ir.PostgreSQL {
+				r.fail(ErrUnsupportedByDialect, "pg.RecordTable is only supported on PostgreSQL")
+				return
+			}
+			r.w(" (")
+			for i, o := range rel.Outs {
+				if i > 0 {
+					r.w(", ")
+				}
+				r.writeIdent(o.Name)
+				r.wb(' ')
+				sqlType := r.columnSQLType(rel, ir.Column{Name: o.Name, Type: o.Type, Tag: o.Tag, Nullable: o.Nullable})
+				if r.err != nil {
+					return
+				}
+				r.w(sqlType)
+			}
+			r.wb(')')
+		} else if len(rel.Outs) > 0 && actualCall != nil {
+			callName := strings.ToUpper(actualCall.Name())
+			if r.db == ir.PostgreSQL && callName != "JSON_TABLE" && callName != "XMLTABLE" {
+				r.w(" (")
+				for i, o := range rel.Outs {
+					if i > 0 {
+						r.w(", ")
+					}
+					r.writeIdent(o.Name)
+				}
+				r.wb(')')
+			} else if r.db == ir.MySQL && actualCall.Op() == ir.OpRaw {
+				r.w(" (")
+				for i, o := range rel.Outs {
+					if i > 0 {
+						r.w(", ")
+					}
+					r.writeIdent(o.Name)
+				}
+				r.wb(')')
+			}
 		}
 	default:
 		r.recordRead(rel)
@@ -716,7 +826,8 @@ func (r *renderer) renderRel(rel *ir.Rel) {
 	}
 	// Trailing modifiers (TABLESAMPLE, FORCE INDEX, INDEXED BY, raw TableClause)
 	for _, m := range rel.Mods {
-		if m.Phrase == "ONLY" || m.Phrase == "MATERIALIZED" || m.Phrase == "NOT MATERIALIZED" {
+		switch m.Phrase {
+		case "ONLY", "MATERIALIZED", "NOT MATERIALIZED", "SEARCH DEPTH FIRST", "SEARCH BREADTH FIRST", "CYCLE":
 			continue
 		}
 		if m.DBs != 0 && !r.checkDB(m.DBs, m.Phrase) {
@@ -743,14 +854,181 @@ func (r *renderer) renderRel(rel *ir.Rel) {
 				}
 			}
 		} else if len(m.Nodes) > 0 {
-			for i, mn := range m.Nodes {
-				if i > 0 {
-					r.w(", ")
+			if m.Phrase == "PARTITION" {
+				r.w(" (")
+				for i, mn := range m.Nodes {
+					if i > 0 {
+						r.w(", ")
+					}
+					r.renderNode(mn)
 				}
-				r.renderNode(mn)
+				r.wb(')')
+			} else {
+				for i, mn := range m.Nodes {
+					if i > 0 {
+						r.w(", ")
+					}
+					r.renderNode(mn)
+				}
 			}
 		}
 	}
+}
+
+func (r *renderer) renderMySQLHints(s *ir.Stmt, leadingSpace bool) {
+	if r.db != ir.MySQL {
+		for _, c := range s.Clauses {
+			if c.Phrase == "HINT" && c.DBs != 0 && c.DBs&r.db == 0 {
+				r.checkDB(c.DBs, "HINT")
+				return
+			}
+		}
+		return
+	}
+	var hints []string
+	for _, c := range s.Clauses {
+		if c.Phrase != "HINT" {
+			continue
+		}
+		for _, n := range c.Nodes {
+			if n == nil {
+				continue
+			}
+			var h string
+			switch {
+			case n.Op() == ir.OpCall:
+				saved := r.buf
+				savedLit := r.inLitCtx
+				r.buf = make([]byte, 0, 32)
+				r.inLitCtx = true
+				r.renderCall(n)
+				h = string(r.buf)
+				r.buf = saved
+				r.inLitCtx = savedLit
+			case n.Val() != nil:
+				if str, ok := n.Val().(string); ok {
+					h = str
+				}
+			default:
+				h = n.Name()
+			}
+			if strings.Contains(h, "*/") {
+				r.fail(ErrRawArgMismatch, "MySQL optimizer hint cannot contain */")
+				return
+			}
+			if h != "" {
+				hints = append(hints, h)
+			}
+		}
+	}
+	if len(hints) == 0 {
+		return
+	}
+	if leadingSpace {
+		r.wb(' ')
+	}
+	r.w("/*+ ")
+	r.w(strings.Join(hints, " "))
+	r.w(" */")
+	if !leadingSpace {
+		r.wb(' ')
+	}
+}
+
+func (r *renderer) renderMySQLJSONTableFunc(call *ir.Node, outs []ir.Out) {
+	if len(outs) == 0 {
+		r.fail(ErrShape, "my.JSONTable shape has no columns")
+		return
+	}
+	r.w("JSON_TABLE(")
+	r.renderNode(call.ArgAt(0))
+	r.w(", ")
+	prevLit := r.inLitCtx
+	r.inLitCtx = true
+	r.renderNode(call.ArgAt(1))
+	r.inLitCtx = prevLit
+	r.w(" COLUMNS (")
+	for i, o := range outs {
+		if i > 0 {
+			r.w(", ")
+		}
+		r.writeIdent(o.Name)
+		opts, _ := splitTagFlags(o.Tag)
+		isOrd := false
+		for _, p := range opts {
+			if strings.EqualFold(strings.TrimSpace(p), "ordinality") {
+				isOrd = true
+			}
+		}
+		if isOrd {
+			r.w(" FOR ORDINALITY")
+			continue
+		}
+		r.wb(' ')
+		r.w(mysqlJSONTableColType(o, opts))
+		r.w(" PATH ")
+		jpath := o.Path
+		if jpath == "" {
+			if isSimpleJSONKey(o.Name) {
+				jpath = "$." + o.Name
+			} else {
+				jpath = `$.` + `"` + strings.ReplaceAll(strings.ReplaceAll(o.Name, `\`, `\\`), `"`, `\"`) + `"`
+			}
+		}
+		r.writeLiteral(jpath, nil)
+		r.w(" ERROR ON ERROR")
+	}
+	r.w("))")
+}
+
+func mysqlJSONTableColType(o ir.Out, opts []string) string {
+	for _, part := range opts {
+		p := strings.TrimSpace(part)
+		if v, ok := strings.CutPrefix(p, "mysql:"); ok && v != "" {
+			return v
+		}
+		if v, ok := strings.CutPrefix(p, "type:"); ok && v != "" {
+			return v
+		}
+	}
+	if o.Type != nil {
+		if nm := o.Type.Names[1]; nm != "" {
+			return nm
+		}
+		if o.Type.Go != nil {
+			switch o.Type.Go.Kind() {
+			case reflect.String:
+				return "LONGTEXT"
+			case reflect.Bool:
+				return "TINYINT(1)"
+			case reflect.Int8, reflect.Int16:
+				return "SMALLINT"
+			case reflect.Int32:
+				return "INT"
+			case reflect.Int, reflect.Int64:
+				return "BIGINT"
+			case reflect.Uint8, reflect.Uint16:
+				return "SMALLINT UNSIGNED"
+			case reflect.Uint32:
+				return "INT UNSIGNED"
+			case reflect.Uint, reflect.Uint64:
+				return "BIGINT UNSIGNED"
+			case reflect.Float32, reflect.Float64:
+				return "DOUBLE"
+			}
+		}
+		switch o.Type.Kind {
+		case ir.KindTime:
+			return "DATETIME(6)"
+		case ir.KindJSON:
+			return "JSON"
+		case ir.KindNumber:
+			return "DECIMAL(65,30)"
+		case ir.KindBool:
+			return "TINYINT(1)"
+		}
+	}
+	return "LONGTEXT"
 }
 
 func (r *renderer) renderSetOp(s *ir.Stmt, form *ir.Form) {

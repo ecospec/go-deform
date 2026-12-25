@@ -41,9 +41,32 @@ type RawClass struct {
 	IsWith        bool
 }
 
-// ValidateRawSyntax checks raw SQL text for balanced quotes (including PG dollar quotes), comments,
-// semicolons, positional $n parameters, and malformed ?ident tokens.
+// ValidateRawSyntax checks an inline raw SQL fragment for balanced quotes (including PG dollar quotes),
+// comments, zero unquoted semicolons, no positional $n parameters, and no malformed ?ident tokens.
 func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error {
+	return validateRawLexical(db, text, trailingComment, false)
+}
+
+// ValidateRawBodySyntax checks a PL/pgSQL trigger function body template: quotes, comments, dollar quotes,
+// positional $n, and ?ident are checked, while semicolons separating routine statements are permitted.
+func ValidateRawBodySyntax(db ir.Databases, text string) error {
+	return validateRawLexical(db, text, false, true)
+}
+
+// ValidateRawStmtSyntax checks a whole raw SQL statement (RawStmt): quotes, comments, dollar quotes,
+// positional $n, and ?ident are checked, and semicolons are permitted only as a trailing terminator,
+// inside parentheses, inside dollar-quoted bodies, or inside CREATE/ALTER routine/trigger BEGIN...END blocks.
+func ValidateRawStmtSyntax(db ir.Databases, text string, trailingComment bool) error {
+	if err := validateRawLexical(db, text, trailingComment, true); err != nil {
+		return err
+	}
+	if hasSecondRawStatement(db, text) {
+		return fmt.Errorf("semicolon is not allowed to chain a second statement; send one statement at a time")
+	}
+	return nil
+}
+
+func validateRawLexical(db ir.Databases, text string, trailingComment bool, allowSemicolons bool) error {
 	n := len(text)
 	i := 0
 	for i < n {
@@ -71,8 +94,11 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 			i += 1 + end + 1
 			continue
 		}
-		// Block comments /* ... */ (nested on PostgreSQL)
+		// Block comments /* ... */ (nested on PostgreSQL; reject MySQL /*! executable comments)
 		if c == '/' && i+1 < n && text[i+1] == '*' {
+			if db == ir.MySQL && i+2 < n && text[i+2] == '!' {
+				return fmt.Errorf("MySQL executable comment /*! ... */ is not allowed in raw SQL")
+			}
 			depth := 1
 			i += 2
 			for i < n && depth > 0 {
@@ -91,8 +117,9 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 			}
 			continue
 		}
-		// Single-quoted string
+		// Single-quoted string (handles PostgreSQL E'...' backslash escapes and MySQL backslash escapes)
 		if c == '\'' {
+			pgEscape := db == ir.PostgreSQL && i > 0 && (text[i-1] == 'E' || text[i-1] == 'e') && (i == 1 || !isWordChar(text[i-2]))
 			i++
 			closed := false
 			for i < n {
@@ -105,7 +132,7 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 					closed = true
 					break
 				}
-				if db == ir.MySQL && text[i] == '\\' && i+1 < n {
+				if (db == ir.MySQL || pgEscape) && text[i] == '\\' && i+1 < n {
 					i += 2
 					continue
 				}
@@ -126,9 +153,17 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 						i += 2
 						continue
 					}
+					if db == ir.MySQL && text[i] == '\\' && i+1 < n {
+						i += 2
+						continue
+					}
 					i++
 					closed = true
 					break
+				}
+				if db == ir.MySQL && text[i] == '\\' && i+1 < n {
+					i += 2
+					continue
 				}
 				i++
 			}
@@ -158,9 +193,18 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 			}
 			continue
 		}
-		// Dollar-quote or positional $n on PostgreSQL
+		// SQLite bracketed identifier [...]
+		if c == '[' && db == ir.SQLite {
+			end := strings.IndexByte(text[i+1:], ']')
+			if end < 0 {
+				return fmt.Errorf("unclosed bracketed identifier [")
+			}
+			i += 1 + end + 1
+			continue
+		}
+		// Dollar-quote or positional $n on PostgreSQL (or unbound raw statement with db == AllDatabases / 0)
 		if c == '$' {
-			if tag, tagLen, ok := matchDollarQuote(text[i:]); ok && db == ir.PostgreSQL {
+			if tag, tagLen, ok := matchDollarQuote(text[i:]); ok && (db == ir.PostgreSQL || db == 0 || db&ir.PostgreSQL != 0) {
 				i += tagLen
 				end := strings.Index(text[i:], tag)
 				if end < 0 {
@@ -173,7 +217,7 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 				return fmt.Errorf("positional placeholder $n is not allowed; use ?")
 			}
 		}
-		if c == ';' {
+		if c == ';' && !allowSemicolons {
 			return fmt.Errorf("semicolon is not allowed in a single statement")
 		}
 		if c == '?' {
@@ -184,6 +228,116 @@ func ValidateRawSyntax(db ir.Databases, text string, trailingComment bool) error
 		i++
 	}
 	return nil
+}
+
+var rawRoutineObjects = map[string]bool{
+	"TABLE": true, "VIEW": true, "INDEX": true, "TRIGGER": true,
+	"PROCEDURE": true, "FUNCTION": true, "EVENT": true, "DATABASE": true,
+	"SCHEMA": true, "USER": true, "ROLE": true, "SERVER": true,
+	"RULE": true, "TYPE": true, "SEQUENCE": true,
+}
+
+func hasSecondRawStatement(db ir.Databases, text string) bool {
+	toks := scanTokensWithPunct(db, text)
+	for len(toks) > 0 && toks[len(toks)-1] == ";" {
+		toks = toks[:len(toks)-1]
+	}
+	if len(toks) == 0 {
+		return false
+	}
+	words := make([]string, len(toks))
+	for i, t := range toks {
+		if t != "''" && t != `""` && t != "$$" {
+			words[i] = t
+		}
+	}
+	kind := ""
+	for _, x := range words[1:] {
+		if rawRoutineObjects[x] {
+			kind = x
+			break
+		}
+	}
+	if db == ir.MySQL && (words[0] == "CREATE" || words[0] == "ALTER") &&
+		(kind == "TRIGGER" || kind == "PROCEDURE" || kind == "FUNCTION" || kind == "EVENT") {
+		blockDepth, ctrlDepth, paren := 0, 0, 0
+		sawBlock := false
+		for i, x := range words {
+			nxt := ""
+			if i+1 < len(words) {
+				nxt = words[i+1]
+			}
+			switch x {
+			case "(":
+				paren++
+			case ")":
+				paren--
+			case "BEGIN":
+				blockDepth++
+				sawBlock = true
+			case "IF", "WHILE", "LOOP", "REPEAT":
+				if i == 0 || words[i-1] != "END" {
+					ctrlDepth++
+				}
+			case "CASE":
+				ctrlDepth++
+			case "END":
+				if nxt == "IF" || nxt == "WHILE" || nxt == "LOOP" || nxt == "REPEAT" || nxt == "CASE" {
+					if ctrlDepth > 0 {
+						ctrlDepth--
+					}
+				} else if blockDepth > 0 {
+					blockDepth--
+					if blockDepth == 0 && ctrlDepth == 0 && i < len(words)-1 {
+						return true
+					}
+				} else if ctrlDepth > 0 {
+					ctrlDepth--
+				}
+			case ";":
+				if paren <= 0 && blockDepth == 0 && ctrlDepth == 0 {
+					if sawBlock || i < len(words)-1 {
+						return true
+					}
+				}
+			}
+		}
+		return blockDepth != 0 || ctrlDepth != 0
+	}
+	start, stop := len(words), len(words)
+	if db == ir.SQLite && words[0] == "CREATE" && kind == "TRIGGER" {
+		for i, x := range words {
+			if x == "BEGIN" {
+				start = i
+				break
+			}
+		}
+	}
+	if db == ir.PostgreSQL && words[0] == "CREATE" {
+		for i := 1; i < len(words); i++ {
+			if words[i] == "ATOMIC" && words[i-1] == "BEGIN" {
+				start = i
+				break
+			}
+		}
+	}
+	for i := start + 1; i < len(words); i++ {
+		if words[i] == "END" && (words[i-1] == ";" || words[i-1] == "ATOMIC") {
+			stop = i
+			break
+		}
+	}
+	depth := 0
+	for i, x := range words {
+		if x == "(" {
+			depth++
+		} else if x == ")" {
+			depth--
+		} else if x == ";" && depth <= 0 && !(start < i && i < stop) {
+			return true
+		}
+	}
+	return stop < len(words)-1
 }
 
 // matchDollarQuote checks whether s begins with a valid PostgreSQL dollar-quote tag: $$ or $[A-Za-z_][A-Za-z0-9_]*$.
@@ -432,10 +586,18 @@ func hasWriteVerb(toks []string) bool {
 
 // scanTokens returns uppercased top-level SQL keywords and parentheses, skipping strings and comments.
 func scanTokens(db ir.Databases, text string, limit int) []string {
+	return scanTokensCore(db, text, limit, false)
+}
+
+func scanTokensWithPunct(db ir.Databases, text string) []string {
+	return scanTokensCore(db, text, 0, true)
+}
+
+func scanTokensCore(db ir.Databases, text string, limit int, includeSemicolon bool) []string {
 	var toks []string
 	n := len(text)
 	i := 0
-	for i < n && len(toks) < limit {
+	for i < n && (limit <= 0 || len(toks) < limit) {
 		c := text[i]
 		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
 			i++
@@ -474,6 +636,7 @@ func scanTokens(db ir.Databases, text string, limit int) []string {
 			continue
 		}
 		if c == '\'' {
+			pgEscape := db == ir.PostgreSQL && i > 0 && (text[i-1] == 'E' || text[i-1] == 'e') && (i == 1 || !isWordChar(text[i-2]))
 			i++
 			for i < n {
 				if text[i] == '\'' {
@@ -484,7 +647,7 @@ func scanTokens(db ir.Databases, text string, limit int) []string {
 					i++
 					break
 				}
-				if db == ir.MySQL && text[i] == '\\' && i+1 < n {
+				if (db == ir.MySQL || pgEscape) && text[i] == '\\' && i+1 < n {
 					i += 2
 					continue
 				}
@@ -504,17 +667,46 @@ func scanTokens(db ir.Databases, text string, limit int) []string {
 					i++
 					break
 				}
+				if db == ir.MySQL && text[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
 				i++
 			}
 			toks = append(toks, `""`)
 			continue
 		}
-		if c == '(' || c == ')' {
+		if c == '`' && db != ir.PostgreSQL {
+			i++
+			for i < n {
+				if text[i] == '`' {
+					if i+1 < n && text[i+1] == '`' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			toks = append(toks, `""`)
+			continue
+		}
+		if c == '[' && db == ir.SQLite {
+			if end := strings.IndexByte(text[i+1:], ']'); end >= 0 {
+				i += 1 + end + 1
+			} else {
+				break
+			}
+			toks = append(toks, `""`)
+			continue
+		}
+		if c == '(' || c == ')' || (includeSemicolon && c == ';') {
 			toks = append(toks, string(c))
 			i++
 			continue
 		}
-		if c == '$' && db == ir.PostgreSQL {
+		if c == '$' && (db == ir.PostgreSQL || db == 0 || db&ir.PostgreSQL != 0) {
 			if tag, l, ok := matchDollarQuote(text[i:]); ok {
 				i += l
 				if end := strings.Index(text[i:], tag); end >= 0 {

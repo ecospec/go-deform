@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -17,6 +18,10 @@ import (
 
 	"github.com/ecospec/go-deform/internal/ir"
 )
+
+func init() {
+	ir.CheckRowFuncFn = checkRowFuncImpl
+}
 
 // cell is a slot without its type, as the code that reads a result row sees it. n is the expression the value comes
 // from: it says what the type of the slot cannot, that the text is a JSON document.
@@ -621,6 +626,218 @@ func (r *Row) end() error {
 			r.next, len(r.reads)), ErrInconsistentRowRead})
 	}
 	return r.err
+}
+
+func checkPlannedNode(n *ir.Node, dbs *ir.Databases) error {
+	if n == nil {
+		return &reason{"deform: row function read an unbound column or nil expression; bind the model with NewTable", ErrDefinition}
+	}
+	if n.Op() == ir.OpColumn && n.Name() == "" {
+		return &reason{"deform: row function read an unbound column; bind the model with NewTable", ErrDefinition}
+	}
+	if n.DBs() != 0 {
+		*dbs &= n.DBs()
+	}
+	for i := range n.NumArgs() {
+		if err := checkPlannedNode(n.ArgAt(i), dbs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sampleTripletForMeta(m plannedMeta, col *ir.Node) (zeroVal, altA, altB any) {
+	if col != nil && col.Kind() == ir.KindJSON {
+		if col.Op() == ir.OpJSONRows {
+			return []byte("[]"), []byte("[]"), []byte("[]")
+		}
+		gt := m.goType
+		for gt != nil && gt.Kind() == reflect.Pointer {
+			gt = gt.Elem()
+		}
+		if gt != nil {
+			switch gt.Kind() {
+			case reflect.Slice, reflect.Array:
+				if gt.Elem().Kind() != reflect.Uint8 || gt == reflect.TypeFor[RawJSON]() || gt == reflect.TypeFor[jsontext.Value]() {
+					if gt == reflect.TypeFor[RawJSON]() || gt == reflect.TypeFor[jsontext.Value]() {
+						return []byte("{}"), []byte(`{"a":1}`), []byte(`{"b":2}`)
+					}
+					return []byte("[]"), []byte("[]"), []byte("[]")
+				}
+			case reflect.String:
+				return []byte(`""`), []byte(`"alpha"`), []byte(`"beta"`)
+			case reflect.Bool:
+				return []byte("false"), []byte("true"), []byte("false")
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+				reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+				reflect.Float32, reflect.Float64:
+				return []byte("0"), []byte("1"), []byte("2")
+			}
+		}
+		return []byte("{}"), []byte(`{"a":1}`), []byte(`{"b":2}`)
+	}
+
+	if m.rec != nil && len(m.rec.Labels) > 0 {
+		l0 := m.rec.Labels[0]
+		l1 := m.rec.Labels[min(1, len(m.rec.Labels)-1)]
+		l2 := m.rec.Labels[len(m.rec.Labels)-1]
+		return l0, l1, l2
+	}
+
+	switch m.slotKind {
+	case ir.SlotInt64, ir.SlotInt, ir.SlotInt32:
+		return int64(0), int64(1), int64(2)
+	case ir.SlotFloat64:
+		return float64(0), float64(1.5), float64(2.5)
+	case ir.SlotBool:
+		return false, true, false
+	case ir.SlotString:
+		return "", "alpha", "beta"
+	case ir.SlotTime:
+		if col != nil && col.Type() == ir.DateType {
+			return "2025-01-01", "2026-02-03", "2026-07-08"
+		}
+		return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+			time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
+			time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+	}
+
+	if m.isNullKey {
+		return int64(0), int64(1), int64(2)
+	}
+
+	gt := m.goType
+	for gt != nil && gt.Kind() == reflect.Pointer {
+		gt = gt.Elem()
+	}
+	if gt == nil {
+		return int64(0), int64(1), int64(2)
+	}
+	if gt == reflect.TypeFor[time.Time]() {
+		return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+			time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
+			time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+	}
+	if gt == reflect.TypeFor[RawJSON]() || gt == reflect.TypeFor[jsontext.Value]() {
+		return []byte("{}"), []byte(`{"a":1}`), []byte(`{"b":2}`)
+	}
+	switch gt.Kind() {
+	case reflect.Bool:
+		return false, true, false
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return int64(0), int64(1), int64(2)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return int64(0), int64(1), int64(2)
+	case reflect.Float32, reflect.Float64:
+		return float64(0), float64(1.5), float64(2.5)
+	case reflect.String:
+		return "", "alpha", "beta"
+	case reflect.Slice:
+		if gt.Elem().Kind() == reflect.Uint8 {
+			return []byte{}, []byte("alpha"), []byte("beta")
+		}
+		return "{}", "{}", "{}"
+	case reflect.Array:
+		if gt.Len() == 16 && gt.Elem().Kind() == reflect.Uint8 {
+			return "00000000-0000-0000-0000-000000000000",
+				"11111111-1111-1111-1111-111111111111",
+				"22222222-2222-2222-2222-222222222222"
+		}
+	case reflect.Struct:
+		if strings.HasPrefix(gt.Name(), "Array[") {
+			return "{}", "{}", "{}"
+		}
+	}
+	return "", "alpha", "beta"
+}
+
+func checkRowFuncImpl(run func(any)) error {
+	st := &ir.Stmt{Form: "SELECT", Proj: ir.Projection{Kind: ir.ProjFunc, Run: func(row any) any {
+		run(row)
+		return nil
+	}}}
+	plan, err := planProjection(st)
+	if err != nil {
+		return err
+	}
+	allowedDBs := ir.AllDatabases
+	for _, col := range plan.cols {
+		if err := checkPlannedNode(col, &allowedDBs); err != nil {
+			return err
+		}
+	}
+	if len(plan.cols) > 0 && allowedDBs == 0 {
+		return &reason{"deform: row function mixes expressions from incompatible dialects", ErrUnsupportedByDialect}
+	}
+	colCount := len(plan.cols)
+	if colCount == 0 {
+		// Still run once in execution mode to catch branches gated on IsPlanning().
+		ss := acquireScanState(plan, nil, 0)
+		defer releaseScanState(ss)
+		if err := ss.row.begin(nil); err == nil {
+			run(&ss.row)
+			if endErr := ss.row.end(); errors.Is(endErr, ErrInconsistentRowRead) {
+				return endErr
+			}
+		}
+		return nil
+	}
+
+	colMeta := make([]plannedMeta, colCount)
+	for _, m := range plan.meta {
+		if m.col >= 0 && m.col < colCount {
+			colMeta[m.col] = m
+		}
+	}
+	zeros := make([]any, colCount)
+	altAs := make([]any, colCount)
+	altBs := make([]any, colCount)
+	for c := range colCount {
+		zeros[c], altAs[c], altBs[c] = sampleTripletForMeta(colMeta[c], plan.cols[c])
+	}
+
+	var rows [][]any
+	// Row 0: nullable columns -> nil, non-null columns -> zero sample.
+	rowNullZero := make([]any, colCount)
+	for c := range colCount {
+		if plan.colNullableOk[c] {
+			rowNullZero[c] = nil
+		} else {
+			rowNullZero[c] = zeros[c]
+		}
+	}
+	rows = append(rows, rowNullZero, zeros, altAs, altBs)
+
+	// Per-column toggle rows so single-column conditions (including bool true/false and nil/non-nil) are exercised.
+	for c := range colCount {
+		toggleA := make([]any, colCount)
+		copy(toggleA, zeros)
+		toggleA[c] = altAs[c]
+		rows = append(rows, toggleA)
+
+		if plan.colNullableOk[c] {
+			toggleNil := make([]any, colCount)
+			copy(toggleNil, altAs)
+			toggleNil[c] = nil
+			rows = append(rows, toggleNil)
+		}
+	}
+
+	ss := acquireScanState(plan, nil, colCount)
+	defer releaseScanState(ss)
+	for _, vals := range rows {
+		if err := ss.row.begin(vals); err != nil {
+			if errors.Is(err, ErrInconsistentRowRead) {
+				return err
+			}
+			continue
+		}
+		run(&ss.row)
+		if endErr := ss.row.end(); errors.Is(endErr, ErrInconsistentRowRead) {
+			return endErr
+		}
+	}
+	return nil
 }
 
 // decodeJSONRowsSlot decodes a JSONRows array-of-arrays payload into the target []T valueSlot.

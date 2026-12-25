@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"encoding/json/v2"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -43,10 +44,13 @@ func (r *renderer) renderInsert(s *ir.Stmt, form *ir.Form) {
 	var withClause ir.Clause
 	if hasWith {
 		withClause = ir.Clause{Phrase: "WITH", Rels: withRels}
-		sc := &renderScope{targetRel: target, with: withRels, nullable: map[*ir.Rel]bool{}}
-		r.scopes = append(r.scopes, sc)
-		defer func() { r.scopes = r.scopes[:len(r.scopes)-1] }()
 	}
+	sc := r.allocScope(false, false)
+	sc.targetRel = target
+	sc.from = []*ir.Rel{target}
+	sc.with = withRels
+	r.scopes = append(r.scopes, sc)
+	defer func() { r.scopes = r.scopes[:len(r.scopes)-1] }()
 
 	// MySQL INSERT ... WITH rewrite (#17): CTE sits before SELECT, not before INSERT.
 	if hasWith && r.db != ir.MySQL {
@@ -62,6 +66,7 @@ func (r *renderer) renderInsert(s *ir.Stmt, form *ir.Form) {
 	} else {
 		r.w("INSERT")
 	}
+	r.renderMySQLHints(s, true)
 	// Check OR IGNORE / OR REPLACE (SQLite) and IGNORE (MySQL) modifiers from Ext
 	for _, c := range s.Clauses {
 		if c.Phrase == "IGNORE" {
@@ -204,8 +209,9 @@ func (r *renderer) renderInsert(s *ir.Stmt, form *ir.Form) {
 	if hasDupKey {
 		r.checkPhrase(form, "ON DUPLICATE KEY UPDATE")
 		r.mysqlExcluded = &ir.Rel{ID: ir.RelID{Kind: ir.RelExcluded, Name: "_excluded"}}
-		if r.db == ir.MySQL && !r.mysqlExcludedFromSelect && r.dialect.Caps.UpsertAlias && !hasValues {
+		if r.db == ir.MySQL && !r.mysqlExcludedFromSelect && r.dialect.Caps.UpsertAlias && !hasDefaultValues {
 			r.w(" AS _excluded")
+			r.mysqlWroteExcludedAlias = true
 		}
 	}
 
@@ -244,9 +250,10 @@ func (r *renderer) renderInsert(s *ir.Stmt, form *ir.Form) {
 		}
 	}
 	r.mysqlExcluded = nil
+	r.mysqlWroteExcludedAlias = false
 
 	// RETURNING (PG / SQLite)
-	if s.Proj.Kind == ir.ProjFunc {
+	if s.Proj.Kind == ir.ProjFunc || s.Proj.Kind == ir.ProjShape {
 		r.checkPhrase(form, "RETURNING")
 		r.renderReturning(s, target)
 	}
@@ -321,6 +328,9 @@ func (r *renderer) renderInsertLiteralValues(target *ir.Rel, rs *ir.RowSet, assi
 }
 
 func (r *renderer) renderInsertFromRowSet(target *ir.Rel, rs *ir.RowSet, hasWith bool, withClause ir.Clause, hasConflict, hasDupKey bool, assignedCols, maybeCols map[string]bool, isPG bool) {
+	if r.db == ir.MySQL {
+		r.mysqlExcludedFromSelect = true
+	}
 	// Collect first row to determine columns (renderRowSetSource re-reads; for in-memory RowSet ok).
 	var cols []*ir.Node
 	for sets, err := range rs.Rows {
@@ -628,7 +638,7 @@ func (r *renderer) renderUpdate(s *ir.Stmt, form *ir.Form) {
 	if r.db == ir.MySQL {
 		r.renderOrderLimitLock(s, form)
 	}
-	if s.Proj.Kind == ir.ProjFunc {
+	if s.Proj.Kind == ir.ProjFunc || s.Proj.Kind == ir.ProjShape {
 		r.checkPhrase(form, "RETURNING")
 		r.renderReturning(s, target)
 	}
@@ -742,7 +752,7 @@ func (r *renderer) renderDelete(s *ir.Stmt, form *ir.Form) {
 	if r.db == ir.MySQL {
 		r.renderOrderLimitLock(s, form)
 	}
-	if s.Proj.Kind == ir.ProjFunc {
+	if s.Proj.Kind == ir.ProjFunc || s.Proj.Kind == ir.ProjShape {
 		r.checkPhrase(form, "RETURNING")
 		r.renderReturning(s, target)
 	}
@@ -938,35 +948,19 @@ func (r *renderer) renderMerge(s *ir.Stmt, form *ir.Form) {
 			}
 		}
 	}
-	if s.Proj.Kind == ir.ProjFunc {
+	if s.Proj.Kind == ir.ProjFunc || s.Proj.Kind == ir.ProjShape {
 		r.renderReturning(s, target)
 	}
 }
 
-func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
-	if r.db == ir.MySQL {
-		r.fail(ErrUnsupportedByDialect, "RETURNING is not supported on MySQL")
-		return
-	}
-	p, err := planProjection(s)
-	if err != nil {
-		r.err = err
-		return
-	}
-	r.plan = p
-	r.inReturning = true
-	r.sqliteReturningRel = target
-	defer func() {
-		r.inReturning = false
-		r.sqliteReturningRel = nil
-	}()
+func (r *renderer) renderReturningHeader(s *ir.Stmt) bool {
 	if rw, ok := firstClause(s, "RETURNING WITH"); ok {
 		if r.db != ir.PostgreSQL {
 			r.fail(ErrUnsupportedByDialect, "RETURNING WITH is only supported on PostgreSQL")
-			return
+			return false
 		}
 		if !r.checkSince(rw.Since, "RETURNING WITH") {
-			return
+			return false
 		}
 		identName := func(n *ir.Node) string {
 			if n == nil {
@@ -989,7 +983,7 @@ func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
 		}
 		if oldAlias == "" && newAlias == "" {
 			r.fail(ErrShape, "RETURNING WITH requires OLD or NEW alias")
-			return
+			return false
 		}
 		r.w(" RETURNING WITH (")
 		if oldAlias != "" {
@@ -1004,8 +998,73 @@ func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
 			r.writeIdent(newAlias)
 		}
 		r.w(") ")
-	} else {
-		r.w(" RETURNING ")
+		return true
+	}
+	r.w(" RETURNING ")
+	return true
+}
+
+func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
+	if r.db == ir.MySQL {
+		r.fail(ErrUnsupportedByDialect, "RETURNING is not supported on MySQL")
+		return
+	}
+	r.inReturning = true
+	r.sqliteReturningRel = target
+	defer func() {
+		r.inReturning = false
+		r.sqliteReturningRel = nil
+	}()
+	if s.Proj.Kind == ir.ProjShape {
+		if !r.renderReturningHeader(s) {
+			return
+		}
+		wrote := 0
+		for _, o := range s.Proj.Outs {
+			if o.Node == nil && o.Name == "" {
+				continue
+			}
+			if wrote > 0 {
+				r.w(", ")
+			}
+			wrote++
+			if o.Node == nil {
+				if target != nil {
+					if r.db == ir.SQLite && target.Alias != "" {
+						r.writeRelQualName(target)
+					} else {
+						r.writeRelRefName(target)
+					}
+					r.wb('.')
+				}
+				r.writeIdent(o.Name)
+				continue
+			}
+			if o.Node.Op() == ir.OpAlias {
+				r.renderNode(o.Node)
+			} else {
+				r.renderNode(o.Node)
+				if o.Name != "" && o.Node.Name() != o.Name {
+					r.w(" AS ")
+					r.writeIdent(o.Name)
+				}
+			}
+		}
+		if wrote == 0 {
+			r.fail(ErrShape, "ReturningAs shape has no columns")
+		}
+		return
+	}
+	p, err := planProjection(s)
+	if err != nil {
+		r.err = err
+		return
+	}
+	if r.plan == nil {
+		r.plan = p
+	}
+	if !r.renderReturningHeader(s) {
+		return
 	}
 	for i, col := range p.cols {
 		if i > 0 {
@@ -1023,7 +1082,7 @@ func (r *renderer) renderAssignValue(a ir.Assign) {
 		r.w("DEFAULT")
 	case ir.HowExcluded:
 		if r.db == ir.MySQL {
-			if r.mysqlExcludedFromSelect {
+			if !r.mysqlWroteExcludedAlias {
 				r.w("VALUES(")
 				r.writeIdent(a.Col.Name())
 				r.wb(')')
@@ -1163,6 +1222,16 @@ func formatCopyText(v any, isJSON bool) (string, bool, error) {
 			return "", false, &reason{text: "deform: postgresql: RawJSON has length 0", is: ErrOperandType}
 		}
 		return string(x), false, nil
+	}
+	if rec := ir.RegisteredType(reflect.TypeOf(v)); rec != nil && rec.Encode != nil {
+		enc, err := rec.Encode(v)
+		if err != nil {
+			return "", false, err
+		}
+		if enc == nil {
+			return "", true, nil
+		}
+		return formatCopyText(enc, isJSON)
 	}
 	if dv, ok := v.(driver.Valuer); ok {
 		val, err := dv.Value()

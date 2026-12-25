@@ -157,6 +157,11 @@ type customDBError struct{ code string }
 
 func (e *customDBError) Error() string { return "db err " + e.code }
 
+type sqlStateDBError struct{ state string }
+
+func (e *sqlStateDBError) Error() string    { return "pg err " + e.state }
+func (e *sqlStateDBError) SQLState() string { return e.state }
+
 func TestOTelHook_Errors(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -166,9 +171,13 @@ func TestOTelHook_Errors(t *testing.T) {
 		wantType  string
 	}{
 		{name: "success"},
-		{name: "ordinary error", err: errors.New("connection lost"), wantError: true, wantType: "*errors.errorString"},
+		{name: "ordinary error", err: errors.New("custom failure"), wantError: true, wantType: "*errors.errorString"},
+		{name: "connection lost string", err: errors.New("invalid connection"), wantError: true, wantType: "deform.ConnectionLost"},
 		{name: "wrapped no rows ignored", err: fmt.Errorf("lookup: %w", deform.ErrNoRows)},
-		{name: "wrapped no rows flagged", err: fmt.Errorf("lookup: %w", deform.ErrNoRows), opts: []Option{WithIgnoreErrNoRows(false)}, wantError: true, wantType: "*errors.errorString"},
+		{name: "wrapped no rows flagged", err: fmt.Errorf("lookup: %w", deform.ErrNoRows), opts: []Option{WithIgnoreErrNoRows(false)}, wantError: true, wantType: "deform.ErrNoRows"},
+		{name: "deform sentinel reason", err: fmt.Errorf("plan: %w", deform.ErrInconsistentRowRead), wantError: true, wantType: "deform.ErrInconsistentRowRead"},
+		{name: "deform place error", err: fmt.Errorf("tx: %w", deform.ErrNoActiveTx), wantError: true, wantType: "deform.ErrNoActiveTx"},
+		{name: "server sqlstate code", err: fmt.Errorf("exec: %w", &sqlStateDBError{state: "23505"}), wantError: true, wantType: "23505"},
 		{name: "wrapped custom error unwraps root type", err: fmt.Errorf("exec: %w", &customDBError{code: "40P01"}), wantError: true, wantType: "*deformotel.customDBError"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -176,7 +185,13 @@ func TestOTelHook_Errors(t *testing.T) {
 			h := NewHook(append([]Option{nil, WithTracerProvider(tp), WithMeterProvider(mp)}, tt.opts...)...)
 			_, done := h.Before(t.Context(), &deform.HookInfo{Operation: deform.OpSelect, Dialect: "sqlite"})
 			done(deform.HookResult{Err: tt.err})
-			checkSpanError(t, findSpan(t, sr.Ended(), "SELECT"), tt.err, tt.wantError)
+			sp := findSpan(t, sr.Ended(), "SELECT")
+			checkSpanError(t, sp, tt.err, tt.wantError)
+			spAttrs := attribute.NewSet(sp.Attributes()...)
+			spErrType, spHasErr := spAttrs.Value("error.type")
+			if spHasErr != tt.wantError || (spHasErr && spErrType.AsString() != tt.wantType) {
+				t.Errorf("span error.type = %v, present = %v; want error = %v (%s)", spErrType, spHasErr, tt.wantError, tt.wantType)
+			}
 			dp := histogram(t, mr).DataPoints[0]
 			got, ok := dp.Attributes.Value("error.type")
 			if ok != tt.wantError || (ok && got.AsString() != tt.wantType) {
@@ -246,6 +261,17 @@ func TestOTelHook_ConcurrentOperations(t *testing.T) {
 	if dp := histogram(t, mr).DataPoints; len(dp) != 1 || dp[0].Count != 32 {
 		t.Fatalf("concurrent operation metrics = %+v", dp)
 	}
+}
+
+func TestOTelHook_NamedQuerySummary(t *testing.T) {
+	tp, sr, mp, mr := telemetry(t)
+	db := deform.NewClient(&mockOTelDB{rows: &mockRows{values: []int64{42}}}, postgres.New(), deform.WithHooks(NewHook(WithTracerProvider(tp), WithMeterProvider(mp))))
+	if _, err := db.Named("fetch_active_user_id").SelectCol(otelUsers.ID).From(otelUsers).Where(otelUsers.ID.Eq(42)).One(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sp := findSpan(t, sr.Ended(), "SELECT auth.users")
+	checkAttr(t, attribute.NewSet(sp.Attributes()...), "db.query.summary", "fetch_active_user_id")
+	checkAttr(t, histogram(t, mr).DataPoints[0].Attributes, "db.query.summary", "fetch_active_user_id")
 }
 
 func TestOTelHook_MetricInstrumentError(t *testing.T) {

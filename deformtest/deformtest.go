@@ -3,13 +3,16 @@ package deformtest
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ecospec/go-deform"
+	"github.com/ecospec/go-deform/dialect"
+	"github.com/ecospec/go-deform/dialect/mysql"
 	"github.com/ecospec/go-deform/dialect/postgres"
+	"github.com/ecospec/go-deform/dialect/sqlite"
 	"github.com/ecospec/go-deform/internal/ir"
 )
 
@@ -66,80 +69,39 @@ func CheckModels(t testing.TB, rels ...deform.Source) {
 			}
 		}
 	}
-	b := deform.NewBuilder(postgres.New())
-	if _, err := b.CreateAll(rels...).Statements(); err != nil {
-		t.Errorf("deformtest.CheckModels: CreateAll: %v", err)
+	if len(rels) == 0 {
+		return
 	}
-}
-
-type fakeSampleExec struct {
-	rows [][]any
-}
-
-func (f fakeSampleExec) ExecContext(context.Context, string, ...any) (deform.Result, error) {
-	return nil, nil
-}
-
-func (f fakeSampleExec) QueryContext(context.Context, string, ...any) (deform.Rows, error) {
-	return &fakeSampleRows{rows: f.rows, idx: -1}, nil
-}
-
-type fakeSampleRows struct {
-	rows [][]any
-	idx  int
-}
-
-func (r *fakeSampleRows) Next() bool {
-	r.idx++
-	return r.idx < len(r.rows)
-}
-
-func (r *fakeSampleRows) Scan(dest ...any) error {
-	row := r.rows[r.idx]
-	for i, d := range dest {
-		var val any
-		if i < len(row) {
-			val = row[i]
+	dialects := []dialect.Dialect{postgres.New(), mysql.New(), sqlite.New()}
+	var firstErr error
+	for _, d := range dialects {
+		b := deform.NewBuilder(d)
+		_, err := b.CreateAll(rels...).Statements()
+		if err == nil {
+			return
 		}
-		if sc, ok := d.(interface{ Scan(any) error }); ok {
-			if err := sc.Scan(val); err != nil {
-				return err
-			}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if !errors.Is(err, deform.ErrUnsupportedByDialect) {
+			break
 		}
 	}
-	return nil
+	if firstErr != nil {
+		t.Errorf("deformtest.CheckModels: CreateAll: %v", firstErr)
+	}
 }
-
-func (r *fakeSampleRows) Err() error   { return nil }
-func (r *fakeSampleRows) Close() error { return nil }
 
 // CheckRowFunc runs a row function with sample values and reports reads that differ between runs.
 func CheckRowFunc[T any](t testing.TB, fn func(*deform.Row) T) {
 	t.Helper()
-	b := deform.NewBuilder(postgres.New())
-	sqlText, _, err := b.Select(fn).ToSQL()
-	if err != nil {
-		t.Fatalf("deformtest.CheckRowFunc: planning failed: %v", err)
+	if fn == nil {
+		t.Fatal("deformtest.CheckRowFunc: nil row function")
 	}
-	colCount := strings.Count(sqlText, ",") + 1
-	// Build varied non-zero sample rows to surface value-dependent read branches.
-	sampleSets := [][]any{
-		make([]any, colCount),
-		make([]any, colCount),
-		make([]any, colCount),
+	if ir.CheckRowFuncFn == nil {
+		t.Fatal("deformtest.CheckRowFunc: deform runtime hook is not initialized")
 	}
-	for c := range colCount {
-		sampleSets[0][c] = int64(0)
-		sampleSets[1][c] = int64(1)
-		sampleSets[2][c] = int64(2)
-	}
-	db := deform.NewClient(fakeSampleExec{rows: sampleSets}, postgres.New())
-	if _, err := db.Select(fn).All(t.Context()); err != nil {
-		// Ignore type conversion errors (e.g. string/time column fed sample int64); fail on inconsistent reads.
-		if strings.Contains(err.Error(), "row reads do not match") || strings.Contains(err.Error(), "planned") {
-			t.Fatalf("deformtest.CheckRowFunc: %v", err)
-		}
-		// Retry with string samples and time samples.
-		_ = time.Now()
+	if err := ir.CheckRowFuncFn(func(r any) { _ = fn(r.(*deform.Row)) }); err != nil {
+		t.Fatalf("deformtest.CheckRowFunc: %v", err)
 	}
 }

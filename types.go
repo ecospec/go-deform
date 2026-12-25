@@ -17,6 +17,29 @@ type SQLType struct {
 type enumLabels struct{ labels []string }
 
 func init() {
+	ir.Register(&ir.TypeRecord{
+		Go:    reflect.TypeFor[SecretValue](),
+		Names: [3]string{"text", "text", "TEXT"},
+		Casts: [3]string{"text", "CHAR", "TEXT"},
+		Kind:  ir.KindText,
+		Encode: func(v any) (any, error) {
+			if sv, ok := v.(SecretValue); ok && sv.n != nil {
+				if sec, isSec := sv.n.Val().(ir.Secret); isSec {
+					return sec, nil
+				}
+			}
+			return ir.NewSecret(""), nil
+		},
+		Decode: func(src any) (any, error) {
+			switch s := src.(type) {
+			case string:
+				return Secret(s), nil
+			case []byte:
+				return Secret(string(s)), nil
+			}
+			return Secret(""), nil
+		},
+	})
 	ir.SetSQLTypeLookup(func(t reflect.Type) ([3]string, []string, bool) {
 		if t == nil || !t.Implements(reflect.TypeFor[SQLTyper]()) {
 			return [3]string{}, nil, false

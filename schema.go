@@ -170,6 +170,7 @@ type TriggerBody interface{ IRTriggerStmt() ir.OpaqueStmt }
 
 func columnClause(phrase string, c Column, e *ir.Node) ir.Clause {
 	cl := ir.Phrase(phrase)
+	cl.ForColumn = true
 	cl.Nodes = []*ir.Node{ir.NodeOf(c), e}
 	return cl
 }
@@ -192,6 +193,7 @@ func (d *TableDef) Generated[T any](c WritableCol[T], e Expr[T]) *GeneratedSpec 
 // Column adds single-database properties to a column.
 func (d *TableDef) Column(c Column, opts ...ColumnOption) {
 	for _, o := range bridged(opts, ColumnOption.IRColumnOption) {
+		o.ForColumn = true
 		o.Nodes = append([]*ir.Node{ir.NodeOf(c)}, o.Nodes...)
 		d.add(o)
 	}
@@ -295,10 +297,18 @@ type GeneratedSpec struct {
 }
 
 // Stored writes STORED.
-func (g *GeneratedSpec) Stored() { g.d.add(g.c, ir.Phrase("STORED")) }
+func (g *GeneratedSpec) Stored() {
+	cl := g.c
+	cl.Nodes = append(cl.Nodes[:len(cl.Nodes):len(cl.Nodes)], named(ir.OpKeyword, "STORED"))
+	g.d.add(cl)
+}
 
 // Virtual writes VIRTUAL.
-func (g *GeneratedSpec) Virtual() { g.d.add(g.c, ir.Phrase("VIRTUAL")) }
+func (g *GeneratedSpec) Virtual() {
+	cl := g.c
+	cl.Nodes = append(cl.Nodes[:len(cl.Nodes):len(cl.Nodes)], named(ir.OpKeyword, "VIRTUAL"))
+	g.d.add(cl)
+}
 
 // ForeignKeySpec is the rest of a FOREIGN KEY.
 type ForeignKeySpec struct{ def *ir.Def }

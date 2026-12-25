@@ -45,6 +45,18 @@ func init() {
 	deform.RegisterType[Path](deform.SQLType{PostgreSQL: "path"})
 	deform.RegisterType[Polygon](deform.SQLType{PostgreSQL: "polygon"})
 	deform.RegisterType[Circle](deform.SQLType{PostgreSQL: "circle"})
+	deform.RegisterType[Range[int32]](deform.SQLType{PostgreSQL: "int4range"})
+	deform.RegisterType[Range[int]](deform.SQLType{PostgreSQL: "int8range"})
+	deform.RegisterType[Range[int64]](deform.SQLType{PostgreSQL: "int8range"})
+	deform.RegisterType[Range[Numeric]](deform.SQLType{PostgreSQL: "numrange"})
+	deform.RegisterType[Range[Date]](deform.SQLType{PostgreSQL: "daterange"})
+	deform.RegisterType[Range[time.Time]](deform.SQLType{PostgreSQL: "tstzrange"})
+	deform.RegisterType[Multirange[int32]](deform.SQLType{PostgreSQL: "int4multirange"})
+	deform.RegisterType[Multirange[int]](deform.SQLType{PostgreSQL: "int8multirange"})
+	deform.RegisterType[Multirange[int64]](deform.SQLType{PostgreSQL: "int8multirange"})
+	deform.RegisterType[Multirange[Numeric]](deform.SQLType{PostgreSQL: "nummultirange"})
+	deform.RegisterType[Multirange[Date]](deform.SQLType{PostgreSQL: "datemultirange"})
+	deform.RegisterType[Multirange[time.Time]](deform.SQLType{PostgreSQL: "tstzmultirange"})
 }
 
 // RawJSON is JSON text that is not decoded; it is the same type as deform.RawJSON.

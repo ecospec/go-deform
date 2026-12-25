@@ -235,6 +235,17 @@ func Register(r *TypeRecord) bool {
 	return true
 }
 
+// RegisteredType returns the record of t if one has already been created or registered, or nil otherwise.
+func RegisteredType(t reflect.Type) *TypeRecord {
+	if t == nil {
+		return nil
+	}
+	if r, ok := types.Load(t); ok {
+		return r.(*TypeRecord)
+	}
+	return nil
+}
+
 // MarkUsed is called by the renderer for every record a statement needs.
 func MarkUsed(r *TypeRecord) { used.LoadOrStore(r, struct{}{}) }
 

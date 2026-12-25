@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"reflect"
 	"runtime"
 	"sync"
 	"weak"
@@ -152,8 +153,79 @@ type stdTx struct {
 // know that the server has ended it, and MySQL and SQLite would commit the next write on its own. The entry goes away
 // with the *sql.Tx.
 var txShares sync.Map
+var extTxOrigins sync.Map // uintptr -> weak.Pointer[ir.Session]
+
+func underlyingTxPtr(tx TxSession) uintptr {
+	if tx == nil {
+		return 0
+	}
+	rv := reflect.ValueOf(tx)
+	if rv.Kind() == reflect.Interface && !rv.IsNil() {
+		rv = rv.Elem()
+	}
+	var st reflect.Value
+	if rv.Kind() == reflect.Pointer && !rv.IsNil() {
+		if rv.Elem().Kind() != reflect.Struct {
+			return rv.Pointer()
+		}
+		st = rv.Elem()
+	} else if rv.Kind() == reflect.Struct {
+		st = rv
+	}
+	if st.IsValid() && st.NumField() >= 1 {
+		f := st.Field(0)
+		if f.Kind() == reflect.Interface && !f.IsNil() {
+			f = f.Elem()
+		}
+		if f.Kind() == reflect.Pointer && !f.IsNil() {
+			return f.Pointer()
+		}
+	}
+	if rv.Kind() == reflect.Pointer && !rv.IsNil() {
+		return rv.Pointer()
+	}
+	return 0
+}
+
+func registerTxOrigin(tx TxSession, s *ir.Session) {
+	if _, ok := tx.(*stdTx); ok || s == nil {
+		return
+	}
+	ptr := underlyingTxPtr(tx)
+	if ptr == 0 {
+		return
+	}
+	extTxOrigins.Store(ptr, weak.Make(s))
+	runtime.AddCleanup(s, func(k uintptr) { extTxOrigins.Delete(k) }, ptr)
+}
+
+func unregisterTxOrigin(tx TxSession) {
+	if ptr := underlyingTxPtr(tx); ptr != 0 {
+		extTxOrigins.Delete(ptr)
+	}
+}
+
+func lookupTxOrigin(tx TxSession) *ir.Session {
+	if st, ok := tx.(*stdTx); ok {
+		return st.shared.Origin()
+	}
+	ptr := underlyingTxPtr(tx)
+	if ptr == 0 {
+		return nil
+	}
+	if wp, ok := extTxOrigins.Load(ptr); ok {
+		if s := wp.(weak.Pointer[ir.Session]).Value(); s != nil && s.State != ir.TxClosed {
+			return s
+		}
+		extTxOrigins.Delete(ptr)
+	}
+	return nil
+}
 
 func sharedOf(tx *sql.Tx) *ir.TxShared {
+	if tx == nil {
+		return new(ir.TxShared)
+	}
 	key := weak.Make(tx)
 	if shared, ok := txShares.Load(key); ok {
 		return shared.(*ir.TxShared)
@@ -212,14 +284,27 @@ func discardConn(conn *sql.Conn) error {
 	return nil
 }
 
-// WrapSQLDB adapts a *sql.DB.
-func WrapSQLDB(db *sql.DB) TxBeginner { return stdPool{stdBeginner{stdExec{db}, db.BeginTx}, db} }
+// WrapSQLDB adapts a *sql.DB. A nil db returns nil.
+func WrapSQLDB(db *sql.DB) TxBeginner {
+	if db == nil {
+		return nil
+	}
+	return stdPool{stdBeginner{stdExec{db}, db.BeginTx}, db}
+}
 
-// WrapSQLConn adapts a *sql.Conn: every statement runs on that one connection.
+// WrapSQLConn adapts a *sql.Conn: every statement runs on that one connection. A nil conn returns nil.
 func WrapSQLConn(conn *sql.Conn) TxBeginner {
+	if conn == nil {
+		return nil
+	}
 	return stdConn{stdBeginner{stdExec{conn}, conn.BeginTx}, conn}
 }
 
 // WrapSQLTx adapts a *sql.Tx begun elsewhere. It can be wrapped more than once: when a client of one wrapper finds the
-// transaction lost, the clients of all of them report ErrTxLost.
-func WrapSQLTx(tx *sql.Tx) TxSession { return &stdTx{stdExec{tx}, tx, sharedOf(tx)} }
+// transaction lost, the clients of all of them report ErrTxLost. A nil tx returns nil.
+func WrapSQLTx(tx *sql.Tx) TxSession {
+	if tx == nil {
+		return nil
+	}
+	return &stdTx{stdExec{tx}, tx, sharedOf(tx)}
+}

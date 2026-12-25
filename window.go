@@ -84,12 +84,17 @@ func (f NullWindowFuncExpr[T]) Over(w WindowRef) NullScalarExpr[T] {
 
 // IgnoreNulls writes fn IGNORE NULLS (PostgreSQL 19).
 func (f NullWindowFuncExpr[T]) IgnoreNulls() NullWindowFuncExpr[T] {
-	return NullWindowFuncExpr[T]{ir.NewNode(ir.OpIgnoreNulls, ir.NullIfAnyArg, f.n)}
+	n := named(ir.OpIgnoreNulls, "IGNORE NULLS", f.n)
+	n.SetDBs(ir.PostgreSQL)
+	n.SetSince(19)
+	return NullWindowFuncExpr[T]{n}
 }
 
 // RespectNulls writes fn RESPECT NULLS (PostgreSQL 19 and MySQL).
 func (f NullWindowFuncExpr[T]) RespectNulls() NullWindowFuncExpr[T] {
-	return NullWindowFuncExpr[T]{ir.NewNode(ir.OpRespectNulls, ir.NullIfAnyArg, f.n)}
+	n := named(ir.OpRespectNulls, "RESPECT NULLS", f.n)
+	n.SetDBs(ir.PostgreSQL | ir.MySQL)
+	return NullWindowFuncExpr[T]{n}
 }
 
 // WindowRef is a WindowSpec written in place or a *WindowDef referred to by name.

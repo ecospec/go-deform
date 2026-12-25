@@ -3,6 +3,7 @@ package deformotel
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"slices"
@@ -94,7 +95,82 @@ func NewHook(opts ...Option) deform.Hook {
 	return h
 }
 
-func unwrapErrorType(err error) string {
+type sentinelEntry struct {
+	err  error
+	name string
+}
+
+// sentinelErrors maps deform's exported sentinel errors (more specific children before broader parents)
+// to low-cardinality OpenTelemetry error.type identifiers without leaking unexported wrapper struct names.
+var sentinelErrors = []sentinelEntry{
+	{deform.ErrNoRows, "deform.ErrNoRows"},
+	{deform.ErrMultipleRows, "deform.ErrMultipleRows"},
+	{deform.ErrNoExecutor, "deform.ErrNoExecutor"},
+	{deform.ErrEmptyValues, "deform.ErrEmptyValues"},
+	{deform.ErrEmptyUpdateSet, "deform.ErrEmptyUpdateSet"},
+	{deform.ErrUnsafeMissingWhere, "deform.ErrUnsafeMissingWhere"},
+	{deform.ErrForeignColumn, "deform.ErrForeignColumn"},
+	{deform.ErrNeedsVersion, "deform.ErrNeedsVersion"},
+	{deform.ErrUnsupportedByDialect, "deform.ErrUnsupportedByDialect"},
+	{deform.ErrInconsistentRowRead, "deform.ErrInconsistentRowRead"},
+	{deform.ErrRawArgMismatch, "deform.ErrRawArgMismatch"},
+	{deform.ErrStmtClosed, "deform.ErrStmtClosed"},
+	{deform.ErrForeignParam, "deform.ErrForeignParam"},
+	{deform.ErrDetachedParam, "deform.ErrDetachedParam"},
+	{deform.ErrTxClosed, "deform.ErrTxClosed"},
+	{deform.ErrTxAborted, "deform.ErrTxAborted"},
+	{deform.ErrTxRollbackOnly, "deform.ErrTxRollbackOnly"},
+	{deform.ErrTxLost, "deform.ErrTxLost"},
+	{deform.ErrNestedTxOptions, "deform.ErrNestedTxOptions"},
+	{deform.ErrReadOnlyTx, "deform.ErrReadOnlyTx"},
+	{deform.ErrConcurrentTxAccess, "deform.ErrConcurrentTxAccess"},
+	{deform.ErrNoActiveTx, "deform.ErrNoActiveTx"},
+	{deform.ErrStatementInTx, "deform.ErrStatementInTx"},
+	{deform.ErrNeedsConn, "deform.ErrNeedsConn"},
+	{deform.ErrWrongPlace, "deform.ErrWrongPlace"},
+	{deform.ErrMayBeNull, "deform.ErrMayBeNull"},
+	{deform.ErrNotVisible, "deform.ErrNotVisible"},
+	{deform.ErrShape, "deform.ErrShape"},
+	{deform.ErrEmptyCond, "deform.ErrEmptyCond"},
+	{deform.ErrOptionalCond, "deform.ErrOptionalCond"},
+	{deform.ErrMissingRequired, "deform.ErrMissingRequired"},
+	{deform.ErrDuplicateColumn, "deform.ErrDuplicateColumn"},
+	{deform.ErrNotWritable, "deform.ErrNotWritable"},
+	{deform.ErrOperandType, "deform.ErrOperandType"},
+	{deform.ErrAmbiguousResult, "deform.ErrAmbiguousResult"},
+	{deform.ErrTooManyParams, "deform.ErrTooManyParams"},
+	{deform.ErrArgsInDDL, "deform.ErrArgsInDDL"},
+	{deform.ErrLiteral, "deform.ErrLiteral"},
+	{deform.ErrIdentifier, "deform.ErrIdentifier"},
+	{deform.ErrBadCursor, "deform.ErrBadCursor"},
+	{deform.ErrDefinition, "deform.ErrDefinition"},
+	{deform.ErrUnsupportedByDriver, "deform.ErrUnsupportedByDriver"},
+	{deform.ErrAfterCommit, "deform.ErrAfterCommit"},
+}
+
+func classifyErrorType(err error) string {
+	for _, s := range sentinelErrors {
+		if errors.Is(err, s.err) {
+			return s.name
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "context.DeadlineExceeded"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "context.Canceled"
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		return "driver.ErrBadConn"
+	}
+	if dbe, ok := deform.AsDBError(err); ok {
+		if dbe.Code != "" {
+			return dbe.Code
+		}
+		if dbe.Kind == deform.ConnectionLost {
+			return "deform.ConnectionLost"
+		}
+	}
 	cur := err
 	for cur != nil {
 		if u, ok := cur.(interface{ Unwrap() error }); ok {
@@ -127,7 +203,7 @@ func unwrapErrorType(err error) string {
 
 func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Context, func(deform.HookResult)) {
 	start := time.Now()
-	var attrBuf [8]attribute.KeyValue
+	var attrBuf [9]attribute.KeyValue
 	attrs := append(attrBuf[:0],
 		attribute.String("db.system.name", info.Dialect),
 		attribute.String("db.operation.name", string(info.Operation)),
@@ -137,6 +213,9 @@ func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Conte
 	}
 	if info.Table != "" {
 		attrs = append(attrs, attribute.String("db.collection.name", info.Table))
+	}
+	if info.Name != "" {
+		attrs = append(attrs, attribute.String("db.query.summary", info.Name))
 	}
 	attrs = append(attrs, h.attributes...)
 	name := string(info.Operation)
@@ -163,9 +242,11 @@ func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Conte
 		defer span.End(trace.WithTimestamp(end))
 		metricAttrs := attrs
 		if res.Err != nil && !res.Expected && !(h.ignoreErrNoRows && errors.Is(res.Err, deform.ErrNoRows)) {
+			errAttr := attribute.String("error.type", classifyErrorType(res.Err))
+			span.SetAttributes(errAttr)
 			span.RecordError(res.Err)
 			span.SetStatus(codes.Error, res.Err.Error())
-			metricAttrs = append(metricAttrs, attribute.String("error.type", unwrapErrorType(res.Err)))
+			metricAttrs = append(metricAttrs, errAttr)
 		}
 		h.duration.Record(ctx, end.Sub(start).Seconds(), metric.WithAttributes(metricAttrs...))
 	}

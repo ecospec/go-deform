@@ -1,10 +1,4 @@
-//go:build batch6
-
 package my
-
-// The functions in this file are not part of the first release: no use case of the catalogue names them. Each is
-// taken in after its NULL rule, its place and its result type have been checked on a server. Until then write
-// my.Call, my.NullCall or my.CallAgg. Build with -tags batch6 to compile them.
 
 import (
 	"time"

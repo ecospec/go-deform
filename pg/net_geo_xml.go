@@ -228,7 +228,14 @@ func GeoSame(a, b deform.Node) deform.BoolExpr {
 
 // XMLElement writes XMLELEMENT(NAME "name" [, XMLATTRIBUTES(...)] [, content...]).
 func XMLElement(name string, attrs []XMLAttr, content ...deform.Node) deform.ScalarExpr[XML] {
-	return deform.ExprFromNode[XML](db.Syntax("XMLELEMENT", db.Name(name), xmlAttrs(attrs), build.List(content)))
+	args := []any{db.Keyword("NAME"), db.Name(name)}
+	if len(attrs) > 0 {
+		args = append(args, db.Call("XMLATTRIBUTES", xmlAttrs(attrs)))
+	}
+	if len(content) > 0 {
+		args = append(args, build.List(content))
+	}
+	return deform.ExprFromNode[XML](db.Syntax("XMLELEMENT", args...))
 }
 
 // XMLForest writes XMLFOREST(val1 AS "name1", ...).

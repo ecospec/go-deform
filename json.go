@@ -257,7 +257,9 @@ func AtLast() PathSeg { return PathSeg{ir.NewNode(ir.OpJSONAtLast, ir.NullNever)
 
 func pathKeys(keys []string) []PathSeg {
 	if len(keys) == 1 && strings.HasPrefix(keys[0], "$") {
-		keys = strings.Split(strings.TrimPrefix(strings.TrimPrefix(keys[0], "$"), "."), ".")
+		seg := Key(keys[0])
+		seg.n.SetFlag(seg.n.Flag() | ir.FlagLiteral)
+		return []PathSeg{seg}
 	}
 	segs := make([]PathSeg, len(keys))
 	for i, k := range keys {

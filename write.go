@@ -24,8 +24,12 @@ func (a *Assignments) list() []ir.Assign {
 }
 
 func makeValueAssign(col, src *ir.Node) ir.Assign {
-	if col != nil && col.Kind() == ir.KindJSON && src != nil {
-		src.SetKind(ir.KindJSON)
+	if col != nil && src != nil {
+		if col.Kind() == ir.KindJSON {
+			src.SetKind(ir.KindJSON)
+		} else if col.Type() != nil && src.Type() == nil {
+			src.SetType(col.Type())
+		}
 	}
 	return ir.Assign{Col: col, Src: src, How: ir.HowValue}
 }

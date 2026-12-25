@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"iter"
 	"reflect"
+	"strings"
 
 	"github.com/ecospec/go-deform/internal/ir"
 )
@@ -65,7 +66,8 @@ func outputs(s any) []ir.Out {
 			return
 		}
 		n := ir.NodeOf(c)
-		o := ir.Out{Name: columnName(sf, c), Node: n, Nullable: c.Info().Nullable}
+		_, tagOpts, _ := strings.Cut(sf.Tag.Get("db"), ",")
+		o := ir.Out{Name: columnName(sf, c), Tag: tagOpts, Path: sf.Tag.Get("path"), Node: n, Nullable: c.Info().Nullable}
 		if n != nil {
 			o.Type = n.Type()
 		}

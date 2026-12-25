@@ -329,6 +329,38 @@ func checkDefinition(fn string, s any, rel *ir.Rel) {
 		}):
 			problems = append(problems, fmt.Sprintf("%s: %q is defined twice on the same database; remove one definition", rel.ID.Name, x.Name))
 		}
+		if x.Own == nil {
+			continue
+		}
+		for _, k := range x.Own.Keys {
+			if k == nil {
+				foreign = append(foreign, fmt.Sprintf("%s: %q references an unbound column (or a table declared later); pass columns of the receiver t", rel.ID.Name, x.Name))
+				continue
+			}
+			if bad := foreignColumnIn(rel, k); bad != nil {
+				owner := ""
+				if bad.Rel() != nil {
+					owner = bad.Rel().ID.Name
+				}
+				foreign = append(foreign, fmt.Sprintf("%s: %q references column %q of %q, not %q; pass a column of %q", rel.ID.Name, x.Name, bad.Name(), owner, rel.ID.Name, rel.ID.Name))
+			}
+		}
+		if x.Kind == ir.ObjectForeignKey {
+			if len(x.Own.Refs) == 0 {
+				problems = append(problems, fmt.Sprintf("%s: foreign key %q has no References(...); call .References(ParentTable.Col)", rel.ID.Name, x.Name))
+			} else if len(x.Own.Refs) != len(x.Own.Keys) {
+				problems = append(problems, fmt.Sprintf("%s: foreign key %q has %d local columns and %d referenced columns", rel.ID.Name, x.Name, len(x.Own.Keys), len(x.Own.Refs)))
+			}
+		}
+		if (x.Kind == ir.ObjectCheck || x.Kind == ir.ObjectIndex || x.Kind == ir.ObjectExclude) && x.Own.Cond != nil {
+			if bad := foreignColumnIn(rel, x.Own.Cond); bad != nil {
+				owner := ""
+				if bad.Rel() != nil {
+					owner = bad.Rel().ID.Name
+				}
+				foreign = append(foreign, fmt.Sprintf("%s: %q references column %q of %q, not %q; pass a column of %q", rel.ID.Name, x.Name, bad.Name(), owner, rel.ID.Name, rel.ID.Name))
+			}
+		}
 	}
 	for _, opt := range table.Options {
 		for _, n := range opt.Nodes {
