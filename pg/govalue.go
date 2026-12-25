@@ -70,12 +70,12 @@ func RangeOverlapsExpr(r, x deform.Node) deform.BoolExpr {
 
 // RangeContainsElem writes r @> v for one element.
 func RangeContainsElem[T any](r deform.Expr[Range[T]], v T) deform.BoolExpr {
-	return deform.BoolFromNode(givenRange(db.Infix("@>", r, ir.Param(v))))
+	return deform.BoolFromNode(givenRange(build.TypeFromArgs(db.Infix("@>", r, ir.Param(v)))))
 }
 
 // RangeContainsElemExpr writes r @> x for one element.
 func RangeContainsElemExpr(r, x deform.Node) deform.BoolExpr {
-	return deform.BoolFromNode(givenRange(db.Infix("@>", r, x)))
+	return deform.BoolFromNode(givenRange(build.TypeFromArgs(db.Infix("@>", r, x))))
 }
 
 // LPad writes lpad(s, length, fill).

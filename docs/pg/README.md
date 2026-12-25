@@ -376,7 +376,7 @@ func Cot[V any](x Expr[V]) ScalarExpr[float64]
 func Cotd[V any](x Expr[V]) ScalarExpr[float64]
 func CovarPop[Y, X any](y Expr[Y], x Expr[X]) NullAggExpr[float64]
 func CovarSamp[Y, X any](y Expr[Y], x Expr[X]) NullAggExpr[float64]
-func CreateDomain[T SQLTyper](base sqltext.Constant_orUseUnsafeSQL, check func(value Expr[T]) BoolExpr) *CreateStmt
+func CreateDomain[T SQLTyper](base sqltext.Constant_orUseUnsafeSQL, check func(value ScalarExpr[T]) BoolExpr) *CreateStmt
 func CreateExtension(name string) *CreateStmt
 func CreateMaterializedView(v AnyMaterializedView) *CreateMaterializedViewStmt
 func CreatePartition(parent Table, name string) *CreatePartitionStmt
@@ -748,6 +748,9 @@ func NumNulls(exprs ...Node) ScalarExpr[int64]
 func NumRange(lo, hi Node, bounds ...string) ScalarExpr[Range[Numeric]]
 func NumRangeEmpty() ScalarExpr[Range[Numeric]]
 func OctetLength(s Expr[string]) ScalarExpr[int64]
+func OnCommitDeleteRows() DDLClause
+func OnCommitDrop() DDLClause
+func OnCommitPreserveRows() DDLClause
 func OpAllArray(op string, lhs, arr Node) BoolExpr
 func OpAllSub(op string, lhs Node, q AnyQuery) BoolExpr
 func OpAnyArray(op string, lhs, arr Node) BoolExpr

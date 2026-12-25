@@ -41,7 +41,7 @@ type reason struct {
 }
 
 func (e *reason) Error() string        { return e.text }
-func (e *reason) Is(target error) bool { return target == e.is }
+func (e *reason) Is(target error) bool { return target == e.is || errors.Is(e.is, target) }
 
 // Errors that exist today; none of them changes meaning.
 var (
@@ -146,6 +146,7 @@ const (
 	ObjectExists
 	ConnectionLost
 	RaisedByUser
+	PermissionDenied
 )
 
 func (k ErrorKind) constraint() bool {
@@ -224,6 +225,9 @@ func IsNotNullViolation(err error) bool { return isKind(err, NotNullViolation) }
 
 // IsExclusionViolation reports a failed EXCLUDE constraint (PostgreSQL).
 func IsExclusionViolation(err error) bool { return isKind(err, ExclusionViolation) }
+
+// IsPermissionDenied reports an authorization or privilege failure (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1370, SQLite PERM/AUTH).
+func IsPermissionDenied(err error) bool { return isKind(err, PermissionDenied) }
 
 // Violates reports whether err comes from h; known is false when the server did not say enough to tell. MySQL
 // calls every primary key PRIMARY. PrimaryKeyOf has no name to compare on PostgreSQL. A CHECK of SQLite is never

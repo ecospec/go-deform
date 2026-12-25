@@ -597,11 +597,15 @@ func (p *pass) checkModelStruct(st *ast.StructType) {
 		return
 	}
 	hasMarker := false
+	isDerived := false
 	for _, f := range st.Fields.List {
 		if len(f.Names) == 0 {
 			switch inDeform(p.info.TypeOf(f.Type)) {
-			case "Meta", "View", "UpdatableView", "External", "Derived":
+			case "Meta", "View", "UpdatableView", "External":
 				hasMarker = true
+			case "Derived":
+				hasMarker = true
+				isDerived = true
 			}
 		}
 	}
@@ -651,9 +655,13 @@ func (p *pass) checkModelStruct(st *ast.StructType) {
 				if opt == "" {
 					continue
 				}
-				if !isValidDBTagOpt(opt) {
+				if !isValidDBTagOpt(opt, isDerived) {
 					for _, id := range f.Names {
-						p.report(id, "modeltag: unknown db tag option %q on field %s; valid options are pk, auto, type:..., pg:..., mysql:..., sqlite:..., mark:...", opt, id.Name)
+						if isDerived {
+							p.report(id, "modeltag: unknown db tag option %q on field %s; valid options are pk, auto, ordinality, type:..., pg:..., mysql:..., sqlite:..., mark:...", opt, id.Name)
+						} else {
+							p.report(id, "modeltag: unknown db tag option %q on field %s; valid options are pk, auto, type:..., pg:..., mysql:..., sqlite:..., mark:...", opt, id.Name)
+						}
 					}
 				}
 			}
@@ -687,8 +695,11 @@ func splitDBTagOpts(flags string) ([]string, error) {
 	return parts, nil
 }
 
-func isValidDBTagOpt(opt string) bool {
+func isValidDBTagOpt(opt string, isDerived bool) bool {
 	if opt == "pk" || opt == "auto" {
+		return true
+	}
+	if isDerived && strings.EqualFold(opt, "ordinality") {
 		return true
 	}
 	for _, pfx := range []string{"type:", "pg:", "mysql:", "sqlite:", "mark:"} {

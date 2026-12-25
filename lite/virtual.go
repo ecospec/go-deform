@@ -71,7 +71,12 @@ func CreateVirtualTable(v AnyVirtualTable) *deform.CreateStmt {
 
 // DropVirtualTable writes DROP TABLE v.
 func DropVirtualTable(v AnyVirtualTable) *deform.DropStmt {
-	return deform.IRDropFromStmt(db.Stmt("DROP TABLE", db.Clause("TABLE", v)))
+	rel := ir.OpenRel(v.IRRel())
+	c := db.Clause("TABLE")
+	if rel != nil {
+		c.Objs = []*ir.Object{{Kind: ir.ObjectTable, Name: rel.ID.Name, Owner: rel}}
+	}
+	return deform.IRDropFromStmt(db.Stmt("DROP TABLE", c))
 }
 
 // FTSCommand writes INSERT INTO v (v) VALUES (command), such as rebuild or optimize.

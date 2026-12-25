@@ -61,6 +61,11 @@ func OptimizeTable[T any](t deform.Table, fn func(*deform.Row) T) deform.RowsOf[
 // Kill writes KILL id, which closes a connection.
 func Kill(id int64) deform.Statement { return db.Stmt("KILL", db.Clause("KILL", ir.Literal(id))) }
 
+// KillQuery writes KILL QUERY id, which cancels the running statement on connection id without closing the connection.
+func KillQuery(id int64) deform.Statement {
+	return db.Stmt("KILL", db.Clause("QUERY", ir.Literal(id)))
+}
+
 // IfThen writes IF c THEN ... END IF in the body of a trigger. The function is If.
 func IfThen(c deform.BoolExpr, then ...deform.TriggerBody) deform.Statement {
 	args := []any{c}

@@ -30,6 +30,7 @@ const (
 	ObjectExists
 	ConnectionLost
 	RaisedByUser
+	PermissionDenied
 )
 
 // Info holds normalized server error metadata extracted from a driver error.
@@ -196,6 +197,8 @@ func pgKind(code string) Kind {
 		return ConnectionLost
 	case "P0001":
 		return RaisedByUser
+	case "42501":
+		return PermissionDenied
 	}
 	return Other
 }
@@ -257,7 +260,7 @@ func mysqlKind(num uint16) Kind {
 		return NotNullViolation
 	case 1213:
 		return Deadlock
-	case 1205:
+	case 1205, 3572:
 		return LockTimeout
 	case 3024, 1317:
 		return QueryCanceled
@@ -270,6 +273,8 @@ func mysqlKind(num uint16) Kind {
 		return ConnectionLost
 	case 1644:
 		return RaisedByUser
+	case 1044, 1142, 1143, 1227, 1370:
+		return PermissionDenied
 	}
 	return Other
 }
@@ -358,6 +363,8 @@ func sqliteKind(code int, msg string) Kind {
 		return ReadOnlyViolation
 	case 9: // INTERRUPT
 		return QueryCanceled
+	case 3, 23: // PERM, AUTH
+		return PermissionDenied
 	case 1:
 		lower := strings.ToLower(msg)
 		if strings.Contains(lower, "already exists") && !strings.Contains(lower, "duplicate column name") {

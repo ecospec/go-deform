@@ -189,12 +189,22 @@ func JSONBPathQueryFirstTZ(target, path deform.Node, extra ...deform.Node) defor
 
 // JSONScalar writes JSON_SCALAR(val) (PostgreSQL 16+).
 func JSONScalar(val deform.Node) deform.ScalarExpr[RawJSON] {
-	return deform.ExprFromNode[RawJSON](db.Call("JSON_SCALAR", val))
+	return deform.ExprFromNode[RawJSON](build.TypeFromArgs(db.Call("JSON_SCALAR", val)))
 }
 
 // JSONSerialize writes JSON_SERIALIZE(val [RETURNING pgType]) (PostgreSQL 16+).
 func JSONSerialize(val deform.Node, returning ...Type) deform.ScalarExpr[string] {
-	return deform.ExprFromNode[string](db.Call("JSON_SERIALIZE", val, build.Values(returning)))
+	if len(returning) == 0 {
+		return deform.ExprFromNode[string](db.Syntax("JSON_SERIALIZE", val))
+	}
+	validType, err := validatePGType(string(returning[0]))
+	if err != nil {
+		n := ir.NewNode(ir.OpInvalid, ir.NullNever)
+		n.SetDBs(ir.PostgreSQL)
+		n.SetVal(err)
+		return deform.ExprFromNode[string](n)
+	}
+	return deform.ExprFromNode[string](db.Syntax("JSON_SERIALIZE", val, db.Keyword("RETURNING "+validType)))
 }
 
 // JSONEach writes JSON_EACH(doc).
@@ -445,12 +455,12 @@ func JSONConstructor(expr deform.Node, opts ...SQLJSONOption) deform.ScalarExpr[
 // JSONArray writes PostgreSQL 17 SQL/JSON JSON_ARRAY([items...] [NULL|ABSENT ON NULL] [RETURNING type]).
 // Each arg may be a deform.Node expression or a SQLJSONOption (JSONNullOnNull, JSONAbsentOnNull, JSONReturning).
 func JSONArray(args ...any) deform.ScalarExpr[RawJSON] {
-	return deform.ExprFromNode[RawJSON](db.Syntax("JSON_ARRAY", sqlJSONArgs(args)))
+	return deform.ExprFromNode[RawJSON](build.TypeFromArgs(db.Syntax("JSON_ARRAY", sqlJSONArgs(args))))
 }
 
 // JSONObject writes PostgreSQL 17 SQL/JSON JSON_OBJECT([JSONKV(k, v)...] [NULL|ABSENT ON NULL] [WITH|WITHOUT UNIQUE KEYS] [RETURNING type]).
 func JSONObject(args ...any) deform.ScalarExpr[RawJSON] {
-	return deform.ExprFromNode[RawJSON](db.Syntax("JSON_OBJECT", sqlJSONArgs(args)))
+	return deform.ExprFromNode[RawJSON](build.TypeFromArgs(db.Syntax("JSON_OBJECT", sqlJSONArgs(args))))
 }
 
 // JSONExists writes PostgreSQL 17 SQL/JSON JSON_EXISTS(context, 'path' [PASSING ...] [{TRUE|FALSE|UNKNOWN|ERROR} ON ERROR]).

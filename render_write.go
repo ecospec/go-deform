@@ -625,6 +625,9 @@ func (r *renderer) renderUpdate(s *ir.Stmt, form *ir.Form) {
 
 	// WHERE (combining extraOn and explicit WHERE)
 	hasWhere := r.renderWriteWhere(s, extraOn, target)
+	if r.err != nil {
+		return
+	}
 	if !hasWhere && !r.allowGlobal {
 		r.fail(ErrUnsafeMissingWhere, "UPDATE requires a WHERE clause; add Where or AllowGlobal")
 		return
@@ -739,6 +742,9 @@ func (r *renderer) renderDelete(s *ir.Stmt, form *ir.Form) {
 	}
 
 	hasWhere := r.renderWriteWhere(s, extraOn, target)
+	if r.err != nil {
+		return
+	}
 	if !hasWhere && !r.allowGlobal {
 		r.fail(ErrUnsafeMissingWhere, "DELETE requires a WHERE clause; add Where or AllowGlobal")
 		return
@@ -782,15 +788,20 @@ func (r *renderer) renderWriteWhere(s *ir.Stmt, extraOn []*ir.Node, target *ir.R
 			r.optCount++
 			continue
 		}
-		// Allow top-level empty IN slice (changes 0 rows, errors.go doc).
-		if cond.Op() == ir.OpIn && cond.NumArgs() == 1 {
+		// Allow top-level empty IN slice or pg.EqAny empty slice (changes 0 rows, errors.go doc).
+		if (cond.Op() == ir.OpIn && cond.NumArgs() == 1) ||
+			(r.db == ir.PostgreSQL && cond.Op() == ir.OpInfix && cond.Name() == "= ANY" && cond.Y() != nil && cond.Y().Op() == ir.OpParam && cond.Y().EmptyValue()) {
 			if !wrote {
 				r.w(" WHERE ")
 				wrote = true
 			} else {
 				r.w(" AND ")
 			}
-			r.w("1 = 0")
+			if cond.Op() == ir.OpIn {
+				r.w("1 = 0")
+			} else {
+				r.w("FALSE")
+			}
 			continue
 		}
 		// Allow standalone True() only when AllowGlobal() is set.
@@ -819,6 +830,14 @@ func (r *renderer) renderWriteWhere(s *ir.Stmt, extraOn []*ir.Node, target *ir.R
 		if cond.Op() == ir.OpOr {
 			r.wb(')')
 		}
+	}
+	if r.optCount > 0 {
+		r.fail(ErrOptionalCond, "Opt cannot be used in a write statement; use an if statement")
+		return false
+	}
+	if r.emptyCondCount > 0 {
+		r.fail(ErrEmptyCond, "empty condition in a write statement")
+		return false
 	}
 	return wrote
 }
@@ -915,6 +934,10 @@ func (r *renderer) renderMerge(s *ir.Stmt, form *ir.Form) {
 				act := s.Clauses[i]
 				switch act.Phrase {
 				case "UPDATE SET":
+					if err := r.checkDuplicateSets(act.Sets, target); err != nil {
+						r.err = err
+						return
+					}
 					r.w("UPDATE SET ")
 					for j, a := range act.Sets {
 						if j > 0 {
@@ -925,6 +948,10 @@ func (r *renderer) renderMerge(s *ir.Stmt, form *ir.Form) {
 						r.renderAssignValue(a)
 					}
 				case "INSERT":
+					if err := r.checkDuplicateSets(act.Sets, target); err != nil {
+						r.err = err
+						return
+					}
 					r.w("INSERT (")
 					for j, a := range act.Sets {
 						if j > 0 {
@@ -985,6 +1012,8 @@ func (r *renderer) renderReturningHeader(s *ir.Stmt) bool {
 			r.fail(ErrShape, "RETURNING WITH requires OLD or NEW alias")
 			return false
 		}
+		r.returningOldAlias = oldAlias
+		r.returningNewAlias = newAlias
 		r.w(" RETURNING WITH (")
 		if oldAlias != "" {
 			r.w("OLD AS ")
@@ -1009,11 +1038,19 @@ func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
 		r.fail(ErrUnsupportedByDialect, "RETURNING is not supported on MySQL")
 		return
 	}
+	prevReturning := r.inReturning
+	prevSQLiteRel := r.sqliteReturningRel
+	prevOldAlias := r.returningOldAlias
+	prevNewAlias := r.returningNewAlias
 	r.inReturning = true
 	r.sqliteReturningRel = target
+	r.returningOldAlias = ""
+	r.returningNewAlias = ""
 	defer func() {
-		r.inReturning = false
-		r.sqliteReturningRel = nil
+		r.inReturning = prevReturning
+		r.sqliteReturningRel = prevSQLiteRel
+		r.returningOldAlias = prevOldAlias
+		r.returningNewAlias = prevNewAlias
 	}()
 	if s.Proj.Kind == ir.ProjShape {
 		if !r.renderReturningHeader(s) {
@@ -1041,9 +1078,9 @@ func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
 				continue
 			}
 			if o.Node.Op() == ir.OpAlias {
-				r.renderNode(o.Node)
+				r.renderProjExpr(o.Node)
 			} else {
-				r.renderNode(o.Node)
+				r.renderProjExpr(o.Node)
 				if o.Name != "" && o.Node.Name() != o.Name {
 					r.w(" AS ")
 					r.writeIdent(o.Name)
@@ -1070,7 +1107,7 @@ func (r *renderer) renderReturning(s *ir.Stmt, target *ir.Rel) {
 		if i > 0 {
 			r.w(", ")
 		}
-		r.renderNode(col)
+		r.renderProjExpr(col)
 	}
 }
 
@@ -1113,7 +1150,10 @@ func (r *renderer) checkDuplicateSets(sets []ir.Assign, target *ir.Rel) error {
 	seen := make(map[string]bool, len(sets))
 	for _, a := range sets {
 		if a.Col == nil {
-			continue
+			return &reason{
+				text: fmt.Sprintf("deform: %s: column was not bound by a table or shape", r.dialect.Name()),
+				is:   ErrDefinition,
+			}
 		}
 		if a.Col.Rel() != nil && target != nil && !a.Col.Rel().SameDefinition(target) {
 			return &reason{

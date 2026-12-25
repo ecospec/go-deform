@@ -111,6 +111,15 @@ func (q *SelectQuery[T]) SelectCol[R any](e Readable[R]) *SelectQuery[R] {
 	return &SelectQuery[R]{project(q.s, rowFunc(e.readAs))}
 }
 
+// Cols replaces the select list with the fields of a column struct and keeps every other clause.
+func (q *SelectQuery[T]) Cols[S columnStruct](s S) *SelectQuery[S] {
+	st := project(q.s, ir.Projection{Kind: ir.ProjShape, Shape: s, Outs: outputs(s)})
+	if err := checkShape("Cols", s); err != nil && st.Err == nil {
+		st.Err = err
+	}
+	return &SelectQuery[S]{st}
+}
+
 func project(s *ir.Stmt, p ir.Projection) *ir.Stmt {
 	c := *s
 	c.Proj = p

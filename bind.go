@@ -284,6 +284,40 @@ func rebind[S any](s S, rel *ir.Rel) S {
 	return s
 }
 
+// bindShapeColumns binds any zero-value column fields of a Derived shape from their db tags while
+// preserving any fields the caller already populated (e.g. table columns). Bound tables/views are returned as-is.
+func bindShapeColumns[S Source](s S) S {
+	if rel := ir.OpenRel(s.IRRel()); rel != nil && rel.ID.Kind != ir.RelDerived {
+		return s
+	}
+	r := &ir.Rel{ID: ir.RelID{Kind: ir.RelDerived}}
+	v := reflect.ValueOf(&s).Elem()
+	if v.Kind() == reflect.Interface && !v.IsNil() {
+		c := reflect.New(v.Elem().Type()).Elem()
+		c.Set(v.Elem())
+		repointUnbound(c, r)
+		v.Set(c)
+	} else {
+		repointUnbound(v, r)
+	}
+	return s
+}
+
+func repointUnbound(v reflect.Value, rel *ir.Rel) {
+	eachField(v, func(sf reflect.StructField, p any) {
+		switch x := p.(type) {
+		case nodeSetter:
+			oldVal := reflect.ValueOf(p).Elem().Interface()
+			if e, ok := oldVal.(Node); ok && ir.NodeOf(e) != nil {
+				return
+			}
+			x.setNode(columnNode(sf, oldVal, rel))
+		case relSetter:
+			x.setRel(rel)
+		}
+	})
+}
+
 // shaped gives a shape its relation and keeps the error of a field that reflection cannot reach.
 func shaped[S any](fn string, shape S, rel *ir.Rel) S {
 	rel.Err = checkShape(fn, shape)

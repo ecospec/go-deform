@@ -190,6 +190,16 @@ func NewView[S ViewModel[S]](model S) S { return declare("NewView", model, ir.Re
 // NewExternal binds a struct to an existing relation; WithSchema never replaces its schema.
 func NewExternal[S Source](model S) S { return declare("NewExternal", model, ir.RelExternal) }
 
+// NewShape binds any zero-value column fields of a Derived shape from their db tags while preserving
+// any fields already populated (such as table columns for column-type inheritance). Use it when
+// passing an ad-hoc Derived shape to Values or ValuesSeq.
+func NewShape[S Shape](shape S) S {
+	if err := checkShape("NewShape", shape); err != nil {
+		panic(err)
+	}
+	return bindShapeColumns(shape)
+}
+
 // Alias writes s AS alias; the returned columns are qualified with the alias. A subquery that reads a table of
 // the outer statement again needs one if a single condition reads columns of that table twice, also inside a function:
 // without it both mean the inner table, and ToSQL reports ErrAmbiguousResult. So does an alias, or a name given with
@@ -328,8 +338,8 @@ type RowSet[S any] struct {
 // AnyRowSet is a RowSet of any shape.
 type AnyRowSet interface{ IRRowSet() ir.OpaqueRowSet }
 
-// Values gives one row per item; fn writes the columns of a row. shape is a table, or a Shape
-// whose fields are filled: with a column, or with Field for one that no table has; fn writes to the same columns.
+// Values gives one row per item; fn writes the columns of a row. shape is a table (from NewTable),
+// or a Derived shape bound with NewShape (or whose fields are populated with table columns / Field).
 // Named with As, a cell that the server would read as text or as a number of another kind gets a CAST with the type
 // of its Go value: PostgreSQL in the first row, MySQL in every row, SQLite where the columns get their names. On
 // PostgreSQL a field that is a column takes the declared type of the column instead, without length or precision.
@@ -360,6 +370,7 @@ func (r *RowSet[S]) Close() {
 
 func rowSet[S Source, E any](shape S, items iter.Seq[E], fn func(E, *RowWriter)) *RowSet[S] {
 	hidden := checkShape("Values", shape)
+	bound := bindShapeColumns(shape)
 	rows := func(yield func([]ir.Assign, error) bool) {
 		if hidden != nil {
 			yield(nil, hidden)
@@ -373,7 +384,7 @@ func rowSet[S Source, E any](shape S, items iter.Seq[E], fn func(E, *RowWriter))
 			}
 		}
 	}
-	return &RowSet[S]{rows: &ir.RowSet{Shape: ir.OpenRel(shape.IRRel()), Rows: rows}, shape: shape}
+	return &RowSet[S]{rows: &ir.RowSet{Shape: ir.OpenRel(bound.IRRel()), Rows: rows}, shape: bound}
 }
 
 // As names the rows, so they can stand in FROM like a table.
@@ -474,10 +485,15 @@ type ColumnInfo struct {
 }
 
 // Describe lists what the model says about a relation; it reads no database.
-// Constraints and Indexes are populated from rel.Of.Objects when present; reading rel.Of rather than calling
-// rel.Table() keeps Describe safe to call inside DefineTable without re-entering sync.OnceValue.
+// Calling Describe triggers lazy DefineTable/DefineView collection so Constraints and Indexes are always populated.
 func Describe(s Source) RelationInfo {
-	rel := relOf(s)
+	if s == nil {
+		return RelationInfo{}
+	}
+	rel := ir.OpenRel(s.IRRel())
+	if rel == nil {
+		return RelationInfo{}
+	}
 	info := RelationInfo{Kind: relKindName(rel.ID.Kind), Schema: rel.ID.Schema, Name: rel.ID.Name}
 	for _, c := range Columns(s) {
 		ci := c.Info()
@@ -486,8 +502,8 @@ func Describe(s Source) RelationInfo {
 			info.PrimaryKey = append(info.PrimaryKey, ci.Name)
 		}
 	}
-	if rel.Of != nil {
-		for _, o := range rel.Of.Objects {
+	if tbl := rel.Table(); tbl != nil {
+		for _, o := range tbl.Objects {
 			if o == nil || o.Own == nil {
 				continue
 			}

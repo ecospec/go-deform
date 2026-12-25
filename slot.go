@@ -991,11 +991,11 @@ func decodeInto(dst, src any, n *ir.Node) error {
 				return nil
 			}
 		case *any: // a term of Cursor
-			if v, ok := src.(int64); ok {
-				*d = v
-				return nil
+			v, err := decodeCursorValue(src, n)
+			if err != nil {
+				return err
 			}
-			*d = src
+			*d = v
 			return nil
 		}
 	}
@@ -1053,6 +1053,57 @@ func decodeInto(dst, src any, n *ir.Node) error {
 
 	// Step 4: built-in conversions.
 	return decodeBuiltin(dstVal.Elem(), dstType, src)
+}
+
+// decodeCursorValue normalizes a driver value for Keyset.Cursor JSON serialization.
+// Drivers such as go-sql-driver/mysql return VARCHAR/TEXT/DECIMAL/DATE values as []byte,
+// which json.Marshal would base64-encode unless converted to text (while true binary
+// KindBytes columns must stay []byte for lossless base64 round-tripping).
+func decodeCursorValue(src any, n *ir.Node) (any, error) {
+	if n != nil && n.Kind() == ir.KindBytes {
+		switch v := src.(type) {
+		case []byte:
+			return bytes.Clone(v), nil
+		case string:
+			return []byte(v), nil
+		default:
+			return src, nil
+		}
+	}
+	if n != nil && n.Kind() == ir.KindBool {
+		return parseDriverBool(src)
+	}
+	if nodeIsInt(n) {
+		if i, ok := src.(int64); ok {
+			return i, nil
+		}
+		if b, ok := src.([]byte); ok {
+			s := string(b)
+			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return i, nil
+			}
+			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+				return u, nil
+			}
+			return s, nil
+		}
+	}
+	if nodeIsFloat(n) {
+		if f, ok := src.(float64); ok {
+			return f, nil
+		}
+		if b, ok := src.([]byte); ok {
+			s := string(b)
+			if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+				return f, nil
+			}
+			return s, nil
+		}
+	}
+	if b, ok := src.([]byte); ok {
+		return string(b), nil
+	}
+	return src, nil
 }
 
 func decodeBuiltin(elem reflect.Value, dstType reflect.Type, src any) error {
@@ -1343,7 +1394,13 @@ func sameRead(a, b *ir.Node) bool {
 	if a.Rel() != b.Rel() && (a.Rel() == nil || b.Rel() == nil || !a.Rel().Same(b.Rel())) {
 		return false
 	}
-	if !reflect.DeepEqual(a.Val(), b.Val()) {
+	if a.Op() == ir.OpSubquery {
+		sa, oka := a.Val().(*ir.Stmt)
+		sb, okb := b.Val().(*ir.Stmt)
+		if !oka || !okb || !sameStmt(sa, sb) {
+			return false
+		}
+	} else if !reflect.DeepEqual(a.Val(), b.Val()) {
 		return false
 	}
 	argc := a.NumArgs()
@@ -1354,6 +1411,122 @@ func sameRead(a, b *ir.Node) bool {
 		if !sameRead(a.ArgAt(i), b.ArgAt(i)) {
 			return false
 		}
+	}
+	return true
+}
+
+func sameStmt(a, b *ir.Stmt) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil || a.Form != b.Form || (a.Err == nil) != (b.Err == nil) ||
+		a.Proj.Kind != b.Proj.Kind || len(a.Clauses) != len(b.Clauses) {
+		return false
+	}
+	switch a.Proj.Kind {
+	case ir.ProjShape:
+		if len(a.Proj.Outs) != len(b.Proj.Outs) {
+			return false
+		}
+		for i := range a.Proj.Outs {
+			if a.Proj.Outs[i].Name != b.Proj.Outs[i].Name || !sameRead(a.Proj.Outs[i].Node, b.Proj.Outs[i].Node) {
+				return false
+			}
+		}
+	case ir.ProjFunc:
+		pa, errA := planProjection(a)
+		pb, errB := planProjection(b)
+		if errA != nil || errB != nil || len(pa.cols) != len(pb.cols) {
+			return false
+		}
+		for i := range pa.cols {
+			if !sameRead(pa.cols[i], pb.cols[i]) {
+				return false
+			}
+		}
+	case ir.ProjAssign:
+		if !sameAssigns(a.Proj.Sets, b.Proj.Sets) {
+			return false
+		}
+	}
+	for i := range a.Clauses {
+		if !sameClause(a.Clauses[i], b.Clauses[i]) {
+			return false
+		}
+	}
+	if (a.Attr == nil) != (b.Attr == nil) {
+		return false
+	}
+	if a.Attr != nil {
+		if a.Attr.Name != b.Attr.Name || a.Attr.Comment != b.Attr.Comment || a.Attr.Place != b.Attr.Place ||
+			a.Attr.AllowGlobal != b.Attr.AllowGlobal || a.Attr.AllowEmptySet != b.Attr.AllowEmptySet ||
+			len(a.Attr.AllowUnscoped) != len(b.Attr.AllowUnscoped) {
+			return false
+		}
+		for i := range a.Attr.AllowUnscoped {
+			ra, rb := a.Attr.AllowUnscoped[i], b.Attr.AllowUnscoped[i]
+			if ra != rb && (ra == nil || rb == nil || !ra.Same(rb)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func sameClause(a, b ir.Clause) bool {
+	if a.Phrase != b.Phrase || a.DBs != b.DBs || a.Since != b.Since || a.ForColumn != b.ForColumn ||
+		len(a.Nodes) != len(b.Nodes) || len(a.Rels) != len(b.Rels) || len(a.Sets) != len(b.Sets) ||
+		len(a.Objs) != len(b.Objs) || len(a.Stmts) != len(b.Stmts) {
+		return false
+	}
+	for i := range a.Nodes {
+		if !sameRead(a.Nodes[i], b.Nodes[i]) {
+			return false
+		}
+	}
+	for i := range a.Rels {
+		if a.Rels[i] != b.Rels[i] && (a.Rels[i] == nil || b.Rels[i] == nil || !a.Rels[i].Same(b.Rels[i])) {
+			return false
+		}
+	}
+	if !sameAssigns(a.Sets, b.Sets) {
+		return false
+	}
+	for i := range a.Objs {
+		if !sameObject(a.Objs[i], b.Objs[i]) {
+			return false
+		}
+	}
+	for i := range a.Stmts {
+		if !sameStmt(a.Stmts[i], b.Stmts[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameAssigns(a, b []ir.Assign) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].How != b[i].How || a[i].Maybe != b[i].Maybe ||
+			!sameRead(a[i].Col, b[i].Col) || !sameRead(a[i].Src, b[i].Src) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameObject(a, b *ir.Object) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil || a.Kind != b.Kind || a.Name != b.Name || a.Gone != b.Gone {
+		return false
+	}
+	if a.Owner != b.Owner && (a.Owner == nil || b.Owner == nil || !a.Owner.Same(b.Owner)) {
+		return false
 	}
 	return true
 }

@@ -2,9 +2,9 @@ package deform
 
 import (
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -173,14 +173,8 @@ func (r *renderer) renderNode(n *ir.Node) {
 		r.renderJSONRemove(n)
 	case ir.OpJSONRows:
 		r.renderJSONRows(n)
-	case ir.OpAggFilter:
-		r.renderAggFilter(n)
-	case ir.OpAggDistinct:
-		r.renderAggDistinct(n)
-	case ir.OpAggOrderBy:
-		r.renderAggOrderBy(n)
-	case ir.OpWithinGroup:
-		r.renderWithinGroup(n)
+	case ir.OpAggFilter, ir.OpAggDistinct, ir.OpAggOrderBy, ir.OpWithinGroup:
+		r.renderAggregate(n)
 	case ir.OpIgnoreNulls:
 		r.renderNode(n.X())
 		r.w(" IGNORE NULLS")
@@ -217,7 +211,11 @@ func (r *renderer) renderNode(n *ir.Node) {
 	case ir.OpSyntax:
 		r.renderSyntax(n)
 	case ir.OpKeyword:
-		r.w(n.Name())
+		if r.db == ir.MySQL && n.Name() == "CURRENT_TIMESTAMP" {
+			r.w("CURRENT_TIMESTAMP(6)")
+		} else {
+			r.w(n.Name())
+		}
 	default:
 		r.fail(ErrUnsupportedByDialect, "unsupported expression op %d", n.Op())
 	}
@@ -376,6 +374,8 @@ func (r *renderer) renderNestedQuery(st *ir.Stmt, isLateral bool) {
 	r.replayFrames = nil
 	savedInSub := r.inWhere
 	r.inWhere = false
+	savedProjInf := r.projInferred
+	r.projInferred = false
 	form := r.checkForm(st.Form)
 	switch st.Form {
 	case "SELECT":
@@ -394,6 +394,7 @@ func (r *renderer) renderNestedQuery(st *ir.Stmt, isLateral bool) {
 	r.allowGlobal = savedAllowGlobal
 	r.allowEmptySet = savedAllowEmptySet
 	r.inWhere = savedInSub
+	r.projInferred = savedProjInf
 }
 
 func (r *renderer) renderExistsBody(n *ir.Node) {
@@ -487,13 +488,58 @@ func (r *renderer) renderCall(n *ir.Node) {
 	case "SIGN":
 		if r.db == ir.PostgreSQL && n.NumArgs() == 1 && nodeIsInt(n.X()) {
 			r.w("CAST(SIGN(")
-			r.renderNode(n.X())
+			if n.X().Op() == ir.OpParam {
+				if cast := r.polyArgCast(n.X(), n); cast != "" {
+					r.renderParam(n.X(), cast)
+				} else {
+					r.renderNode(n.X())
+				}
+			} else {
+				r.renderNode(n.X())
+			}
 			r.w(") AS bigint)")
 			return
 		}
 	case "GROUP_CONCAT":
 		r.renderMySQLGroupConcat(n, false, nil)
 		return
+	case "JSON_OBJECTAGG":
+		if r.db == ir.PostgreSQL && n.NumArgs() == 2 {
+			r.w("JSON_OBJECTAGG(")
+			r.renderCallArg(n.ArgAt(0), n, n.Flag()&ir.FlagTypeFromArgs != 0)
+			r.w(" VALUE ")
+			r.renderCallArg(n.ArgAt(1), n, n.Flag()&ir.FlagTypeFromArgs != 0)
+			r.wb(')')
+			return
+		}
+	case "ARRAY":
+		if r.db == ir.PostgreSQL {
+			hasStrong := false
+			for i := range n.NumArgs() {
+				if a := n.ArgAt(i); a != nil && a.Op() != ir.OpParam && a.Op() != ir.OpNull {
+					hasStrong = true
+					break
+				}
+			}
+			r.w("ARRAY[")
+			castOne := false
+			for i := range n.NumArgs() {
+				if i > 0 {
+					r.w(", ")
+				}
+				a := n.ArgAt(i)
+				if !hasStrong && !castOne && a != nil && a.Op() == ir.OpParam {
+					if cast := r.polyArgCast(a, n); cast != "" {
+						castOne = true
+						r.renderParam(a, cast)
+						continue
+					}
+				}
+				r.renderNode(a)
+			}
+			r.wb(']')
+			return
+		}
 	}
 	// Write function name (schema-qualified identifiers checked if dotted)
 	if strings.Contains(name, ".") {
@@ -508,23 +554,31 @@ func (r *renderer) renderCall(n *ir.Node) {
 	}
 	r.wb('(')
 	argc := n.NumArgs()
+	upperName := strings.ToUpper(name)
 	typeFromArgs := n.Flag()&ir.FlagTypeFromArgs != 0 ||
-		(name == "GREATEST" || name == "LEAST" || name == "COALESCE" || name == "NULLIF")
+		(upperName == "GREATEST" || upperName == "LEAST" || upperName == "COALESCE" || upperName == "NULLIF") ||
+		(r.db == ir.PostgreSQL && (upperName == "GENERATE_SERIES" || upperName == "UNNEST"))
+	firstArgPoly := r.db == ir.PostgreSQL && (upperName == "GENERATE_SUBSCRIPTS" ||
+		upperName == "CARDINALITY" || upperName == "ARRAY_LENGTH" || upperName == "ARRAY_LOWER" ||
+		upperName == "ARRAY_UPPER" || upperName == "ARRAY_DIMS" || upperName == "ARRAY_NDIMS" ||
+		upperName == "ARRAY_TO_STRING" || upperName == "TRIM_ARRAY")
 	for i := range argc {
 		if i > 0 {
 			r.w(", ")
 		}
-		arg := n.ArgAt(i)
-		if typeFromArgs && arg != nil && arg.Op() == ir.OpParam {
-			cast := r.polyArgCast(arg, n)
-			if cast != "" {
-				r.renderParam(arg, cast)
-				continue
-			}
-		}
-		r.renderNode(arg)
+		r.renderCallArg(n.ArgAt(i), n, typeFromArgs || (firstArgPoly && i == 0))
 	}
 	r.wb(')')
+}
+
+func (r *renderer) renderCallArg(arg, parent *ir.Node, castBare bool) {
+	if castBare && arg != nil && arg.Op() == ir.OpParam {
+		if cast := r.polyArgCast(arg, parent); cast != "" {
+			r.renderParam(arg, cast)
+			return
+		}
+	}
+	r.renderNode(arg)
 }
 
 func (r *renderer) polyArgCast(arg, parent *ir.Node) string {
@@ -582,7 +636,19 @@ func (r *renderer) renderAddInterval(n *ir.Node) {
 		return
 	}
 	base, amount, unitNode := n.ArgAt(0), n.ArgAt(1), n.ArgAt(2)
-	unit := strings.ToUpper(strings.TrimSpace(fmt.Sprint(unitNode.Val())))
+	var rawUnit string
+	if unitNode != nil && unitNode.Op() == ir.OpKeyword {
+		rawUnit = unitNode.Name()
+	} else if unitNode != nil {
+		rawUnit = fmt.Sprint(unitNode.Val())
+	}
+	unit := strings.ToUpper(strings.TrimSpace(rawUnit))
+	switch unit {
+	case "SECOND", "MINUTE", "HOUR", "DAY":
+	default:
+		r.fail(ErrShape, "AddInterval unsupported unit %q", rawUnit)
+		return
+	}
 	isDateDay := unit == "DAY" && nodeIsDateCol(base, r.db)
 	switch r.db {
 	case ir.PostgreSQL:
@@ -775,8 +841,16 @@ func (r *renderer) renderBetween(n *ir.Node) {
 func (r *renderer) renderIn(n *ir.Node) {
 	x := n.ArgAt(0)
 	argc := n.NumArgs()
-	if x != nil && x.Op() == ir.OpColumn && r.inWhere {
-		r.checkColumnRequired(x.Rel(), x.Name())
+	if x != nil && r.inWhere {
+		if x.Op() == ir.OpColumn {
+			r.checkColumnRequired(x.Rel(), x.Name())
+		} else if x.Op() == ir.OpTuple {
+			for j := range x.NumArgs() {
+				if c := x.ArgAt(j); c != nil && c.Op() == ir.OpColumn {
+					r.checkColumnRequired(c.Rel(), c.Name())
+				}
+			}
+		}
 	}
 	// Empty slice IN / NOT IN (rewrite 22b: 1 = 0 / 1 = 1 on all databases)
 	if argc == 1 {
@@ -787,6 +861,7 @@ func (r *renderer) renderIn(n *ir.Node) {
 		}
 		return
 	}
+	isTuple := x != nil && x.Op() == ir.OpTuple
 	// Check MySQL TIME col IN ([]time.Time) -> ErrOperandType (D5-20)
 	if r.db == ir.MySQL && nodeIsMySQLTimeCol(x) {
 		for i := 1; i < argc; i++ {
@@ -809,11 +884,43 @@ func (r *renderer) renderIn(n *ir.Node) {
 		st, _ := n.ArgAt(1).Val().(*ir.Stmt)
 		r.renderNestedQuery(st, false)
 	} else {
+		if isTuple && r.db == ir.SQLite {
+			r.w("VALUES ")
+		}
 		for i := 1; i < argc; i++ {
 			if i > 1 {
 				r.w(", ")
 			}
 			a := n.ArgAt(i)
+			if isTuple && a != nil && a.Op() == ir.OpTuple {
+				r.wb('(')
+				for j := range a.NumArgs() {
+					if j > 0 {
+						r.w(", ")
+					}
+					aj := a.ArgAt(j)
+					var xj *ir.Node
+					if j < x.NumArgs() {
+						xj = x.ArgAt(j)
+					}
+					if r.db == ir.MySQL && nodeIsMySQLTimeCol(xj) && aj != nil && aj.Op() == ir.OpParam {
+						if _, ok := aj.Val().(time.Time); ok {
+							r.fail(ErrOperandType, "TIME column %q cannot be compared with time.Time in IN on MySQL; use string values like \"10:00:00\"", xj.Name())
+							return
+						}
+					}
+					cast := ""
+					if r.db == ir.MySQL && nodeIsDecimal(aj) {
+						cast = "DECIMAL(65,30)"
+					}
+					if r.db == ir.PostgreSQL && nodeIsInt(xj) && aj != nil && aj.Op() == ir.OpParam && (nodeIsFloat(aj) || nodeIsDecimal(aj)) {
+						cast = r.castTypeForGoValue(aj.Val(), aj)
+					}
+					r.renderOperand(aj, cast)
+				}
+				r.wb(')')
+				continue
+			}
 			cast := ""
 			if r.db == ir.MySQL && nodeIsDecimal(a) {
 				cast = "DECIMAL(65,30)"
@@ -1000,23 +1107,26 @@ func (r *renderer) renderKeysetAfter(n *ir.Node) {
 		r.fail(ErrBadCursor, "invalid keyset cursor encoding: %v", err)
 		return
 	}
-	var rawVals []any
-	if err := json.Unmarshal(raw, &rawVals); err != nil {
+	var rawElems []jsontext.Value
+	if err := json.Unmarshal(raw, &rawElems); err != nil {
 		r.fail(ErrBadCursor, "invalid keyset cursor JSON: %v", err)
 		return
 	}
-	if len(rawVals) != ordCount {
-		r.fail(ErrBadCursor, "keyset cursor has %d values, ordering has %d", len(rawVals), ordCount)
+	if len(rawElems) != ordCount {
+		r.fail(ErrBadCursor, "keyset cursor has %d values, ordering has %d", len(rawElems), ordCount)
 		return
 	}
 
 	cols := make([]*ir.Node, ordCount)
 	descs := make([]bool, ordCount)
+	nullsLast := make([]bool, ordCount)
+	nullable := make([]bool, ordCount)
 	vals := make([]any, ordCount)
 	allAsc, allDesc, allNonNull := true, true, true
 	for i := range ordCount {
 		ord := n.ArgAt(i)
 		desc := false
+		explicitNulls := ""
 		inner := ord
 		for inner != nil {
 			switch inner.Op() {
@@ -1025,7 +1135,11 @@ func (r *renderer) renderKeysetAfter(n *ir.Node) {
 			case ir.OpDesc:
 				desc = true
 				inner = inner.X()
-			case ir.OpNullsFirst, ir.OpNullsLast:
+			case ir.OpNullsFirst:
+				explicitNulls = "FIRST"
+				inner = inner.X()
+			case ir.OpNullsLast:
+				explicitNulls = "LAST"
 				inner = inner.X()
 			default:
 				goto gotCol
@@ -1039,12 +1153,67 @@ func (r *renderer) renderKeysetAfter(n *ir.Node) {
 		} else {
 			allDesc = false
 		}
-		if inner == nil || inner.Null() != ir.NullNever || (inner.Rel() != nil && r.isNullableInScope(inner.Rel())) || rawVals[i] == nil {
-			allNonNull = false
+		switch explicitNulls {
+		case "LAST":
+			nullsLast[i] = true
+		case "FIRST":
+			nullsLast[i] = false
+		default:
+			if r.db == ir.PostgreSQL {
+				nullsLast[i] = !desc
+			} else {
+				nullsLast[i] = desc
+			}
 		}
-		v := rawVals[i]
-		if f, ok := v.(float64); ok && nodeIsInt(inner) && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
-			v = int64(f)
+		var v any
+		if rawElems[i].Kind() != 'n' {
+			switch {
+			case nodeIsInt(inner):
+				var iv int64
+				if err := json.Unmarshal(rawElems[i], &iv); err == nil {
+					v = iv
+				} else {
+					var uv uint64
+					if err := json.Unmarshal(rawElems[i], &uv); err == nil {
+						v = uv
+					} else {
+						r.fail(ErrBadCursor, "invalid integer cursor element %d: %v", i, err)
+						return
+					}
+				}
+			case inner != nil && inner.Kind() == ir.KindTime:
+				var tm time.Time
+				if err := json.Unmarshal(rawElems[i], &tm); err == nil {
+					v = tm
+				} else if err := json.Unmarshal(rawElems[i], &v); err != nil {
+					r.fail(ErrBadCursor, "invalid time cursor element %d: %v", i, err)
+					return
+				}
+			case inner != nil && inner.Kind() == ir.KindBytes:
+				var b []byte
+				if err := json.Unmarshal(rawElems[i], &b); err != nil {
+					r.fail(ErrBadCursor, "invalid bytes cursor element %d: %v", i, err)
+					return
+				}
+				v = b
+			case inner != nil && inner.Kind() == ir.KindBool:
+				var bv bool
+				if err := json.Unmarshal(rawElems[i], &bv); err != nil {
+					r.fail(ErrBadCursor, "invalid bool cursor element %d: %v", i, err)
+					return
+				}
+				v = bv
+			default:
+				if err := json.Unmarshal(rawElems[i], &v); err != nil {
+					r.fail(ErrBadCursor, "invalid cursor element %d: %v", i, err)
+					return
+				}
+			}
+		}
+		colNullable := inner == nil || inner.Null() != ir.NullNever || (inner.Rel() != nil && r.isNullableInScope(inner.Rel())) || v == nil
+		nullable[i] = colNullable
+		if colNullable {
+			allNonNull = false
 		}
 		vals[i] = v
 	}
@@ -1072,12 +1241,18 @@ func (r *renderer) renderKeysetAfter(n *ir.Node) {
 		return
 	}
 
-	// Expanded disjunction: (k0 > v0) OR (k0 = v0 AND k1 > v1) OR ...
+	// Expanded disjunction respecting ASC/DESC and NULLS FIRST/LAST per column.
 	r.wb('(')
+	written := 0
 	for i := range ordCount {
-		if i > 0 {
+		// If cursor value is NULL and NULLs sort LAST, nothing comes strictly after NULL for term i.
+		if vals[i] == nil && nullsLast[i] {
+			continue
+		}
+		if written > 0 {
 			r.w(" OR ")
 		}
+		written++
 		r.wb('(')
 		for j := range i {
 			if vals[j] == nil {
@@ -1090,9 +1265,25 @@ func (r *renderer) renderKeysetAfter(n *ir.Node) {
 			}
 			r.w(" AND ")
 		}
-		if vals[i] == nil {
-			r.w("1 = 0")
-		} else {
+		switch {
+		case vals[i] == nil:
+			// nullsLast[i] == false (NULLS FIRST): every non-NULL row comes after NULL.
+			r.renderNode(cols[i])
+			r.w(" IS NOT NULL")
+		case nullable[i] && nullsLast[i]:
+			// Non-NULL cursor with NULLS LAST: values strictly after vals[i] OR NULL.
+			r.wb('(')
+			r.renderNode(cols[i])
+			if descs[i] {
+				r.w(" < ")
+			} else {
+				r.w(" > ")
+			}
+			r.addParam(vals[i], cols[i], "")
+			r.w(" OR ")
+			r.renderNode(cols[i])
+			r.w(" IS NULL)")
+		default:
 			r.renderNode(cols[i])
 			if descs[i] {
 				r.w(" < ")
@@ -1102,6 +1293,9 @@ func (r *renderer) renderKeysetAfter(n *ir.Node) {
 			r.addParam(vals[i], cols[i], "")
 		}
 		r.wb(')')
+	}
+	if written == 0 {
+		r.w("1 = 0")
 	}
 	r.wb(')')
 }
@@ -1292,7 +1486,9 @@ func (r *renderer) renderTuple(n *ir.Node) {
 func (r *renderer) renderCase(n *ir.Node) {
 	r.w("CASE")
 	argc := n.NumArgs()
-	// Check whether all THEN/ELSE branches are bare params on PG (need CAST).
+	// When all THEN/ELSE branches are bare parameters on PostgreSQL, cast the first non-null
+	// parameter branch so PostgreSQL resolves the CASE type instead of defaulting to text.
+	castFirstParam := r.db == ir.PostgreSQL && !caseHasStrongBranch(n)
 	for i := range argc {
 		a := n.ArgAt(i)
 		if a == nil {
@@ -1303,9 +1499,23 @@ func (r *renderer) renderCase(n *ir.Node) {
 			r.w("WHEN ")
 			r.renderNode(a.X())
 			r.w(" THEN ")
+			if castFirstParam && a.Y() != nil && a.Y().Op() == ir.OpParam {
+				if cast := r.pgBareParamCast(a.Y()); cast != "" {
+					r.renderParam(a.Y(), cast)
+					castFirstParam = false
+					continue
+				}
+			}
 			r.renderNode(a.Y())
 		} else if a.Op() == ir.OpElse {
 			r.w("ELSE ")
+			if castFirstParam && a.X() != nil && a.X().Op() == ir.OpParam {
+				if cast := r.pgBareParamCast(a.X()); cast != "" {
+					r.renderParam(a.X(), cast)
+					castFirstParam = false
+					continue
+				}
+			}
 			r.renderNode(a.X())
 		} else {
 			r.renderNode(a)
@@ -1958,38 +2168,195 @@ func (r *renderer) renderSubqueryForJSONRows(st *ir.Stmt, subPlan *selectPlan) {
 	r.renderSelectBodyClauses(st, sc, true)
 }
 
-func (r *renderer) renderAggFilter(n *ir.Node) {
-	agg, cond := n.X(), n.Y()
-	if r.db == ir.MySQL {
-		// Rewrite #3: MySQL lacks FILTER (WHERE ...), rewrite SUM/COUNT/AVG/MIN/MAX to CASE WHEN.
-		fn := strings.ToUpper(agg.Name())
-		switch fn {
-		case "COUNT":
-			r.w("COUNT(CASE WHEN ")
-			r.renderNode(cond)
-			r.w(" THEN ")
-			if agg.NumArgs() == 0 {
-				r.wb('1')
-			} else {
-				r.renderNode(agg.X())
-			}
-			r.w(" END)")
-		case "SUM", "AVG", "MIN", "MAX":
-			r.w(fn)
-			r.w("(CASE WHEN ")
-			r.renderNode(cond)
-			r.w(" THEN ")
-			r.renderNode(agg.X())
-			r.w(" END)")
-		default:
-			r.fail(ErrUnsupportedByDialect, "Filter is not supported on %s for aggregate %s on MySQL", agg.Name(), fn)
-		}
+func (r *renderer) renderAggregate(n *ir.Node) {
+	if r.inWhere {
+		r.fail(ErrShape, "aggregate function is not allowed in WHERE")
 		return
 	}
-	r.renderNode(agg)
-	r.w(" FILTER (WHERE ")
-	r.renderNode(cond)
-	r.wb(')')
+	var distinct bool
+	var orders []*ir.Node
+	var withinOrders []*ir.Node
+	var filters []*ir.Node
+
+	cur := n
+	for cur != nil {
+		switch cur.Op() {
+		case ir.OpAggDistinct:
+			distinct = true
+			cur = cur.X()
+		case ir.OpAggOrderBy:
+			if cur.NumArgs() > 1 {
+				var collected []*ir.Node
+				for i := 1; i < cur.NumArgs(); i++ {
+					a := cur.ArgAt(i)
+					if a == nil {
+						continue
+					}
+					if a.Op() == ir.OpOrderBy {
+						for j := range a.NumArgs() {
+							collected = append(collected, a.ArgAt(j))
+						}
+					} else {
+						collected = append(collected, a)
+					}
+				}
+				orders = append(collected, orders...)
+			}
+			cur = cur.X()
+		case ir.OpWithinGroup:
+			if cur.NumArgs() > 1 {
+				var collected []*ir.Node
+				for i := 1; i < cur.NumArgs(); i++ {
+					a := cur.ArgAt(i)
+					if a == nil {
+						continue
+					}
+					if a.Op() == ir.OpOrderBy {
+						for j := range a.NumArgs() {
+							collected = append(collected, a.ArgAt(j))
+						}
+					} else {
+						collected = append(collected, a)
+					}
+				}
+				withinOrders = append(collected, withinOrders...)
+			}
+			cur = cur.X()
+		case ir.OpAggFilter:
+			if cur.Y() != nil {
+				filters = append([]*ir.Node{cur.Y()}, filters...)
+			}
+			cur = cur.X()
+		default:
+			goto unwrapped
+		}
+	}
+unwrapped:
+	if cur == nil {
+		r.fail(ErrShape, "aggregate modifier has nil aggregate target")
+		return
+	}
+	if cur.DBs() != 0 && !r.checkDB(cur.DBs(), cur.Name()) {
+		return
+	}
+	if cur.Since() != 0 && !r.checkSince(cur.Since(), cur.Name()) {
+		return
+	}
+	if len(withinOrders) > 0 && r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "WITHIN GROUP is only supported on PostgreSQL")
+		return
+	}
+
+	var filter *ir.Node
+	if len(filters) == 1 {
+		filter = filters[0]
+	} else if len(filters) > 1 {
+		filter = ir.NewNode(ir.OpAnd, ir.NullIfAnyArg, filters...)
+	}
+
+	// MySQL GROUP_CONCAT supports DISTINCT and ORDER BY ... SEPARATOR ... natively.
+	if r.db == ir.MySQL && strings.EqualFold(cur.Name(), "GROUP_CONCAT") {
+		if filter != nil {
+			r.fail(ErrUnsupportedByDialect, "Filter is not supported on GROUP_CONCAT on MySQL")
+			return
+		}
+		var orderNode *ir.Node
+		if len(orders) > 0 {
+			orderNode = ir.NewNode(ir.OpOrderBy, ir.NullNever, orders...)
+		}
+		r.renderMySQLGroupConcat(cur, distinct, orderNode)
+		return
+	}
+
+	if len(orders) > 0 && r.db == ir.MySQL {
+		r.fail(ErrUnsupportedByDialect, "aggregate ORDER BY is only supported on GROUP_CONCAT on MySQL")
+		return
+	}
+
+	fnName := cur.Name()
+	upper := strings.ToUpper(fnName)
+	if distinct && cur.NumArgs() == 0 {
+		r.fail(ErrShape, "%s(DISTINCT) requires at least one argument", fnName)
+		return
+	}
+
+	// MySQL lacks FILTER (WHERE ...): rewrite COUNT/SUM/AVG/MIN/MAX to CASE WHEN inside the aggregate.
+	if filter != nil && r.db == ir.MySQL {
+		switch upper {
+		case "COUNT", "SUM", "AVG", "MIN", "MAX":
+			r.aggDepth++
+			defer func() { r.aggDepth-- }()
+			r.w(upper)
+			r.wb('(')
+			if distinct {
+				r.w("DISTINCT ")
+			}
+			r.w("CASE WHEN ")
+			r.renderNode(filter)
+			r.w(" THEN ")
+			if upper == "COUNT" && cur.NumArgs() == 0 {
+				r.wb('1')
+			} else {
+				r.renderNode(cur.X())
+			}
+			r.w(" END)")
+			return
+		default:
+			r.fail(ErrUnsupportedByDialect, "Filter is not supported for aggregate %s on MySQL", fnName)
+			return
+		}
+	}
+
+	// Render base aggregate call with optional DISTINCT and ORDER BY inside parens.
+	if !distinct && len(orders) == 0 {
+		r.renderNode(cur)
+	} else {
+		r.aggDepth++
+		r.w(fnName)
+		r.wb('(')
+		if distinct {
+			r.w("DISTINCT ")
+		}
+		argc := cur.NumArgs()
+		castBare := cur.Flag()&ir.FlagTypeFromArgs != 0
+		if upper == "COUNT" && argc == 0 {
+			r.wb('*')
+		} else {
+			for i := range argc {
+				if i > 0 {
+					r.w(", ")
+				}
+				r.renderCallArg(cur.ArgAt(i), cur, castBare)
+			}
+		}
+		if len(orders) > 0 {
+			r.w(" ORDER BY ")
+			for i, o := range orders {
+				if i > 0 {
+					r.w(", ")
+				}
+				r.renderNode(o)
+			}
+		}
+		r.wb(')')
+		r.aggDepth--
+	}
+
+	if len(withinOrders) > 0 {
+		r.w(" WITHIN GROUP (ORDER BY ")
+		for i, o := range withinOrders {
+			if i > 0 {
+				r.w(", ")
+			}
+			r.renderNode(o)
+		}
+		r.wb(')')
+	}
+	if filter != nil {
+		r.w(" FILTER (WHERE ")
+		r.renderNode(filter)
+		r.wb(')')
+	}
 }
 
 func (r *renderer) renderMySQLGroupConcat(n *ir.Node, distinct bool, orderNode *ir.Node) {
@@ -2039,79 +2406,6 @@ func (r *renderer) renderMySQLGroupConcat(n *ir.Node, distinct bool, orderNode *
 		r.renderNode(seps[0])
 		r.inLitCtx = prevLit
 	}
-	r.wb(')')
-}
-
-func (r *renderer) renderAggDistinct(n *ir.Node) {
-	if strings.EqualFold(n.Name(), "GROUP_CONCAT") {
-		r.renderMySQLGroupConcat(n, true, nil)
-		return
-	}
-	if n.X() != nil && strings.EqualFold(n.X().Name(), "GROUP_CONCAT") {
-		r.renderMySQLGroupConcat(n.X(), true, nil)
-		return
-	}
-	r.w(n.Name())
-	r.w("(DISTINCT ")
-	r.renderArgList(n, ", ")
-	r.wb(')')
-}
-
-func (r *renderer) renderAggOrderBy(n *ir.Node) {
-	if strings.EqualFold(n.Name(), "GROUP_CONCAT") {
-		r.renderMySQLGroupConcat(n, false, nil)
-		return
-	}
-	if n.X() != nil && (strings.EqualFold(n.X().Name(), "GROUP_CONCAT") ||
-		(n.X().Op() == ir.OpAggDistinct && n.X().X() != nil && strings.EqualFold(n.X().X().Name(), "GROUP_CONCAT"))) {
-		var ord *ir.Node
-		if n.Y() != nil && n.Y().Op() == ir.OpOrderBy {
-			ord = n.Y()
-		} else if n.NumArgs() > 1 {
-			ord = ir.NewNode(ir.OpOrderBy, ir.NullNever, n.Rest()...)
-			if n.Y() != nil {
-				ord = ir.NewNode(ir.OpOrderBy, ir.NullNever, append([]*ir.Node{n.Y()}, n.Rest()...)...)
-			}
-		}
-		gcNode := n.X()
-		isDist := gcNode.Op() == ir.OpAggDistinct
-		if isDist && !strings.EqualFold(gcNode.Name(), "GROUP_CONCAT") && gcNode.X() != nil {
-			gcNode = gcNode.X()
-		}
-		r.renderMySQLGroupConcat(gcNode, isDist, ord)
-		return
-	}
-	r.w(n.Name())
-	r.wb('(')
-	argc := n.NumArgs()
-	firstOrder := argc
-	for i := range argc {
-		a := n.ArgAt(i)
-		if a.Op() == ir.OpOrderBy {
-			firstOrder = i
-			break
-		}
-		if i > 0 {
-			r.w(", ")
-		}
-		r.renderNode(a)
-	}
-	if firstOrder < argc {
-		r.w(" ORDER BY ")
-		ord := n.ArgAt(firstOrder)
-		r.renderArgList(ord, ", ")
-	}
-	r.wb(')')
-}
-
-func (r *renderer) renderWithinGroup(n *ir.Node) {
-	if r.db == ir.SQLite {
-		r.fail(ErrUnsupportedByDialect, "WITHIN GROUP is not supported on SQLite")
-		return
-	}
-	r.renderNode(n.X())
-	r.w(" WITHIN GROUP (ORDER BY ")
-	r.renderNode(n.Y())
 	r.wb(')')
 }
 
@@ -2328,13 +2622,45 @@ func (r *renderer) renderInfix(n *ir.Node) {
 			return
 		}
 	}
+	rhs := n.Y()
+	quantAny := r.db == ir.PostgreSQL && strings.HasSuffix(op, " ANY")
+	quantAll := r.db == ir.PostgreSQL && strings.HasSuffix(op, " ALL")
+	if (quantAny || quantAll) && rhs != nil && rhs.Op() == ir.OpParam && rhs.EmptyValue() {
+		if x := n.X(); x != nil && x.Op() == ir.OpColumn && r.inWhere {
+			r.checkColumnRequired(x.Rel(), x.Name())
+		}
+		if quantAny {
+			r.w("FALSE")
+		} else {
+			r.w("TRUE")
+		}
+		return
+	}
 	r.wb('(')
 	r.renderNode(n.X())
 	r.wb(' ')
 	r.w(op)
 	r.wb(' ')
-	rhs := n.Y()
+	if (quantAny || quantAll) && rhs != nil && rhs.Op() != ir.OpSubquery {
+		r.wb('(')
+		r.renderNode(rhs)
+		r.w("))")
+		return
+	}
 	if r.db == ir.PostgreSQL && rhs != nil && rhs.Op() == ir.OpParam {
+		if n.Flag()&ir.FlagTypeFromArgs != 0 {
+			cast := r.polyArgCast(rhs, n)
+			if op == "@>" {
+				if _, ok := rhs.Val().(int32); ok {
+					cast = "integer"
+				}
+			}
+			if cast != "" {
+				r.renderParam(rhs, cast)
+				r.wb(')')
+				return
+			}
+		}
 		switch op {
 		case "->", "->>", "-":
 			if isGoIntVal(rhs.Val()) {
@@ -2364,7 +2690,7 @@ func (r *renderer) renderPrefix(n *ir.Node) {
 	if !strings.HasSuffix(n.Name(), "(") {
 		r.wb(' ')
 	}
-	r.renderNode(n.X())
+	r.renderCallArg(n.X(), n, r.db == ir.PostgreSQL && n.Flag()&ir.FlagTypeFromArgs != 0)
 }
 
 func (r *renderer) renderPostfix(n *ir.Node) {
@@ -2394,6 +2720,61 @@ func (r *renderer) renderPostfix(n *ir.Node) {
 			r.wb('(')
 			r.renderNode(n.ArgAt(1))
 			r.wb(')')
+		}
+		return
+	case "BETWEEN SYMMETRIC", "NOT BETWEEN SYMMETRIC":
+		if n.NumArgs() != 3 {
+			r.fail(ErrShape, "%s requires expression, low, and high operands", n.Name())
+			return
+		}
+		r.wb('(')
+		r.renderNode(n.ArgAt(0))
+		r.wb(' ')
+		r.w(n.Name())
+		r.wb(' ')
+		r.renderNode(n.ArgAt(1))
+		r.w(" AND ")
+		r.renderNode(n.ArgAt(2))
+		r.wb(')')
+		return
+	case "SIMILAR TO", "NOT SIMILAR TO":
+		if n.NumArgs() < 2 {
+			r.fail(ErrShape, "%s requires expression and pattern", n.Name())
+			return
+		}
+		r.wb('(')
+		r.renderNode(n.ArgAt(0))
+		r.wb(' ')
+		r.w(n.Name())
+		r.wb(' ')
+		r.renderNode(n.ArgAt(1))
+		if n.NumArgs() >= 3 && n.ArgAt(2) != nil {
+			r.w(" ESCAPE ")
+			r.renderNode(n.ArgAt(2))
+		}
+		r.wb(')')
+		return
+	case "IS JSON":
+		r.renderNode(n.X())
+		neg := false
+		for i := 1; i < n.NumArgs(); i++ {
+			if a := n.ArgAt(i); a != nil && a.Op() == ir.OpKeyword && a.Name() == "NOT" {
+				neg = true
+				break
+			}
+		}
+		if neg {
+			r.w(" IS NOT JSON")
+		} else {
+			r.w(" IS JSON")
+		}
+		for i := 1; i < n.NumArgs(); i++ {
+			a := n.ArgAt(i)
+			if a == nil || (a.Op() == ir.OpKeyword && a.Name() == "NOT") {
+				continue
+			}
+			r.wb(' ')
+			r.renderNode(a)
 		}
 		return
 	}
@@ -2446,6 +2827,173 @@ func (r *renderer) renderSyntax(n *ir.Node) {
 	switch n.Name() {
 	case "":
 		r.renderSyntaxSpaceList(n)
+		return
+	case "ADD_INTERVAL":
+		r.renderAddInterval(n)
+		return
+	case "CASE":
+		// pg.SimpleCase: CASE subject WHEN v THEN t ... [ELSE e] END
+		argc := n.NumArgs()
+		hasStrong := false
+		if r.db == ir.PostgreSQL {
+			for i := 1; i+1 < argc; i++ {
+				if kw := n.ArgAt(i); kw != nil && kw.Op() == ir.OpKeyword && (kw.Name() == "THEN" || kw.Name() == "ELSE") {
+					br := n.ArgAt(i + 1)
+					if br != nil && br.Op() != ir.OpParam && br.Op() != ir.OpNull {
+						hasStrong = true
+						break
+					}
+				}
+			}
+		}
+		r.w("CASE")
+		castOne := false
+		for i := range argc {
+			a := n.ArgAt(i)
+			if a == nil {
+				continue
+			}
+			r.wb(' ')
+			if r.db == ir.PostgreSQL && !hasStrong && !castOne && i > 0 {
+				if prev := n.ArgAt(i - 1); prev != nil && prev.Op() == ir.OpKeyword && (prev.Name() == "THEN" || prev.Name() == "ELSE") {
+					if cast := r.pgBareParamCast(a); cast != "" {
+						castOne = true
+						r.renderParam(a, cast)
+						continue
+					}
+				}
+			}
+			r.renderNode(a)
+		}
+		r.w(" END")
+		return
+	case "SUBSCRIPT":
+		argc := n.NumArgs()
+		if argc < 2 {
+			r.fail(ErrShape, "SUBSCRIPT requires array and index")
+			return
+		}
+		r.wb('(')
+		r.renderNode(n.ArgAt(0))
+		r.w(")[")
+		for i := 1; i < argc; i++ {
+			a := n.ArgAt(i)
+			if a == nil {
+				continue
+			}
+			r.renderNode(a)
+		}
+		r.wb(']')
+		return
+	case "||":
+		argc := n.NumArgs()
+		r.wb('(')
+		for i := range argc {
+			if i > 0 {
+				r.w(" || ")
+			}
+			r.renderNode(n.ArgAt(i))
+		}
+		r.wb(')')
+		return
+	case "OVERLAPS":
+		if n.NumArgs() != 4 {
+			r.fail(ErrShape, "OVERLAPS requires 4 arguments")
+			return
+		}
+		renderArg := func(a *ir.Node) {
+			if r.db == ir.PostgreSQL && a != nil && a.Op() == ir.OpParam {
+				if cast := r.polyArgCast(a, n); cast != "" {
+					r.renderParam(a, cast)
+					return
+				}
+			}
+			r.renderNode(a)
+		}
+		r.w("((")
+		renderArg(n.ArgAt(0))
+		r.w(", ")
+		renderArg(n.ArgAt(1))
+		r.w(") OVERLAPS (")
+		renderArg(n.ArgAt(2))
+		r.w(", ")
+		renderArg(n.ArgAt(3))
+		r.w("))")
+		return
+	case "INTERVAL":
+		r.w("INTERVAL ")
+		for i := range n.NumArgs() {
+			if i > 0 {
+				r.wb(' ')
+			}
+			r.renderNode(n.ArgAt(i))
+		}
+		return
+	case "OVERLAY":
+		r.w("OVERLAY(")
+		for i := range n.NumArgs() {
+			a := n.ArgAt(i)
+			if a == nil {
+				continue
+			}
+			if i > 0 {
+				if i == 5 {
+					r.w(" FOR ")
+				} else {
+					r.wb(' ')
+				}
+			}
+			r.renderNode(a)
+		}
+		r.wb(')')
+		return
+	case "SUBSTRING":
+		r.w("SUBSTRING(")
+		isSimilar := n.NumArgs() >= 2 && n.ArgAt(1) != nil && n.ArgAt(1).Op() == ir.OpKeyword && n.ArgAt(1).Name() == "SIMILAR"
+		for i := range n.NumArgs() {
+			a := n.ArgAt(i)
+			if a == nil {
+				continue
+			}
+			if i > 0 {
+				if i == 3 && isSimilar {
+					r.w(" ESCAPE ")
+				} else if i == 3 {
+					r.w(" FOR ")
+				} else {
+					r.wb(' ')
+				}
+			}
+			// Disambiguate PG SUBSTRING(text FROM int [FOR int]) vs SUBSTRING(text FROM pattern).
+			if r.db == ir.PostgreSQL && !isSimilar && (i == 2 || i == 3) && a.Op() == ir.OpParam {
+				if isIntVal(a.Val()) {
+					r.renderParam(a, "integer")
+					continue
+				}
+				if _, ok := a.Val().(string); ok {
+					r.renderParam(a, "text")
+					continue
+				}
+			}
+			r.renderNode(a)
+		}
+		r.wb(')')
+		return
+	case "TRIM":
+		r.w("TRIM(")
+		wrote := false
+		for i := range n.NumArgs() {
+			a := n.ArgAt(i)
+			if a == nil || (a.Op() == ir.OpKeyword && a.Name() == "") {
+				continue
+			}
+			if wrote {
+				r.wb(' ')
+			}
+			r.renderNode(a)
+			wrote = true
+		}
+		r.wb(')')
 		return
 	case "NESTED PATH":
 		r.w("NESTED PATH ")
@@ -2750,6 +3298,7 @@ func (r *renderer) renderSyntax(n *ir.Node) {
 	r.w(n.Name())
 	r.wb('(')
 	argc := n.NumArgs()
+	typeFromArgs := r.db == ir.PostgreSQL && n.Flag()&ir.FlagTypeFromArgs != 0
 	for i := range argc {
 		a := n.ArgAt(i)
 		if i > 0 {
@@ -2759,6 +3308,12 @@ func (r *renderer) renderSyntax(n *ir.Node) {
 				r.wb(' ')
 			} else {
 				r.w(", ")
+			}
+		}
+		if typeFromArgs && a != nil && a.Op() == ir.OpParam {
+			if cast := r.polyArgCast(a, n); cast != "" {
+				r.renderParam(a, cast)
+				continue
 			}
 		}
 		r.renderNode(a)

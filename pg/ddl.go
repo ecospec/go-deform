@@ -143,7 +143,7 @@ func DropSequence[T any](s Sequence[T]) *deform.DropStmt {
 }
 
 // CreateDomain writes CREATE DOMAIN name AS base CHECK (check(VALUE)), with the name taken from T.
-func CreateDomain[T deform.SQLTyper](base sqltext.Constant_orUseUnsafeSQL, check func(value deform.Expr[T]) deform.BoolExpr) *deform.CreateStmt {
+func CreateDomain[T deform.SQLTyper](base sqltext.Constant_orUseUnsafeSQL, check func(value deform.ScalarExpr[T]) deform.BoolExpr) *deform.CreateStmt {
 	cs := []ir.Clause{db.Clause("DOMAIN", typeName[T]()), db.Clause("AS", db.Keyword(string(base)))}
 	if check != nil {
 		cs = append(cs, db.Clause("CHECK", check(deform.ExprFromNode[T](db.Keyword("VALUE")))))
@@ -598,6 +598,17 @@ func (p *PolicySpec) Using(c deform.BoolExpr) *PolicySpec { return p.with("USING
 
 // WithCheck writes WITH CHECK (c), checked on rows that are written.
 func (p *PolicySpec) WithCheck(c deform.BoolExpr) *PolicySpec { return p.with("WITH CHECK", c) }
+
+// OnCommitDrop writes ON COMMIT DROP on a PostgreSQL temporary table; requires an active transaction.
+func OnCommitDrop() deform.DDLClause { return ir.DDLClause(db.Clause("ON COMMIT DROP")) }
+
+// OnCommitDeleteRows writes ON COMMIT DELETE ROWS on a PostgreSQL temporary table; requires an active transaction.
+func OnCommitDeleteRows() deform.DDLClause { return ir.DDLClause(db.Clause("ON COMMIT DELETE ROWS")) }
+
+// OnCommitPreserveRows writes ON COMMIT PRESERVE ROWS on a PostgreSQL temporary table.
+func OnCommitPreserveRows() deform.DDLClause {
+	return ir.DDLClause(db.Clause("ON COMMIT PRESERVE ROWS"))
+}
 
 // CreatePolicy writes CREATE POLICY from the definition in the model.
 func CreatePolicy(h Policy) *deform.CreateStmt { return create("POLICY", db.Clause("POLICY", h.o)) }

@@ -40,14 +40,16 @@ func JSONBArrayInsert(doc deform.Node, path string, v any, more ...any) deform.S
 	return deform.ExprFromNode[[]byte](db.Call("jsonb_array_insert", doc, path, v, build.Nodes(more...)))
 }
 
-// JSONBExtract writes jsonb_extract(doc, path, more), which can be NULL for arguments that are not.
-func JSONBExtract(doc deform.Node, path string, more ...string) deform.NullScalarExpr[[]byte] {
-	return deform.IRNullExprFromNode[[]byte](build.Nullable(db.Call("jsonb_extract", doc, path, build.Values(more))))
+// JSONBExtract writes jsonb_extract(doc, path, more): a scalar comes back as an SQL value,
+// an object or array as JSONB bytes.
+func JSONBExtract[T any](doc deform.Node, path string, more ...string) deform.NullScalarExpr[T] {
+	return deform.IRNullExprFromNode[T](build.Nullable(db.Call("jsonb_extract", doc, path, build.Values(more))))
 }
 
-// JSONBExtractExpr writes jsonb_extract(doc, path, more), with expressions after the first operand, which can be NULL for arguments that are not.
-func JSONBExtractExpr(doc deform.Node, path deform.Expr[string], more ...deform.Expr[string]) deform.NullScalarExpr[[]byte] {
-	return deform.IRNullExprFromNode[[]byte](build.Nullable(db.Call("jsonb_extract", doc, path, build.List(more))))
+// JSONBExtractExpr writes jsonb_extract(doc, path, more) with expression paths: a scalar comes back as an SQL value,
+// an object or array as JSONB bytes.
+func JSONBExtractExpr[T any](doc deform.Node, path deform.Expr[string], more ...deform.Expr[string]) deform.NullScalarExpr[T] {
+	return deform.IRNullExprFromNode[T](build.Nullable(db.Call("jsonb_extract", doc, path, build.List(more))))
 }
 
 // JSONBInsert writes jsonb_insert(doc, path, v, more).

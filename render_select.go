@@ -1,6 +1,7 @@
 package deform
 
 import (
+	"encoding/hex"
 	"reflect"
 	"slices"
 	"strconv"
@@ -106,7 +107,7 @@ func (r *renderer) renderSelectInner(s *ir.Stmt, form *ir.Form, isSubquery, isLa
 					return
 				}
 			}
-			r.renderNode(col)
+			r.renderProjExpr(col)
 		}
 	case ir.ProjShape:
 		n := 0
@@ -123,9 +124,9 @@ func (r *renderer) renderSelectInner(s *ir.Stmt, form *ir.Form, isSubquery, isLa
 			}
 			n++
 			if o.Node.Op() == ir.OpAlias {
-				r.renderNode(o.Node)
+				r.renderProjExpr(o.Node)
 			} else {
-				r.renderNode(o.Node)
+				r.renderProjExpr(o.Node)
 				if o.Name != "" && o.Node.Name() != o.Name {
 					r.w(" AS ")
 					r.writeIdent(o.Name)
@@ -190,7 +191,7 @@ func (r *renderer) checkScopeCollisions(sc *renderScope) {
 			visibleCTEs[w.ID.Name] = w
 		}
 	}
-	for _, rel := range sc.from {
+	for idx, rel := range sc.from {
 		if rel == nil {
 			continue
 		}
@@ -200,17 +201,33 @@ func (r *renderer) checkScopeCollisions(sc *renderScope) {
 				return
 			}
 		}
-		// 2. Derived/rowsource sibling collisions ONLY within the same FROM/JOIN list.
-		if rel.ID.Kind == ir.RelDerived || rel.ID.Kind == ir.RelRowSource {
-			lbl := r.relLabel(rel)
-			if sc.fromAliases == nil {
-				sc.fromAliases = make(map[string]*ir.Rel)
+		// 2. Sibling FROM/JOIN name & schema collisions within the same FROM clause.
+		lbl := r.relLabel(rel)
+		for j := range idx {
+			prev := sc.from[j]
+			if prev == nil || r.relLabel(prev) != lbl {
+				continue
 			}
-			if prev, dup := sc.fromAliases[lbl]; dup && !prev.SameDefinition(rel) {
-				r.fail(ErrAmbiguousResult, "two derived relations named %q appear in the same FROM clause; give them distinct aliases", lbl)
+			if rel.ID.Kind == ir.RelDerived || rel.ID.Kind == ir.RelRowSource || prev.ID.Kind == ir.RelDerived || prev.ID.Kind == ir.RelRowSource {
+				if !prev.SameDefinition(rel) || rel.Alias != "" || prev.Alias != "" {
+					r.fail(ErrAmbiguousResult, "two relations named %q appear in the same FROM clause; give them distinct aliases", lbl)
+					return
+				}
+			} else if rel.Alias != "" || prev.Alias != "" {
+				r.fail(ErrAmbiguousResult, "relation alias %q appears more than once in FROM; give each a distinct alias", lbl)
 				return
+			} else if r.dialect.SchemaMode != ir.SchemaAsPrefix {
+				prevSchema, _ := r.effectiveSchema(prev)
+				curSchema, _ := r.effectiveSchema(rel)
+				switch {
+				case prevSchema == curSchema:
+					r.fail(ErrAmbiguousResult, "table %q appears more than once in FROM without distinct aliases; use deform.Alias", lbl)
+					return
+				case prevSchema == "" || curSchema == "":
+					r.fail(ErrAmbiguousResult, "table %q appears in FROM both with and without a schema; use deform.Alias or deform.InSchema on both", lbl)
+					return
+				}
 			}
-			sc.fromAliases[lbl] = rel
 		}
 		// 3. Subquery shadowing check (skip when outer base table has explicit schema, AD-06!).
 		if sc.isSubquery && len(sc.outerRefs) > 0 {
@@ -427,13 +444,13 @@ func (r *renderer) renderSelectBodyClauses(s *ir.Stmt, sc *renderScope, includeO
 		if !isJoinPhrase(c.Phrase) {
 			continue
 		}
-		if strings.HasPrefix(c.Phrase, "FULL") {
+		if strings.HasPrefix(c.Phrase, "FULL") || strings.Contains(c.Phrase, " FULL ") {
 			r.checkPhrase(form, "FULL JOIN")
-		} else if strings.HasPrefix(c.Phrase, "RIGHT") {
+		} else if strings.HasPrefix(c.Phrase, "RIGHT") || strings.Contains(c.Phrase, " RIGHT ") {
 			r.checkPhrase(form, "RIGHT JOIN")
 		}
 		r.wb(' ')
-		r.w(c.Phrase)
+		r.w(strings.TrimSuffix(c.Phrase, " USING"))
 		r.wb(' ')
 		r.renderRel(c.Rels[0])
 		if len(c.Nodes) > 0 && c.Nodes[0] != nil {
@@ -854,7 +871,16 @@ func (r *renderer) renderRel(rel *ir.Rel) {
 				}
 			}
 		} else if len(m.Nodes) > 0 {
-			if m.Phrase == "PARTITION" {
+			if strings.HasPrefix(m.Phrase, "TABLESAMPLE ") {
+				r.w(" (")
+				r.renderNode(m.Nodes[0])
+				r.wb(')')
+				if len(m.Nodes) > 1 && m.Nodes[1] != nil {
+					r.w(" REPEATABLE (")
+					r.renderNode(m.Nodes[1])
+					r.wb(')')
+				}
+			} else if m.Phrase == "PARTITION" {
 				r.w(" (")
 				for i, mn := range m.Nodes {
 					if i > 0 {
@@ -1103,7 +1129,10 @@ func (r *renderer) renderSetOp(s *ir.Stmt, form *ir.Form) {
 		r.wb('(')
 	}
 	savedPlan := r.plan
+	prevInferred := r.projInferred
+	r.projInferred = true
 	r.renderStmt(right)
+	r.projInferred = prevInferred
 	r.plan = savedPlan
 	if rightNeedsWrap {
 		r.w(") AS _deform_set")
@@ -1273,6 +1302,10 @@ func (r *renderer) renderRowSetSource(rs *ir.RowSet, alias string) {
 		}
 		if count == 0 {
 			for _, a := range sets {
+				if a.Col == nil {
+					r.fail(ErrDefinition, "VALUES column was not bound by a table or shape")
+					return
+				}
 				if r.db == ir.SQLite && (a.How == ir.HowDefault || (a.Maybe && a.How == ir.HowDefault)) {
 					r.fail(ErrUnsupportedByDialect, "DEFAULT in VALUES is not supported on SQLite")
 					return
@@ -1352,6 +1385,10 @@ func (r *renderer) renderUnnestRows(rs *ir.RowSet, alias string) {
 			cols = make([]*ir.Node, len(sets))
 			colVals = make([][]any, len(sets))
 			for j, a := range sets {
+				if a.Col == nil {
+					r.fail(ErrDefinition, "pg.UnnestRows column was not bound by a table or shape")
+					return
+				}
 				cols[j] = a.Col
 			}
 		}
@@ -1407,6 +1444,10 @@ func (r *renderer) renderMySQLJSONTableRows(rs *ir.RowSet, alias string) {
 		}
 		if len(cols) == 0 {
 			for _, a := range sets {
+				if a.Col == nil {
+					r.fail(ErrDefinition, "my.JSONTableRows column was not bound by a table or shape")
+					return
+				}
 				if nodeIsMySQLTimeCol(a.Col) {
 					r.fail(ErrUnsupportedByDialect, "my.JSONTableRows cannot write into TIME column %q", a.Col.Name())
 					return
@@ -1428,6 +1469,12 @@ func (r *renderer) renderMySQLJSONTableRows(rs *ir.RowSet, alias string) {
 				} else {
 					m[a.Col.Name()] = r.formatMySQLJSONTime(tm)
 				}
+			} else if b, ok := a.Src.Val().([]byte); ok {
+				if b == nil {
+					m[a.Col.Name()] = nil
+				} else {
+					m[a.Col.Name()] = hex.EncodeToString(b)
+				}
 			} else {
 				m[a.Col.Name()] = a.Src.Val()
 			}
@@ -1442,6 +1489,33 @@ func (r *renderer) renderMySQLJSONTableRows(rs *ir.RowSet, alias string) {
 	if err != nil {
 		r.fail(ErrOperandType, "cannot encode my.JSONTableRows JSON: %v", err)
 		return
+	}
+	hasBytes := false
+	for _, c := range cols {
+		if c.Kind() == ir.KindBytes {
+			hasBytes = true
+			break
+		}
+	}
+	if alias == "" {
+		alias = "_excluded"
+	}
+	if hasBytes {
+		r.w("(SELECT ")
+		for j, c := range cols {
+			if j > 0 {
+				r.w(", ")
+			}
+			if c.Kind() == ir.KindBytes {
+				r.w("UNHEX(")
+				r.writeIdent(c.Name())
+				r.w(") AS ")
+				r.writeIdent(c.Name())
+			} else {
+				r.writeIdent(c.Name())
+			}
+		}
+		r.w(" FROM ")
 	}
 	r.w("JSON_TABLE(")
 	r.addParam(string(doc), nil, "")
@@ -1473,9 +1547,10 @@ func (r *renderer) renderMySQLJSONTableRows(rs *ir.RowSet, alias string) {
 		r.writeStringLit("$." + c.Name())
 		r.w(" ERROR ON ERROR")
 	}
-	r.w(")) AS ")
-	if alias == "" {
-		alias = "_excluded"
+	if hasBytes {
+		r.w(")) AS _deform_jt) AS ")
+	} else {
+		r.w(")) AS ")
 	}
 	r.writeIdent(alias)
 }
@@ -1496,6 +1571,10 @@ func (r *renderer) renderSQLiteJSONEachRows(rs *ir.RowSet, alias string) {
 		}
 		if len(cols) == 0 {
 			for _, a := range sets {
+				if a.Col == nil {
+					r.fail(ErrDefinition, "lite.JSONEachRows column was not bound by a table or shape")
+					return
+				}
 				cols = append(cols, a.Col)
 			}
 		}
@@ -1517,6 +1596,12 @@ func (r *renderer) renderSQLiteJSONEachRows(rs *ir.RowSet, alias string) {
 				} else {
 					m[a.Col.Name()] = tm.UTC().Format("2006-01-02 15:04:05.999999999")
 				}
+			} else if b, ok := a.Src.Val().([]byte); ok {
+				if b == nil {
+					m[a.Col.Name()] = nil
+				} else {
+					m[a.Col.Name()] = hex.EncodeToString(b)
+				}
 			} else {
 				m[a.Col.Name()] = a.Src.Val()
 			}
@@ -1537,9 +1622,15 @@ func (r *renderer) renderSQLiteJSONEachRows(rs *ir.RowSet, alias string) {
 		if j > 0 {
 			r.w(", ")
 		}
-		r.w("json_extract(value, ")
-		r.writeStringLit("$." + c.Name())
-		r.w(") AS ")
+		if c.Kind() == ir.KindBytes {
+			r.w("unhex(json_extract(value, ")
+			r.writeStringLit("$." + c.Name())
+			r.w(")) AS ")
+		} else {
+			r.w("json_extract(value, ")
+			r.writeStringLit("$." + c.Name())
+			r.w(") AS ")
+		}
 		r.writeIdent(c.Name())
 	}
 	r.w(" FROM json_each(")
@@ -1597,6 +1688,11 @@ func (r *renderer) renderListSource(rs *ir.RowSet, alias string) {
 			preserveTime = true
 		}
 	}
+	_, isBytes := vals[0].([]byte)
+	if !isBytes && sampleNode != nil && sampleNode.Kind() == ir.KindBytes {
+		isBytes = true
+	}
+	isDecimal := nodeIsDecimal(sampleNode)
 	encoded := make([]any, len(vals))
 	for i, v := range vals {
 		if tm, ok := v.(time.Time); ok {
@@ -1609,8 +1705,27 @@ func (r *renderer) renderListSource(rs *ir.RowSet, alias string) {
 			} else {
 				encoded[i] = tm.UTC().Format("2006-01-02 15:04:05.999999999")
 			}
+		} else if b, ok := v.([]byte); ok {
+			if b == nil {
+				encoded[i] = nil
+			} else {
+				encoded[i] = hex.EncodeToString(b)
+			}
 		} else {
-			encoded[i] = r.encodeValue(v, sampleNode)
+			ev := r.encodeValue(v, sampleNode)
+			if isDecimal {
+				if s, ok := ev.(string); ok {
+					if r.db == ir.MySQL && !mysqlDecimalFits(s) {
+						r.fail(ErrOperandType, "decimal %q overflows MySQL DECIMAL(65,30)", s)
+						return
+					}
+					if r.db == ir.SQLite && !isDecimalText(s) {
+						r.fail(ErrOperandType, "value %q is not a decimal number", s)
+						return
+					}
+				}
+			}
+			encoded[i] = ev
 		}
 	}
 	doc, err := jsonValueMarshal(encoded)
@@ -1619,6 +1734,15 @@ func (r *renderer) renderListSource(rs *ir.RowSet, alias string) {
 		return
 	}
 	if r.db == ir.MySQL {
+		if isBytes {
+			r.w("(SELECT ")
+			r.writeIdent("ord")
+			r.w(", UNHEX(")
+			r.writeIdent("value")
+			r.w(") AS ")
+			r.writeIdent("value")
+			r.w(" FROM ")
+		}
 		r.w("JSON_TABLE(")
 		r.addParam(string(doc), nil, "")
 		r.w(", '$[*]' COLUMNS (")
@@ -1626,25 +1750,46 @@ func (r *renderer) renderListSource(rs *ir.RowSet, alias string) {
 		r.w(" FOR ORDINALITY, ")
 		r.writeIdent("value")
 		r.wb(' ')
-		switch vals[0].(type) {
-		case int, int8, int16, int32, int64:
-			r.w("BIGINT")
-		case uint, uint8, uint16, uint32, uint64:
-			r.w("UNSIGNED")
-		case float32, float64:
-			r.w("DOUBLE")
-		case bool:
-			r.w("BOOLEAN")
-		case time.Time:
-			r.w("DATETIME(6)")
+		switch {
+		case isDecimal:
+			r.w("DECIMAL(65,30)")
 		default:
-			r.w("LONGTEXT")
+			switch vals[0].(type) {
+			case int, int8, int16, int32, int64:
+				r.w("BIGINT")
+			case uint, uint8, uint16, uint32, uint64:
+				r.w("UNSIGNED")
+			case float32, float64:
+				r.w("DOUBLE")
+			case bool:
+				r.w("BOOLEAN")
+			case time.Time:
+				r.w("DATETIME(6)")
+			default:
+				r.w("LONGTEXT")
+			}
 		}
-		r.w(" PATH '$' ERROR ON ERROR)) AS ")
+		if isBytes {
+			r.w(" PATH '$' ERROR ON ERROR)) AS _deform_jt) AS ")
+		} else {
+			r.w(" PATH '$' ERROR ON ERROR)) AS ")
+		}
 		r.writeIdent(alias)
 		return
 	}
-	r.w(`(SELECT json_extract(value, '$') AS "value", CAST(key AS INTEGER) + 1 AS "ord" FROM json_each(`)
+	r.w("(SELECT ")
+	switch {
+	case isBytes:
+		r.w("unhex(value) AS ")
+	case isDecimal:
+		r.w("CAST(value AS NUMERIC) AS ")
+	default:
+		r.w("value AS ")
+	}
+	r.writeIdent("value")
+	r.w(", CAST(key AS INTEGER) + 1 AS ")
+	r.writeIdent("ord")
+	r.w(" FROM json_each(")
 	r.addParam(string(doc), nil, "")
 	r.w(")) AS ")
 	r.writeIdent(alias)

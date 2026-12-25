@@ -219,6 +219,7 @@ func (c SelectClause) IRSelectClause() OpaqueClause { return OpaqueClause{c: Cla
 func (c WriteClause) IRInsertClause() OpaqueClause  { return OpaqueClause{c: Clause(c)} }
 func (c WriteClause) IRUpdateClause() OpaqueClause  { return OpaqueClause{c: Clause(c)} }
 func (c WriteClause) IRDeleteClause() OpaqueClause  { return OpaqueClause{c: Clause(c)} }
+func (c WriteClause) IRMergeClause() OpaqueClause   { return OpaqueClause{c: Clause(c)} }
 func (c DDLClause) IRDDLClause() OpaqueClause       { return OpaqueClause{c: Clause(c)} }
 func (c TableOption) IRTableOption() OpaqueClause   { return OpaqueClause{c: Clause(c)} }
 func (c ViewOption) IRViewOption() OpaqueClause     { return OpaqueClause{c: Clause(c)} }
@@ -228,10 +229,12 @@ func (c QueryClause) IRSelectClause() OpaqueClause  { return OpaqueClause{c: c.c
 func (c QueryClause) IRInsertClause() OpaqueClause  { return OpaqueClause{c: c.c} }
 func (c QueryClause) IRUpdateClause() OpaqueClause  { return OpaqueClause{c: c.c} }
 func (c QueryClause) IRDeleteClause() OpaqueClause  { return OpaqueClause{c: c.c} }
+func (c QueryClause) IRMergeClause() OpaqueClause   { return OpaqueClause{c: c.c} }
 func (c RawClause) IRSelectClause() OpaqueClause    { return OpaqueClause{c: c.c} }
 func (c RawClause) IRInsertClause() OpaqueClause    { return OpaqueClause{c: c.c} }
 func (c RawClause) IRUpdateClause() OpaqueClause    { return OpaqueClause{c: c.c} }
 func (c RawClause) IRDeleteClause() OpaqueClause    { return OpaqueClause{c: c.c} }
+func (c RawClause) IRMergeClause() OpaqueClause     { return OpaqueClause{c: c.c} }
 func (c RawClause) IRDDLClause() OpaqueClause       { return OpaqueClause{c: c.c} }
 func (c RawClause) IRTableOption() OpaqueClause     { return OpaqueClause{c: c.c} }
 func (c RawClause) IRViewOption() OpaqueClause      { return OpaqueClause{c: c.c} }

@@ -14,11 +14,15 @@ type UpdateClause interface{ IRUpdateClause() ir.OpaqueClause }
 // DeleteClause is a clause of DELETE only one database has.
 type DeleteClause interface{ IRDeleteClause() ir.OpaqueClause }
 
-// WriteClause fits INSERT, UPDATE and DELETE.
+// MergeClause is a clause of MERGE only one database has.
+type MergeClause interface{ IRMergeClause() ir.OpaqueClause }
+
+// WriteClause fits INSERT, UPDATE, DELETE and MERGE.
 type WriteClause interface {
 	InsertClause
 	UpdateClause
 	DeleteClause
+	MergeClause
 }
 
 // DDLClause is a clause of a DDL statement only one database has.

@@ -213,6 +213,7 @@ func JSONUnquote(doc Node) ScalarExpr[string]
 func JSONValid(x Node) BoolExpr
 func JSONValue[T any](doc Node, path string) NullScalarExpr[T]
 func Kill(id int64) Statement
+func KillQuery(id int64) Statement
 func LPadExpr[Res any](s Operand[string, Res], n Expr[int64], fill Expr[string]) Res
 func LPad[Res any](s Operand[string, Res], n int, fill string) Res
 func LastDay[Res any](t Operand[time.Time, Res]) Res

@@ -1,8 +1,6 @@
 package pg
 
 import (
-	"fmt"
-
 	"github.com/ecospec/go-deform"
 	"github.com/ecospec/go-deform/internal/build"
 	"github.com/ecospec/go-deform/internal/ir"
@@ -195,5 +193,5 @@ func TSFollowedBy(a, b deform.Expr[TSQuery]) deform.ScalarExpr[TSQuery] {
 
 // TSDistance composes two tsquery expressions separated by n words (TSQUERY_PHRASE(a, b, n)).
 func TSDistance(a, b deform.Expr[TSQuery], n int) deform.ScalarExpr[TSQuery] {
-	return deform.ExprFromNode[TSQuery](db.Infix(fmt.Sprintf("<%d>", n), a, b))
+	return deform.ExprFromNode[TSQuery](db.Call("TSQUERY_PHRASE", a, b, n))
 }

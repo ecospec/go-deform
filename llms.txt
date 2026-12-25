@@ -31,7 +31,7 @@
 - Writes & DDL:
   - `Insert(T)` / `Update(T)`: `.Set(col, val)`, `.SetExpr(col, expr)`, `.SetOpt(col, ptr)` (`nil` skips assignment; to write `NULL` use `.SetNull(nullCol)` or `deform.SetPtr(nullCol, ptr)` via `.Apply(...)`), `.SetDefault(col)`.
   - `Update` and `Delete` require `.Where(...)` unless `.AllowGlobal()` is called; an `Update` with zero assignments requires `.AllowEmptySet()`.
-  - Batch inserts: `InsertBatch(T, items, func(item E, w *deform.RowWriter) { ... })` or `Insert(T).Rows(Values(T, items, fn))`. PostgreSQL COPY: `pg.CopyFrom(T, Values(T, items, fn))`.
+  - Batch inserts: `InsertBatch(T, items, func(item E, w *deform.RowWriter) { ... })` or `Insert(T).Rows(Values(T, items, fn))`. PostgreSQL COPY: `pg.CopyFrom(Values(T, items, fn))`. For ad-hoc `Derived` shapes in `Values`, bind once with `s := deform.NewShape(myShape{})`.
   - Schema creation: `db.CreateTable(T).IfNotExists().Exec(ctx)` or `db.CreateAll(T1, T2).Exec(ctx)` (runs topological FK creation + indexes).
 - Raw SQL: `deform.Raw[T]("expr with ?", arg)`, `deform.RawCond("cond with ?", arg)`, `db.Exec(ctx, deform.RawStmt("SELECT ... WHERE id = ?", id))`. Use `??` for a literal `?` operator (e.g. PG JSONB `payload ?? 'key'`). Multi-statement SQL and `XA` / raw `BEGIN`/`COMMIT` are rejected.
 

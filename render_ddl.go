@@ -2,7 +2,10 @@ package deform
 
 import (
 	"fmt"
+	"math"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ecospec/go-deform/internal/forms"
@@ -169,12 +172,27 @@ func (r *renderer) renderDDLOrUtility(s *ir.Stmt, form *ir.Form) {
 	case fid == "SET LOCAL":
 		r.inDDL = true
 		r.renderSetSession(s, true)
-	case fid == "SET CONSTRAINTS", fid == "SET TRANSACTION":
+	case fid == "SET TRANSACTION":
 		r.inDDL = true
-		r.renderSimpleClauseStmt(s, fid)
-	case fid == "LISTEN", fid == "UNLISTEN", fid == "NOTIFY", fid == "LOCK TABLE", fid == "KILL", fid == "RESET":
+		r.renderSetTransaction(s)
+	case fid == "SET CONSTRAINTS":
 		r.inDDL = true
-		r.renderSimpleClauseStmt(s, fid)
+		r.renderSetConstraints(s)
+	case fid == "LOCK TABLE":
+		r.inDDL = true
+		r.renderLockTable(s)
+	case fid == "NOTIFY":
+		r.inDDL = true
+		r.renderNotify(s)
+	case fid == "LISTEN", fid == "UNLISTEN":
+		r.inDDL = true
+		r.renderListenUnlisten(s, fid)
+	case fid == "RESET":
+		r.inDDL = true
+		r.renderReset(s)
+	case fid == "KILL":
+		r.inDDL = true
+		r.renderKill(s)
 	case fid == "CREATE TYPE", strings.HasPrefix(fid, "CREATE "), strings.HasPrefix(fid, "DROP "), strings.HasPrefix(fid, "ALTER "):
 		r.inDDL, r.writes = true, true
 		r.renderGenericDDL(s, fid)
@@ -331,10 +349,6 @@ func (r *renderer) renderCreateTable(s *ir.Stmt, form *ir.Form) {
 		}
 	}
 	r.wb(')')
-	// PostgreSQL temp table ON COMMIT DROP (rewrite 22d)
-	if isTemp && r.db == ir.PostgreSQL {
-		r.w(" ON COMMIT DROP")
-	}
 	// Table options from DefineTable + Ext (skipping column-scoped options)
 	sqliteTableOpts := 0
 	for _, opt := range tbl.Options {
@@ -369,6 +383,12 @@ func (r *renderer) renderCreateTable(s *ir.Stmt, form *ir.Form) {
 	}
 	for _, c := range s.Clauses {
 		if c.Phrase == "TABLE" || c.Phrase == "IF NOT EXISTS" || c.Phrase == "WITH INDEXES" || c.Phrase == "OMIT FOREIGN KEYS" {
+			continue
+		}
+		if r.writeTempOnCommitClause(c, isTemp) {
+			if r.err != nil {
+				return
+			}
 			continue
 		}
 		r.writeTableOrDDLOption(c, true)
@@ -757,6 +777,15 @@ func (r *renderer) columnSQLType(rel *ir.Rel, col ir.Column) string {
 			return nm
 		}
 	}
+	// Resolve deform.Array[T] lazily when element type was registered after table declaration.
+	if r.db == ir.PostgreSQL && col.Type != nil && col.Type.Go != nil &&
+		col.Type.Go.Kind() == reflect.Slice &&
+		col.Type.Go.PkgPath() == "github.com/ecospec/go-deform" &&
+		strings.HasPrefix(col.Type.Go.Name(), "Array[") {
+		if elemRec := ir.TypeOf(col.Type.Go.Elem()); elemRec != nil && elemRec.Names[0] != "" {
+			return elemRec.Names[0] + "[]"
+		}
+	}
 	// MySQL string without explicit length errors cleanly (5.1.6).
 	if r.db == ir.MySQL && col.Type != nil && col.Type.Go != nil && col.Type.Go.Kind() == reflect.String {
 		r.fail(ErrDefinition, "%q.%q is a Go string, which has no single mysql type; add type:varchar(n) to its db tag", rel.ID.Name, col.Name)
@@ -787,6 +816,19 @@ func (r *renderer) writeForeignKeyDef(obj *ir.Object, def *ir.Def) {
 			r.wb(' ')
 			r.w(cl.Phrase)
 		}
+		if len(cl.Nodes) > 0 {
+			if r.db != ir.PostgreSQL {
+				r.fail(ErrUnsupportedByDialect, "%s (column list) is only supported on PostgreSQL", cl.Phrase)
+				return
+			}
+			if cl.Phrase != "ON DELETE SET NULL" && cl.Phrase != "ON DELETE SET DEFAULT" {
+				r.fail(ErrDefinition, "%s does not accept a column list; only SET NULL and SET DEFAULT do", cl.Phrase)
+				return
+			}
+			r.w(" (")
+			r.renderBareNodes(cl.Nodes)
+			r.wb(')')
+		}
 	}
 }
 
@@ -802,18 +844,60 @@ func (r *renderer) renderBareNodes(nodes []*ir.Node) {
 	}
 }
 
+func (r *renderer) writeTempOnCommitClause(c ir.Clause, isTemp bool) bool {
+	switch c.Phrase {
+	case "ON COMMIT DROP", "ON COMMIT DELETE ROWS", "ON COMMIT PRESERVE ROWS":
+		if r.db != ir.PostgreSQL {
+			r.fail(ErrUnsupportedByDialect, "%s is only supported on PostgreSQL", c.Phrase)
+			return true
+		}
+		if !isTemp {
+			r.fail(ErrShape, "%s requires a temporary table", c.Phrase)
+			return true
+		}
+		if c.Phrase == "ON COMMIT DROP" || c.Phrase == "ON COMMIT DELETE ROWS" {
+			r.places &= ir.InTx | ir.InConnTx
+		}
+		r.wb(' ')
+		r.w(c.Phrase)
+		return true
+	}
+	return false
+}
+
 func (r *renderer) renderCreateTableAs(s *ir.Stmt) {
 	tblClause, ok := firstClause(s, "TABLE")
 	if !ok || len(tblClause.Rels) == 0 {
 		r.fail(ErrDefinition, "CREATE TABLE AS missing target table")
 		return
 	}
-	r.recordTarget(tblClause.Rels[0])
-	r.w("CREATE TABLE ")
+	rel := tblClause.Rels[0]
+	r.recordTarget(rel)
+	isTemp := rel.ID.Kind == ir.RelTempTable
+	r.w("CREATE ")
+	if isTemp {
+		r.w("TEMPORARY ")
+	}
+	r.w("TABLE ")
 	if hasClause(s, "IF NOT EXISTS") {
 		r.w("IF NOT EXISTS ")
 	}
-	r.writeRelQualName(tblClause.Rels[0])
+	prevDDL := r.inDDL
+	r.inDDL = true
+	r.writeRelQualName(rel)
+	r.inDDL = prevDDL
+	for _, c := range s.Clauses {
+		if c.Phrase == "TABLE" || c.Phrase == "IF NOT EXISTS" || c.Phrase == "AS" {
+			continue
+		}
+		if r.writeTempOnCommitClause(c, isTemp) {
+			if r.err != nil {
+				return
+			}
+			continue
+		}
+		r.writeTableOrDDLOption(c, true)
+	}
 	r.w(" AS ")
 	if asClause, ok := firstClause(s, "AS"); ok && len(asClause.Stmts) > 0 {
 		r.renderStmt(asClause.Stmts[0])
@@ -1099,19 +1183,103 @@ func (r *renderer) renderCreateView(s *ir.Stmt, materialized bool) {
 		r.fail(ErrDefinition, "view %q has no DefineView query", name)
 		return
 	}
+	hasOrReplace := hasClause(s, "OR REPLACE")
+	if hasOrReplace && r.db == ir.SQLite {
+		r.fail(ErrUnsupportedByDialect, "CREATE OR REPLACE VIEW is not supported on SQLite")
+		return
+	}
+	if hasOrReplace && materialized {
+		r.fail(ErrUnsupportedByDialect, "CREATE OR REPLACE MATERIALIZED VIEW is not supported on PostgreSQL")
+		return
+	}
+	hasIfNotExists := hasClause(s, "IF NOT EXISTS")
+	if hasIfNotExists && !materialized && r.db != ir.SQLite {
+		r.fail(ErrUnsupportedByDialect, "CREATE VIEW IF NOT EXISTS is only supported on SQLite; use OrReplace")
+		return
+	}
+
+	var (
+		definerOpt     *ir.Clause
+		sqlSecurityOpt string
+		withOpts       []ir.Clause
+		hasCheckOpt    bool
+		trailingOpts   []ir.Clause
+	)
+	collectOpt := func(opt ir.Clause) {
+		if opt.DBs != 0 && opt.DBs&r.db == 0 {
+			return
+		}
+		switch opt.Phrase {
+		case "DEFINER":
+			if r.db == ir.MySQL && !materialized && len(opt.Nodes) > 0 {
+				c := opt
+				definerOpt = &c
+			}
+		case "SQL SECURITY INVOKER", "SQL SECURITY DEFINER":
+			if r.db == ir.MySQL && !materialized {
+				sqlSecurityOpt = opt.Phrase
+			}
+		case "WITH":
+			if r.db == ir.PostgreSQL && len(opt.Nodes) >= 2 {
+				withOpts = append(withOpts, opt)
+			}
+		case "WITH CHECK OPTION":
+			if !materialized && r.db != ir.SQLite {
+				hasCheckOpt = true
+			}
+		default:
+			trailingOpts = append(trailingOpts, opt)
+		}
+	}
+	for _, opt := range tbl.Options {
+		collectOpt(opt)
+	}
+	for _, c := range s.Clauses {
+		switch c.Phrase {
+		case "VIEW", "MATERIALIZED VIEW", "OR REPLACE", "IF NOT EXISTS", "WITH NO DATA":
+			continue
+		default:
+			collectOpt(c)
+		}
+	}
+
 	r.recordTarget(rel)
 	r.w("CREATE ")
-	if hasClause(s, "OR REPLACE") {
+	if hasOrReplace {
 		r.w("OR REPLACE ")
+	}
+	if definerOpt != nil {
+		r.w("DEFINER = ")
+		r.writeRoleNode(definerOpt.Nodes[0])
+		r.wb(' ')
+	}
+	if sqlSecurityOpt != "" {
+		r.w(sqlSecurityOpt)
+		r.wb(' ')
 	}
 	if materialized {
 		r.w("MATERIALIZED ")
 	}
 	r.w("VIEW ")
-	if hasClause(s, "IF NOT EXISTS") {
+	if hasIfNotExists {
 		r.w("IF NOT EXISTS ")
 	}
 	r.writeRelQualName(rel)
+	if len(withOpts) > 0 {
+		r.w(" WITH (")
+		prevLit := r.inLitCtx
+		r.inLitCtx = true
+		for i, opt := range withOpts {
+			if i > 0 {
+				r.w(", ")
+			}
+			r.w(nodeIdentName(opt.Nodes[0]))
+			r.w(" = ")
+			r.renderNode(opt.Nodes[1])
+		}
+		r.inLitCtx = prevLit
+		r.wb(')')
+	}
 	r.w(" AS ")
 	prevLit := r.inLitCtx
 	r.inLitCtx = true
@@ -1119,6 +1287,12 @@ func (r *renderer) renderCreateView(s *ir.Stmt, materialized bool) {
 	r.inLitCtx = prevLit
 	if materialized && hasClause(s, "WITH NO DATA") {
 		r.w(" WITH NO DATA")
+	}
+	if hasCheckOpt {
+		r.w(" WITH CHECK OPTION")
+	}
+	for _, opt := range trailingOpts {
+		r.writeTableOrDDLOption(opt, true)
 	}
 	r.plan = nil
 }
@@ -2204,6 +2378,15 @@ func (r *renderer) renderGrantRevoke(s *ir.Stmt, fid string) {
 		r.fail(ErrUnsupportedByDialect, "%s is not supported on SQLite", fid)
 		return
 	}
+	if len(s.Clauses) == 0 || len(s.Clauses[0].Nodes) == 0 {
+		r.fail(ErrDefinition, "%s requires at least one privilege", fid)
+		return
+	}
+	// Column-level privileges attach to each privilege before ON: GRANT SELECT (c1, c2) ON tbl TO role.
+	var grantCols []*ir.Node
+	if onC, ok := firstClause(s, "ON"); ok && len(onC.Nodes) > 0 {
+		grantCols = onC.Nodes
+	}
 	r.w(fid)
 	r.wb(' ')
 	for i, n := range s.Clauses[0].Nodes {
@@ -2211,19 +2394,64 @@ func (r *renderer) renderGrantRevoke(s *ir.Stmt, fid string) {
 			r.w(", ")
 		}
 		r.w(n.Name())
+		if len(grantCols) > 0 {
+			r.w(" (")
+			for j, col := range grantCols {
+				if j > 0 {
+					r.w(", ")
+				}
+				r.writeIdent(col.Name())
+			}
+			r.wb(')')
+		}
 	}
 	for _, c := range s.Clauses[1:] {
 		r.wb(' ')
 		switch c.Phrase {
 		case "ON":
 			r.w("ON ")
-			if len(c.Objs) > 0 && c.Objs[0].Owner != nil {
-				r.writeRelQualName(c.Objs[0].Owner)
+			if len(c.Objs) == 0 || c.Objs[0] == nil {
+				r.fail(ErrDefinition, "%s ON missing target object", fid)
+				return
+			}
+			obj := c.Objs[0]
+			switch {
+			case obj.Owner != nil:
+				r.writeRelQualName(obj.Owner)
+			case obj.Kind == ir.ObjectSequence:
+				if r.db != ir.PostgreSQL {
+					r.fail(ErrUnsupportedByDialect, "%s ON SEQUENCE is only supported on PostgreSQL", fid)
+					return
+				}
+				r.w("SEQUENCE ")
+				r.writeIdent(obj.Name)
+			case obj.Kind == ir.ObjectFunction:
+				if r.db != ir.PostgreSQL {
+					r.fail(ErrUnsupportedByDialect, "%s ON FUNCTION is only supported on PostgreSQL", fid)
+					return
+				}
+				r.w("FUNCTION ")
+				r.writeIdent(obj.Name)
+				r.w("()")
+			case obj.Kind == ir.ObjectSchema:
+				if r.db == ir.MySQL {
+					r.writeIdent(obj.Name)
+					r.w(".*")
+				} else {
+					r.w("SCHEMA ")
+					r.writeIdent(obj.Name)
+				}
+			default:
+				r.writeIdent(obj.Name)
 			}
 		case "ON SCHEMA":
+			if r.db != ir.PostgreSQL {
+				r.fail(ErrUnsupportedByDialect, "%s ON SCHEMA is only supported on PostgreSQL; use my.AllTables on MySQL", fid)
+				return
+			}
 			r.w("ON SCHEMA ")
 			if len(c.Nodes) > 0 {
-				r.renderNode(c.Nodes[0])
+				r.writeIdent(nodeIdentName(c.Nodes[0]))
 			}
 		case "TO", "FROM":
 			r.w(c.Phrase)
@@ -2232,7 +2460,7 @@ func (r *renderer) renderGrantRevoke(s *ir.Stmt, fid string) {
 				if i > 0 {
 					r.w(", ")
 				}
-				r.renderNode(n)
+				r.writeRoleNode(n)
 			}
 		default:
 			r.w(c.Phrase)
@@ -2568,26 +2796,130 @@ func (r *renderer) renderPragma(s *ir.Stmt) {
 		r.renderNode(s.Clauses[0].Nodes[0])
 		if len(s.Clauses[0].Nodes) > 1 {
 			r.w(" = ")
-			r.inLitCtx = true
-			r.renderNode(s.Clauses[0].Nodes[1])
-			r.inLitCtx = false
+			r.renderSettingLiteral(s.Clauses[0].Nodes[1])
 		}
 	}
 }
 
+// renderSettingLiteral writes a literal value for PRAGMA / SET clauses whose SQL grammar
+// expects a bare signed-number (e.g. -2000) rather than a parenthesized expression (-2000).
+func (r *renderer) renderSettingLiteral(n *ir.Node) {
+	if n != nil && (n.Op() == ir.OpLiteral || n.Op() == ir.OpParam) {
+		switch x := n.Val().(type) {
+		case int:
+			r.w(strconv.FormatInt(int64(x), 10))
+			return
+		case int8:
+			r.w(strconv.FormatInt(int64(x), 10))
+			return
+		case int16:
+			r.w(strconv.FormatInt(int64(x), 10))
+			return
+		case int32:
+			r.w(strconv.FormatInt(int64(x), 10))
+			return
+		case int64:
+			r.w(strconv.FormatInt(x, 10))
+			return
+		case float32:
+			if f := float64(x); !math.IsNaN(f) && !math.IsInf(f, 0) {
+				r.w(strconv.FormatFloat(f, 'g', -1, 32))
+				return
+			}
+		case float64:
+			if !math.IsNaN(x) && !math.IsInf(x, 0) {
+				r.w(strconv.FormatFloat(x, 'g', -1, 64))
+				return
+			}
+		}
+	}
+	prevLit := r.inLitCtx
+	r.inLitCtx = true
+	r.renderNode(n)
+	r.inLitCtx = prevLit
+}
+
 func (r *renderer) renderMaintenance(s *ir.Stmt, fid string) {
-	r.w(fid)
-	for _, c := range s.Clauses {
-		for _, rel := range c.Rels {
-			r.wb(' ')
-			r.writeRelQualName(rel)
+	switch fid {
+	case "VACUUM":
+		r.places &= ir.InPool | ir.InConn
+		r.w("VACUUM")
+		if r.db == ir.PostgreSQL {
+			var opts []string
+			for _, c := range s.Clauses {
+				switch c.Phrase {
+				case "FULL", "FREEZE", "ANALYZE":
+					if !slices.Contains(opts, c.Phrase) {
+						opts = append(opts, c.Phrase)
+					}
+				}
+			}
+			if len(opts) > 0 {
+				r.w(" (")
+				r.w(strings.Join(opts, ", "))
+				r.wb(')')
+			}
+			firstRel := true
+			for _, c := range s.Clauses {
+				for _, rel := range c.Rels {
+					if firstRel {
+						r.wb(' ')
+						firstRel = false
+					} else {
+						r.w(", ")
+					}
+					r.writeRelQualName(rel)
+				}
+			}
+			return
 		}
-		for _, n := range c.Nodes {
-			r.wb(' ')
-			r.inLitCtx = true
-			r.renderNode(n)
-			r.inLitCtx = false
+		for _, c := range s.Clauses {
+			for _, n := range c.Nodes {
+				r.wb(' ')
+				r.renderNode(n)
+			}
 		}
+	case "VACUUM INTO":
+		r.places &= ir.InPool | ir.InConn
+		r.w("VACUUM INTO")
+		for _, c := range s.Clauses {
+			for _, n := range c.Nodes {
+				r.wb(' ')
+				r.inLitCtx = true
+				r.renderNode(n)
+				r.inLitCtx = false
+			}
+		}
+	case "ANALYZE":
+		r.w("ANALYZE")
+		firstRel := true
+		for _, c := range s.Clauses {
+			for _, rel := range c.Rels {
+				if firstRel {
+					r.wb(' ')
+					firstRel = false
+				} else {
+					r.w(", ")
+				}
+				r.writeRelQualName(rel)
+			}
+		}
+	case "REINDEX TABLE":
+		r.w("REINDEX TABLE")
+		if hasClause(s, "CONCURRENTLY") {
+			r.places &= ir.InPool | ir.InConn
+			r.w(" CONCURRENTLY")
+		}
+		for _, c := range s.Clauses {
+			for _, rel := range c.Rels {
+				r.wb(' ')
+				r.writeRelQualName(rel)
+			}
+		}
+	case "CHECKPOINT":
+		r.w("CHECKPOINT")
+	default:
+		r.w(fid)
 	}
 }
 
@@ -2605,7 +2937,7 @@ func (r *renderer) renderSetSession(s *ir.Stmt, local bool) {
 	}
 	sc, ok := firstClause(s, phrase)
 	if !ok || len(sc.Nodes) < 2 {
-		r.renderSimpleClauseStmt(s, phrase)
+		r.fail(ErrDefinition, "%s requires a parameter name and value", phrase)
 		return
 	}
 	name := ""
@@ -2624,6 +2956,10 @@ func (r *renderer) renderSetSession(s *ir.Stmt, local bool) {
 	if vals[0] != nil && vals[0].Op() == ir.OpKeyword && vals[0].Name() == "TO" {
 		vals = vals[1:]
 	}
+	if len(vals) == 0 {
+		r.fail(ErrDefinition, "%s %q requires at least one value", phrase, name)
+		return
+	}
 	// H-9 / D5-7: block commas in the exact 5 PostgreSQL multi-value string GUCs.
 	if r.db == ir.PostgreSQL && forms.PGMultiValueGUCs[lower] {
 		for _, v := range vals {
@@ -2641,37 +2977,252 @@ func (r *renderer) renderSetSession(s *ir.Stmt, local bool) {
 	} else {
 		r.w(" = ")
 	}
-	prevLit := r.inLitCtx
-	r.inLitCtx = true
 	for i, v := range vals {
 		if i > 0 {
 			r.w(", ")
 		}
-		r.renderNode(v)
+		r.renderSettingLiteral(v)
 	}
-	r.inLitCtx = prevLit
 }
 
-func (r *renderer) renderSimpleClauseStmt(s *ir.Stmt, fid string) {
-	r.w(fid)
+var pgLockModes = map[string]string{
+	"ACCESS SHARE":           "ACCESS SHARE",
+	"ROW SHARE":              "ROW SHARE",
+	"ROW EXCLUSIVE":          "ROW EXCLUSIVE",
+	"SHARE UPDATE EXCLUSIVE": "SHARE UPDATE EXCLUSIVE",
+	"SHARE":                  "SHARE",
+	"SHARE ROW EXCLUSIVE":    "SHARE ROW EXCLUSIVE",
+	"EXCLUSIVE":              "EXCLUSIVE",
+	"ACCESS EXCLUSIVE":       "ACCESS EXCLUSIVE",
+}
+
+func nodeIdentName(n *ir.Node) string {
+	if n == nil {
+		return ""
+	}
+	if parts, ok := n.Val().([]string); ok && len(parts) > 0 {
+		return strings.Join(parts, ".")
+	}
+	return n.Name()
+}
+
+func (r *renderer) renderSetTransaction(s *ir.Stmt) {
+	if r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "SET TRANSACTION is only supported on PostgreSQL")
+		return
+	}
+	r.places &= ir.InTx | ir.InConnTx
+	r.w("SET TRANSACTION")
+	prevLit := r.inLitCtx
+	r.inLitCtx = true
+	defer func() { r.inLitCtx = prevLit }()
 	for _, c := range s.Clauses {
-		if c.Phrase != "" && c.Phrase != fid {
+		switch c.Phrase {
+		case "SET TRANSACTION SNAPSHOT", "SNAPSHOT":
+			if len(c.Nodes) != 1 || c.Nodes[0] == nil {
+				r.fail(ErrDefinition, "SET TRANSACTION SNAPSHOT requires a snapshot id")
+				return
+			}
+			r.w(" SNAPSHOT ")
+			r.renderNode(c.Nodes[0])
+		case "SET TRANSACTION", "":
+			for _, n := range c.Nodes {
+				r.wb(' ')
+				r.renderNode(n)
+			}
+		default:
+			r.wb(' ')
+			r.w(c.Phrase)
+			for _, n := range c.Nodes {
+				r.wb(' ')
+				r.renderNode(n)
+			}
+		}
+	}
+}
+
+func (r *renderer) renderSetConstraints(s *ir.Stmt) {
+	if r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "SET CONSTRAINTS is only supported on PostgreSQL")
+		return
+	}
+	r.places &= ir.InTx | ir.InConnTx
+	sc, ok := firstClause(s, "SET CONSTRAINTS")
+	if !ok {
+		r.fail(ErrDefinition, "SET CONSTRAINTS missing constraints clause")
+		return
+	}
+	when := ""
+	for _, c := range s.Clauses {
+		if c.Phrase == "DEFERRED" || c.Phrase == "IMMEDIATE" {
+			when = c.Phrase
+			break
+		}
+	}
+	if when == "" {
+		r.fail(ErrDefinition, "SET CONSTRAINTS requires DEFERRED or IMMEDIATE")
+		return
+	}
+	r.w("SET CONSTRAINTS ")
+	if len(sc.Objs) == 0 {
+		r.w("ALL")
+	} else {
+		for i, o := range sc.Objs {
+			if o == nil || o.Name == "" {
+				r.fail(ErrDefinition, "SET CONSTRAINTS contains nil or unnamed constraint")
+				return
+			}
+			if i > 0 {
+				r.w(", ")
+			}
+			if o.Owner != nil {
+				if schema, _ := r.effectiveSchema(o.Owner); schema != "" {
+					r.writeIdent(schema)
+					r.wb('.')
+				}
+			}
+			r.writeIdent(o.Name)
+		}
+	}
+	r.wb(' ')
+	r.w(when)
+}
+
+func (r *renderer) renderLockTable(s *ir.Stmt) {
+	if r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "LOCK TABLE is only supported on PostgreSQL")
+		return
+	}
+	r.places &= ir.InTx | ir.InConnTx
+	tc, ok := firstClause(s, "TABLE")
+	if !ok || len(tc.Rels) == 0 {
+		r.fail(ErrDefinition, "LOCK TABLE requires at least one table")
+		return
+	}
+	inClause, ok := firstClause(s, "IN")
+	if !ok || len(inClause.Nodes) == 0 || inClause.Nodes[0] == nil {
+		r.fail(ErrDefinition, "LOCK TABLE missing lock mode")
+		return
+	}
+	rawMode := inClause.Nodes[0].Name()
+	norm := strings.ToUpper(strings.Join(strings.Fields(rawMode), " "))
+	mode, ok := pgLockModes[norm]
+	if !ok {
+		r.fail(ErrDefinition, "LOCK TABLE invalid lock mode %q", rawMode)
+		return
+	}
+	r.w("LOCK TABLE ")
+	for i, rel := range tc.Rels {
+		if rel == nil {
+			r.fail(ErrDefinition, "LOCK TABLE contains nil table")
+			return
+		}
+		if i > 0 {
+			r.w(", ")
+		}
+		r.recordTarget(rel)
+		r.writeRelQualName(rel)
+	}
+	r.w(" IN ")
+	r.w(mode)
+	r.w(" MODE")
+	if hasClause(s, "NOWAIT") {
+		r.w(" NOWAIT")
+	}
+}
+
+func (r *renderer) renderNotify(s *ir.Stmt) {
+	if r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "NOTIFY is only supported on PostgreSQL")
+		return
+	}
+	c, ok := firstClause(s, "NOTIFY")
+	if !ok || len(c.Nodes) == 0 {
+		r.fail(ErrDefinition, "NOTIFY requires a channel name")
+		return
+	}
+	ch := nodeIdentName(c.Nodes[0])
+	if ch == "" {
+		r.fail(ErrDefinition, "NOTIFY channel name must not be empty")
+		return
+	}
+	r.w("NOTIFY ")
+	r.writeIdent(ch)
+	if len(c.Nodes) > 1 && c.Nodes[1] != nil {
+		r.w(", ")
+		prevLit := r.inLitCtx
+		r.inLitCtx = true
+		r.renderNode(c.Nodes[1])
+		r.inLitCtx = prevLit
+	}
+}
+
+func (r *renderer) renderListenUnlisten(s *ir.Stmt, fid string) {
+	if r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "%s is only supported on PostgreSQL", fid)
+		return
+	}
+	r.places &= ir.InConn | ir.InConnTx
+	c, ok := firstClause(s, fid)
+	if !ok || len(c.Nodes) == 0 {
+		r.fail(ErrDefinition, "%s requires a channel name", fid)
+		return
+	}
+	ch := nodeIdentName(c.Nodes[0])
+	if ch == "" {
+		r.fail(ErrDefinition, "%s channel name must not be empty", fid)
+		return
+	}
+	r.w(fid)
+	r.wb(' ')
+	if fid == "UNLISTEN" && ch == "*" {
+		r.wb('*')
+		return
+	}
+	r.writeIdent(ch)
+}
+
+func (r *renderer) renderReset(s *ir.Stmt) {
+	if r.db != ir.PostgreSQL {
+		r.fail(ErrUnsupportedByDialect, "RESET is only supported on PostgreSQL")
+		return
+	}
+	r.places &= ir.InConn | ir.InConnTx
+	c, ok := firstClause(s, "RESET")
+	if !ok || len(c.Nodes) == 0 {
+		r.fail(ErrDefinition, "RESET requires a parameter name")
+		return
+	}
+	name := nodeIdentName(c.Nodes[0])
+	if name == "" {
+		r.fail(ErrDefinition, "RESET parameter name must not be empty")
+		return
+	}
+	if strings.EqualFold(name, "ALL") {
+		r.w("RESET ALL")
+		return
+	}
+	r.w("RESET ")
+	r.writeIdent(name)
+}
+
+func (r *renderer) renderKill(s *ir.Stmt) {
+	if r.db != ir.MySQL {
+		r.fail(ErrUnsupportedByDialect, "KILL is only supported on MySQL")
+		return
+	}
+	r.w("KILL")
+	prevLit := r.inLitCtx
+	r.inLitCtx = true
+	defer func() { r.inLitCtx = prevLit }()
+	for _, c := range s.Clauses {
+		if c.Phrase != "" && c.Phrase != "KILL" {
 			r.wb(' ')
 			r.w(c.Phrase)
 		}
-		for _, rel := range c.Rels {
+		for _, n := range c.Nodes {
 			r.wb(' ')
-			r.writeRelQualName(rel)
-		}
-		for i, n := range c.Nodes {
-			if i > 0 {
-				r.w(", ")
-			} else {
-				r.wb(' ')
-			}
-			r.inLitCtx = true
 			r.renderNode(n)
-			r.inLitCtx = false
 		}
 	}
 }
@@ -3677,31 +4228,71 @@ func buildCreateAllStatements(c *Client, s *ir.Stmt) ([]Statement, error) {
 	seenNames := map[string]bool{}
 	seenEnums := map[string]bool{}
 	var enumStmts []Statement
-	var tableStmts []Statement
-	var indexStmts []Statement
-	var rlsStmts []Statement
-	var viewStmts []Statement
+	var tableRels []*ir.Rel
+	var virtualRels []*ir.Rel
+	var viewRels []*ir.Rel
 
 	for _, rel := range cc.Rels {
 		if rel == nil {
 			return nil, &reason{text: "deform: CreateAll received an unbound relation", is: ErrDefinition}
 		}
-		if seenNames[rel.ID.Name] {
+		key := rel.ID.Schema + "." + rel.ID.Name
+		if seenNames[key] {
 			return nil, &reason{text: fmt.Sprintf("deform: CreateAll lists relation %q more than once", rel.ID.Name), is: ErrDefinition}
 		}
-		seenNames[rel.ID.Name] = true
-		tbl := rel.Table()
-		if tbl == nil {
+		seenNames[key] = true
+		if rel.Table() == nil {
 			return nil, &reason{text: fmt.Sprintf("deform: relation %q has no definition", rel.ID.Name), is: ErrDefinition}
 		}
-		if rel.ID.Kind == ir.RelView || rel.ID.Kind == ir.RelMaterializedView {
-			vs := c.CreateView(viewRef{&ir.Object{Kind: ir.ObjectView, Name: rel.ID.Name, Owner: rel}})
-			if ifNotExists && c.dialect.DB != ir.MySQL {
-				vs = vs.IfNotExists()
-			}
-			viewStmts = append(viewStmts, vs)
-			continue
+		switch rel.ID.Kind {
+		case ir.RelView, ir.RelMaterializedView:
+			viewRels = append(viewRels, rel)
+		case ir.RelVirtualTable:
+			virtualRels = append(virtualRels, rel)
+		default:
+			tableRels = append(tableRels, rel)
 		}
+	}
+
+	// Topologically order tables by foreign-key dependencies; break cycles via OmitForeignKeys + AddConstraint.
+	orderedTables, cyclicFKs := sortRelsByFK(tableRels, c.dialect.DB)
+
+	var tableStmts []Statement
+	var fkStmts []Statement
+	var indexStmts []Statement
+	var rlsStmts []Statement
+	var triggerStmts []Statement
+	var viewStmts []Statement
+
+	collectTriggers := func(tbl *ir.Table) {
+		for _, obj := range tbl.Objects {
+			if obj == nil || obj.Kind != ir.ObjectTrigger {
+				continue
+			}
+			def := obj.Definition(c.dialect.DB)
+			if def == nil {
+				continue
+			}
+			isTemp := false
+			for _, cl := range def.Clauses {
+				if cl.Phrase == "TEMP" {
+					isTemp = true
+					break
+				}
+			}
+			if isTemp {
+				continue
+			}
+			tr := c.CreateTrigger(Trigger{o: obj})
+			if ifNotExists && c.dialect.DB != ir.PostgreSQL {
+				tr = tr.IfNotExists()
+			}
+			triggerStmts = append(triggerStmts, tr)
+		}
+	}
+
+	for _, rel := range orderedTables {
+		tbl := rel.Table()
 		// Enum types (PG)
 		if c.dialect.DB == ir.PostgreSQL {
 			for _, col := range tbl.Columns {
@@ -3718,46 +4309,189 @@ func buildCreateAllStatements(c *Client, s *ir.Stmt) ([]Statement, error) {
 		if ifNotExists {
 			ct = ct.IfNotExists()
 		}
-		tableStmts = append(tableStmts, ct)
-		// Indexes
-		for _, obj := range tbl.Objects {
-			if obj != nil && obj.Kind == ir.ObjectIndex && obj.Definition(c.dialect.DB) != nil {
-				ci := c.CreateIndex(indexRef{obj})
-				if ifNotExists && c.dialect.DB != ir.MySQL {
-					ci = ci.IfNotExists()
+		if cyclicFKs[rel] {
+			ct = ct.OmitForeignKeys()
+			for _, obj := range tbl.Objects {
+				if obj != nil && obj.Kind == ir.ObjectForeignKey && obj.Definition(c.dialect.DB) != nil {
+					fkStmts = append(fkStmts, c.AlterTable(tableRef{rel}).AddConstraint(ForeignKey{o: obj}))
 				}
-				indexStmts = append(indexStmts, ci)
 			}
 		}
-		// Rewrite 22j: ENABLE ROW LEVEL SECURITY before policies / FORCE RLS (PG).
+		tableStmts = append(tableStmts, ct)
+
+		// Indexes (skip MySQL FULLTEXT/SPATIAL indexes already emitted inline inside CREATE TABLE).
+		for _, obj := range tbl.Objects {
+			if obj == nil || obj.Kind != ir.ObjectIndex {
+				continue
+			}
+			def := obj.Definition(c.dialect.DB)
+			if def == nil {
+				continue
+			}
+			if c.dialect.DB == ir.MySQL && hasMySQLSpecialIndexKind(def) {
+				continue
+			}
+			ci := c.CreateIndex(indexRef{obj})
+			if ifNotExists && c.dialect.DB != ir.MySQL {
+				ci = ci.IfNotExists()
+			}
+			indexStmts = append(indexStmts, ci)
+		}
+
+		// Triggers (non-temp)
+		collectTriggers(tbl)
+
+		// PostgreSQL RLS: ENABLE ROW LEVEL SECURITY, optional FORCE ROW LEVEL SECURITY, and CREATE POLICY.
 		if c.dialect.DB == ir.PostgreSQL {
-			hasPolicy, hasForce := false, false
+			var policies []*ir.Object
+			seenPol := map[*ir.Object]bool{}
 			for _, obj := range tbl.Objects {
-				if obj != nil && obj.Kind == ir.ObjectPolicy {
-					hasPolicy = true
+				if obj != nil && obj.Kind == ir.ObjectPolicy && obj.Definition(ir.PostgreSQL) != nil && !seenPol[obj] {
+					seenPol[obj] = true
+					policies = append(policies, obj)
 				}
 			}
+			hasForce := false
 			for _, opt := range tbl.Options {
 				if opt.Phrase == "FORCE ROW LEVEL SECURITY" {
 					hasForce = true
 				}
+				if opt.Phrase == "POLICY" {
+					for _, obj := range opt.Objs {
+						if obj != nil && obj.Definition(ir.PostgreSQL) != nil && !seenPol[obj] {
+							seenPol[obj] = true
+							policies = append(policies, obj)
+						}
+					}
+				}
 			}
-			if hasPolicy {
+			if len(policies) > 0 || hasForce {
 				rlsStmts = append(rlsStmts, c.AlterTable(tableRef{rel}).EnableRowLevelSecurity())
 			}
 			if hasForce {
 				rlsStmts = append(rlsStmts, c.AlterTable(tableRef{rel}).ForceRowLevelSecurity())
 			}
+			for _, pol := range policies {
+				rlsStmts = append(rlsStmts, &CreateStmt{c.ddl("CREATE POLICY", objClause("POLICY", pol))})
+			}
 		}
 	}
 
-	out := make([]Statement, 0, len(enumStmts)+len(tableStmts)+len(indexStmts)+len(rlsStmts)+len(viewStmts))
+	for _, rel := range virtualRels {
+		vt := &CreateStmt{c.ddl("CREATE VIRTUAL TABLE", ir.Clause{Phrase: "VIRTUAL TABLE", DBs: ir.SQLite, Rels: []*ir.Rel{rel}})}
+		if ifNotExists {
+			vt = vt.IfNotExists()
+		}
+		tableStmts = append(tableStmts, vt)
+	}
+
+	for _, rel := range viewRels {
+		tbl := rel.Table()
+		if rel.ID.Kind == ir.RelMaterializedView {
+			mv := &CreateStmt{c.ddl("CREATE MATERIALIZED VIEW", objClause("MATERIALIZED VIEW", &ir.Object{Kind: ir.ObjectView, Name: rel.ID.Name, Owner: rel}))}
+			if ifNotExists {
+				mv = mv.IfNotExists()
+			}
+			viewStmts = append(viewStmts, mv)
+			for _, obj := range tbl.Objects {
+				if obj != nil && obj.Kind == ir.ObjectIndex && obj.Definition(c.dialect.DB) != nil {
+					ci := c.CreateIndex(indexRef{obj})
+					if ifNotExists && c.dialect.DB != ir.MySQL {
+						ci = ci.IfNotExists()
+					}
+					viewStmts = append(viewStmts, ci)
+				}
+			}
+		} else {
+			vs := c.CreateView(viewRef{&ir.Object{Kind: ir.ObjectView, Name: rel.ID.Name, Owner: rel}})
+			if ifNotExists && c.dialect.DB == ir.SQLite {
+				vs = vs.IfNotExists()
+			}
+			viewStmts = append(viewStmts, vs)
+		}
+		collectTriggers(tbl)
+	}
+
+	out := make([]Statement, 0, len(enumStmts)+len(tableStmts)+len(fkStmts)+len(indexStmts)+len(rlsStmts)+len(viewStmts)+len(triggerStmts))
 	out = append(out, enumStmts...)
 	out = append(out, tableStmts...)
+	out = append(out, fkStmts...)
 	out = append(out, indexStmts...)
 	out = append(out, rlsStmts...)
 	out = append(out, viewStmts...)
+	out = append(out, triggerStmts...)
 	return out, nil
+}
+
+// sortRelsByFK stably orders tables so FK parents precede children. Tables stuck in a dependency cycle
+// are returned in original order and marked in cyclic so callers can defer their foreign keys via ALTER TABLE.
+func sortRelsByFK(rels []*ir.Rel, db ir.Databases) (ordered []*ir.Rel, cyclic map[*ir.Rel]bool) {
+	if len(rels) <= 1 {
+		return rels, nil
+	}
+	idxByKey := make(map[string]int, len(rels))
+	for i, r := range rels {
+		idxByKey[r.ID.Schema+"."+r.ID.Name] = i
+	}
+	inDeg := make([]int, len(rels))
+	children := make([][]int, len(rels))
+	for i, r := range rels {
+		tbl := r.Table()
+		if tbl == nil {
+			continue
+		}
+		seenParent := map[int]bool{}
+		for _, obj := range tbl.Objects {
+			if obj == nil || obj.Kind != ir.ObjectForeignKey {
+				continue
+			}
+			def := obj.Definition(db)
+			if def == nil {
+				continue
+			}
+			for _, ref := range def.Refs {
+				if ref == nil || ref.Rel() == nil {
+					continue
+				}
+				pKey := ref.Rel().ID.Schema + "." + ref.Rel().ID.Name
+				if pIdx, ok := idxByKey[pKey]; ok && pIdx != i && !seenParent[pIdx] {
+					seenParent[pIdx] = true
+					children[pIdx] = append(children[pIdx], i)
+					inDeg[i]++
+				}
+			}
+		}
+	}
+	var ready []int
+	for i, deg := range inDeg {
+		if deg == 0 {
+			ready = append(ready, i)
+		}
+	}
+	ordered = make([]*ir.Rel, 0, len(rels))
+	placed := make([]bool, len(rels))
+	for len(ready) > 0 {
+		u := ready[0]
+		ready = ready[1:]
+		placed[u] = true
+		ordered = append(ordered, rels[u])
+		for _, v := range children[u] {
+			inDeg[v]--
+			if inDeg[v] == 0 {
+				ready = append(ready, v)
+			}
+		}
+	}
+	if len(ordered) < len(rels) {
+		cyclic = map[*ir.Rel]bool{}
+		for i, r := range rels {
+			if !placed[i] {
+				ordered = append(ordered, r)
+				cyclic[r] = true
+			}
+		}
+	}
+	return ordered, cyclic
 }
 
 func (c *Client) rawEnumCreate(name string, labels []string) Statement {

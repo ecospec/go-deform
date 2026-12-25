@@ -111,6 +111,18 @@ func inSet(op ir.Op, n *ir.Node, sliceOrQuery any) BoolExpr {
 	v := reflect.ValueOf(sliceOrQuery)
 	args = make([]*ir.Node, 1+v.Len())
 	args[0] = n
+	if n != nil && n.Op() == ir.OpTuple {
+		arity := n.NumArgs()
+		for i := range v.Len() {
+			el := v.Index(i)
+			ps := make([]*ir.Node, arity)
+			for j := range arity {
+				ps[j] = ir.Param(el.Field(j).Interface())
+			}
+			args[1+i] = rowValue(ps...)
+		}
+		return given(v.Len() > 0, cond(op, args...))
+	}
 	for i := range v.Len() {
 		args[1+i] = ir.Param(v.Index(i).Interface())
 	}

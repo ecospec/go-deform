@@ -179,6 +179,9 @@ func (c *Client) Select[T any](fn func(*Row) T) *SelectQuery[T] { return bind(c,
 // SelectCol writes SELECT e.
 func (c *Client) SelectCol[R any](e Readable[R]) *SelectQuery[R] { return bind(c, SelectCol(e)) }
 
+// Cols writes SELECT with the fields of a column struct; As turns the query into a relation.
+func (c *Client) Cols[S columnStruct](s S) *SelectQuery[S] { return bind(c, Cols(s)) }
+
 // Select2 writes SELECT a, b.
 func (c *Client) Select2[A, B any](a Readable[A], b Readable[B]) *SelectQuery[Tuple2[A, B]] {
 	return c.Select(func(r *Row) Tuple2[A, B] { return Tuple2[A, B]{r.Get(a), r.Get(b)} })
@@ -345,7 +348,7 @@ func (c *Client) checkBeforeSend(ctx context.Context, s *ir.Stmt, rend *Rendered
 		cur := c.currentPlace(ctx)
 		if rend.Places&cur == 0 {
 			switch {
-			case cur == InPool && rend.Places&(InTx|InConnTx) != 0 && rend.Places&InConn == 0:
+			case (cur == InPool || cur == InConn) && rend.Places&(InTx|InConnTx) != 0 && rend.Places&InConn == 0:
 				return nil, nil, ErrNoActiveTx
 			case (cur == InTx || cur == InConnTx) && rend.Places&(InTx|InConnTx) == 0:
 				return nil, nil, ErrStatementInTx

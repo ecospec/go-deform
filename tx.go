@@ -640,6 +640,7 @@ func (c *Client) savepointInternal(ctx context.Context, s *ir.Session, explicit 
 		}
 	}
 	if fnErr != nil || s.State == ir.TxAborted || s.State == ir.TxRollbackOnly {
+		prevState, prevErr := s.State, s.Err
 		c.rollbackSavepoint(ctx, s, ex, spName)
 		s.Mu.Lock()
 		if s.State == ir.TxAborted || s.State == ir.TxRollbackOnly {
@@ -647,7 +648,13 @@ func (c *Client) savepointInternal(ctx context.Context, s *ir.Session, explicit 
 			s.Err = nil
 		}
 		s.Mu.Unlock()
-		return fnErr
+		if fnErr != nil {
+			return fnErr
+		}
+		if prevState == ir.TxAborted {
+			return fmt.Errorf("%w: %w", ErrTxAborted, prevErr)
+		}
+		return fmt.Errorf("%w: %w", ErrTxRollbackOnly, prevErr)
 	}
 	if _, err := ex.ExecContext(ctx, "RELEASE SAVEPOINT "+spName); err != nil {
 		c.handleTxErr(ctx, s, err)
@@ -696,7 +703,12 @@ func (c *Client) dropSavepointLevel(ctx context.Context, s *ir.Session, spName s
 	if len(temps) > 0 && (c.dialect.DB == ir.MySQL || c.dialect.DB == ir.SQLite) {
 		if ex, ok := s.Exec.(Executor); ok {
 			for _, rel := range temps {
-				_, _ = ex.ExecContext(ctx, `DROP TABLE IF EXISTS "`+strings.ReplaceAll(rel.ID.Name, `"`, `""`)+`"`)
+				escaped := strings.ReplaceAll(rel.ID.Name, "`", "``")
+				if c.dialect.DB == ir.MySQL {
+					_, _ = ex.ExecContext(ctx, "DROP TEMPORARY TABLE IF EXISTS `"+escaped+"`")
+				} else {
+					_, _ = ex.ExecContext(ctx, "DROP TABLE IF EXISTS temp.`"+escaped+"`")
+				}
 			}
 		}
 	}
@@ -726,7 +738,9 @@ func (c *Client) handleTxErr(ctx context.Context, s *ir.Session, err error) {
 
 	switch c.dialect.DB {
 	case ir.PostgreSQL:
-		if hasDB && (de.Code == "40001" || de.Code == "40P01" || de.Code == "25P02") {
+		// Any PostgreSQL server-side SQL error aborts the current transaction block
+		// (or subtransaction inside a SAVEPOINT) until ROLLBACK / ROLLBACK TO SAVEPOINT.
+		if hasDB && de.Code != "" {
 			s.Mu.Lock()
 			if s.State == ir.TxActive || s.State == ir.TxRollbackOnly {
 				s.State = ir.TxAborted

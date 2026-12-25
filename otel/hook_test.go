@@ -269,7 +269,7 @@ func TestOTelHook_NamedQuerySummary(t *testing.T) {
 	if _, err := db.Named("fetch_active_user_id").SelectCol(otelUsers.ID).From(otelUsers).Where(otelUsers.ID.Eq(42)).One(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	sp := findSpan(t, sr.Ended(), "SELECT auth.users")
+	sp := findSpan(t, sr.Ended(), "fetch_active_user_id")
 	checkAttr(t, attribute.NewSet(sp.Attributes()...), "db.query.summary", "fetch_active_user_id")
 	checkAttr(t, histogram(t, mr).DataPoints[0].Attributes, "db.query.summary", "fetch_active_user_id")
 }

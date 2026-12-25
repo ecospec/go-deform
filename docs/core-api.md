@@ -39,6 +39,7 @@ const OpTxCommit = "COMMIT"
 const OpTxRollback = "ROLLBACK"
 const OpUpdate = "UPDATE"
 const OtherError
+const PermissionDenied
 const PostgreSQL
 const Public = "PUBLIC"
 const QueryCanceled
@@ -175,6 +176,7 @@ type JSONRowsExpr[T any] struct
 type JSON[T any] struct { V T; Valid bool }
 type Keyset struct
 type ListOf[T any] struct { Derived; Value Col[T]; Ord Col[int64] }
+type MergeClause interface
 type MergeQuery struct
 type MergeWhenMatched struct
 type MergeWhenNotMatched struct
@@ -273,7 +275,7 @@ type WindowFuncExpr[T any] struct
 type WindowRef interface
 type WindowSpec struct
 type WritableCol[T any] interface { Expr[T]; Column }
-type WriteClause interface { InsertClause; UpdateClause; DeleteClause }
+type WriteClause interface { InsertClause; UpdateClause; DeleteClause; MergeClause }
 ```
 
 ## Functions and Methods
@@ -319,6 +321,7 @@ func (c *Client) AllSets(ctx context.Context, s Statement, sets ...ResultSet) er
 func (c *Client) All[T any](ctx context.Context, s RowsOf[T]) ([]T, error)
 func (c *Client) AlterTable(t Table) *AlterTableStmt
 func (c *Client) BeginTx(ctx context.Context, opts ...TxOption) (TxSession, context.Context, error)
+func (c *Client) Cols[S columnStruct](s S) *SelectQuery[S]
 func (c *Client) Commented(text string) *Client
 func (c *Client) CreateAll(rels ...Source) *Script
 func (c *Client) CreateDatabase(name string) *CreateStmt
@@ -641,6 +644,7 @@ func (q *InsertQuery) Set[GoValue_orSetExpr_orSetPtr any](c WritableCol[GoValue_
 func (q *InsertQuery) ToSQL() (string, []any, error)
 func (q *MergeQuery) AllowUnscoped(ts ...Source) *MergeQuery
 func (q *MergeQuery) Exec(ctx context.Context) (Result, error)
+func (q *MergeQuery) Ext(cs ...MergeClause) *MergeQuery
 func (q *MergeQuery) ReturningAs[S shapeStruct](name string, s S) S
 func (q *MergeQuery) ReturningCol[R any](e Readable[R]) *RowStmt[R]
 func (q *MergeQuery) Returning[T any](fn func(*Row) T) *RowStmt[T]
@@ -669,6 +673,7 @@ func (q *RowStmt[T]) ToSQL() (string, []any, error)
 func (q *SelectQuery[T]) All[_ lazy[T]](ctx context.Context) ([]T, error)
 func (q *SelectQuery[T]) AllowUnscoped[_ lazy[T]](ts ...Source) *SelectQuery[T]
 func (q *SelectQuery[T]) As[S shapeOf[T]](name string) T
+func (q *SelectQuery[T]) Cols[S columnStruct](s S) *SelectQuery[S]
 func (q *SelectQuery[T]) Count[_ lazy[T]](ctx context.Context) (int64, error)
 func (q *SelectQuery[T]) CrossJoinLateral[_ lazy[T]](s Source) *SelectQuery[T]
 func (q *SelectQuery[T]) CrossJoin[_ lazy[T]](s Source) *SelectQuery[T]
@@ -969,6 +974,7 @@ func IsCheckViolation(err error) bool
 func IsExclusionViolation(err error) bool
 func IsForeignKeyViolation(err error) bool
 func IsNotNullViolation(err error) bool
+func IsPermissionDenied(err error) bool
 func IsRetryable(err error) bool
 func IsUniqueViolation(err error) bool
 func JSONRows[T any](q *SelectQuery[T]) JSONRowsExpr[T]
@@ -993,6 +999,7 @@ func NewJSON[T any](v T) JSON[T]
 func NewKeyset(orders ...OrderExpr) *Keyset
 func NewRow[S Target](t S) S
 func NewSQLClient(db *sql.DB, d dialect.Dialect, opts ...ClientOption) *Client
+func NewShape[S Shape](shape S) S
 func NewTable[S Model](model S) S
 func NewTempTable[S Model](model S) S
 func NewView[S ViewModel[S]](model S) S

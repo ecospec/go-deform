@@ -34,23 +34,37 @@ func intervalArgs(args []IntervalArg) []*ir.Node {
 	return nodes
 }
 
+func intervalIntArg(param string, v any) IntervalArg {
+	nodes := build.Nodes(v)
+	var n *ir.Node
+	if len(nodes) > 0 {
+		n = nodes[0]
+	}
+	if n != nil && (n.Type() == nil || n.Type().Names[0] != "integer") {
+		cast := ir.NewNode(ir.OpCast, ir.NullIfAnyArg, n)
+		cast.SetType(&ir.TypeRecord{Names: [3]string{"integer", "SIGNED", "INTEGER"}, Kind: ir.KindNumber})
+		n = cast
+	}
+	return IntervalArg{db.Prefix(param, n)}
+}
+
 // IntervalYears writes years => v.
-func IntervalYears(v any) IntervalArg { return IntervalArg{db.Prefix("years =>", v)} }
+func IntervalYears(v any) IntervalArg { return intervalIntArg("years =>", v) }
 
 // IntervalMonths writes months => v.
-func IntervalMonths(v any) IntervalArg { return IntervalArg{db.Prefix("months =>", v)} }
+func IntervalMonths(v any) IntervalArg { return intervalIntArg("months =>", v) }
 
 // IntervalWeeks writes weeks => v.
-func IntervalWeeks(v any) IntervalArg { return IntervalArg{db.Prefix("weeks =>", v)} }
+func IntervalWeeks(v any) IntervalArg { return intervalIntArg("weeks =>", v) }
 
 // IntervalDays writes days => v.
-func IntervalDays(v any) IntervalArg { return IntervalArg{db.Prefix("days =>", v)} }
+func IntervalDays(v any) IntervalArg { return intervalIntArg("days =>", v) }
 
 // IntervalHours writes hours => v.
-func IntervalHours(v any) IntervalArg { return IntervalArg{db.Prefix("hours =>", v)} }
+func IntervalHours(v any) IntervalArg { return intervalIntArg("hours =>", v) }
 
 // IntervalMins writes mins => v.
-func IntervalMins(v any) IntervalArg { return IntervalArg{db.Prefix("mins =>", v)} }
+func IntervalMins(v any) IntervalArg { return intervalIntArg("mins =>", v) }
 
 // IntervalSecs writes secs => v.
 func IntervalSecs(v any) IntervalArg { return IntervalArg{db.Prefix("secs =>", v)} }

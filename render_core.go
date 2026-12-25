@@ -71,6 +71,8 @@ func releaseRenderer(r *renderer) {
 	r.inDDL = false
 	r.inLitCtx = false
 	r.inReturning = false
+	r.returningOldAlias = ""
+	r.returningNewAlias = ""
 	r.inlineMode = false
 	r.bareCols = false
 	r.hasSecret = false
@@ -92,6 +94,7 @@ func releaseRenderer(r *renderer) {
 	r.inWhere = false
 	r.inHaving = false
 	r.inSetOpOrder = false
+	r.projInferred = false
 	r.currentProj = nil
 	r.setOpLeftCols = nil
 	r.optCount = 0
@@ -198,28 +201,31 @@ type renderer struct {
 	reads   []string
 	targets []string
 
-	inWrite         bool
-	inDDL           bool
-	inLitCtx        bool
-	inReturning     bool
-	inlineMode      bool
-	bareCols        bool
-	hasSecret       bool
-	writes          bool
-	commits         bool
-	places          ir.Place
-	allowGlobal     bool
-	allowEmptySet   bool
-	inWhere         bool
-	inHaving        bool
-	inSetOpOrder    bool
-	aggDepth        int
-	jsonRowsDepth   int
-	inDistinct      bool
-	hasCursor       bool
-	hasNullableKey  bool
-	cursorCols      []*ir.Node
-	nullableKeyCols []*ir.Node
+	inWrite           bool
+	inDDL             bool
+	inLitCtx          bool
+	inReturning       bool
+	returningOldAlias string
+	returningNewAlias string
+	inlineMode        bool
+	bareCols          bool
+	hasSecret         bool
+	writes            bool
+	commits           bool
+	places            ir.Place
+	allowGlobal       bool
+	allowEmptySet     bool
+	inWhere           bool
+	inHaving          bool
+	inSetOpOrder      bool
+	projInferred      bool
+	aggDepth          int
+	jsonRowsDepth     int
+	inDistinct        bool
+	hasCursor         bool
+	hasNullableKey    bool
+	cursorCols        []*ir.Node
+	nullableKeyCols   []*ir.Node
 
 	optCount            int
 	emptyCondCount      int
@@ -270,6 +276,8 @@ func (r *renderer) reset(c *Client) {
 	r.inDDL = false
 	r.inLitCtx = false
 	r.inReturning = false
+	r.returningOldAlias = ""
+	r.returningNewAlias = ""
 	r.inlineMode = false
 	r.bareCols = false
 	r.hasSecret = false
@@ -369,7 +377,10 @@ func (r *renderer) effectiveSchema(rel *ir.Rel) (string, error) {
 	}
 	schema := rel.ID.Schema
 	from := rel.ID.SchemaFrom
-	if from != ir.SchemaFixed && r.client != nil && r.client.schema != "" {
+	if from == ir.SchemaFixed {
+		return schema, nil
+	}
+	if r.client != nil && r.client.schema != "" {
 		schema = r.client.schema
 		from = ir.SchemaCode
 	}
@@ -403,6 +414,7 @@ func (r *renderer) writeRelQualName(rel *ir.Rel) {
 		return
 	}
 	if rel.ID.Kind == ir.RelTempTable {
+		r.places &= ir.InConn | ir.InTx | ir.InConnTx
 		if r.inDDL {
 			r.writeIdent(rel.ID.Name)
 			return
@@ -424,7 +436,7 @@ func (r *renderer) writeRelQualName(rel *ir.Rel) {
 	if rel.ID.SchemaFrom != ir.SchemaFixed && r.client != nil && r.client.schema != "" {
 		schema = r.client.schema
 	}
-	if r.dialect.SchemaMode == ir.SchemaAsPrefix && schema != "" {
+	if rel.ID.SchemaFrom != ir.SchemaFixed && r.dialect.SchemaMode == ir.SchemaAsPrefix && schema != "" {
 		r.writeIdent(schema + "_" + rel.ID.Name)
 		return
 	}
@@ -467,6 +479,10 @@ func (r *renderer) writeRelRefName(rel *ir.Rel) {
 			r.fail(ErrNotVisible, "OLD row is not available in an INSERT-only trigger")
 			return
 		}
+		if r.inReturning && r.returningOldAlias != "" {
+			r.writeIdent(r.returningOldAlias)
+			return
+		}
 		r.w("old")
 		return
 	}
@@ -475,10 +491,14 @@ func (r *renderer) writeRelRefName(rel *ir.Rel) {
 			r.fail(ErrNotVisible, "NEW row is not available in a DELETE-only trigger")
 			return
 		}
+		if r.inReturning && r.returningNewAlias != "" {
+			r.writeIdent(r.returningNewAlias)
+			return
+		}
 		r.w("new")
 		return
 	}
-	if r.db != ir.SQLite && r.hasSameNameInDifferentSchema(rel) {
+	if r.dialect.SchemaMode == ir.SchemaAsPrefix || r.hasSameNameInDifferentSchema(rel) {
 		r.writeRelQualName(rel)
 		return
 	}
@@ -486,14 +506,40 @@ func (r *renderer) writeRelRefName(rel *ir.Rel) {
 }
 
 func (r *renderer) hasSameNameInDifferentSchema(rel *ir.Rel) bool {
-	if rel == nil || len(r.scopes) == 0 {
+	if rel == nil || rel.Alias != "" || len(r.scopes) == 0 {
 		return false
 	}
-	sc := r.scopes[len(r.scopes)-1]
-	for _, other := range sc.from {
-		if other != nil && other.Alias == "" && other.ID.Name == rel.ID.Name && other.ID.Schema != rel.ID.Schema {
+	relSchema, _ := r.effectiveSchema(rel)
+	for i := len(r.scopes) - 1; i >= 0; i-- {
+		sc := r.scopes[i]
+		inThisScope := sc.targetRel != nil && sc.targetRel.Same(rel)
+		if !inThisScope {
+			for _, f := range sc.from {
+				if f != nil && f.Same(rel) {
+					inThisScope = true
+					break
+				}
+			}
+		}
+		if !inThisScope {
+			continue
+		}
+		checkOther := func(other *ir.Rel) bool {
+			if other == nil || other == rel || other.Alias != "" || other.ID.Name != rel.ID.Name {
+				return false
+			}
+			otherSchema, _ := r.effectiveSchema(other)
+			return otherSchema != relSchema
+		}
+		if checkOther(sc.targetRel) {
 			return true
 		}
+		for _, other := range sc.from {
+			if checkOther(other) {
+				return true
+			}
+		}
+		return false
 	}
 	return false
 }
@@ -1072,12 +1118,16 @@ func (r *renderer) writeLiteral(v any, n *ir.Node) {
 				r.fail(ErrLiteral, "NaN/Inf has no literal form on %s", r.dialect.Name())
 				return
 			}
+			r.w("CAST(")
 			r.writeStringLit(strconv.FormatFloat(f, 'g', -1, 32))
+			r.w(" AS real)")
 			return
 		}
 		s := strconv.FormatFloat(f, 'g', -1, 32)
-		if r.db == ir.PostgreSQL {
-			r.writeStringLit(s)
+		if f < 0 {
+			r.wb('(')
+			r.w(s)
+			r.wb(')')
 		} else {
 			r.w(s)
 		}
@@ -1087,12 +1137,16 @@ func (r *renderer) writeLiteral(v any, n *ir.Node) {
 				r.fail(ErrLiteral, "NaN/Inf has no literal form on %s", r.dialect.Name())
 				return
 			}
+			r.w("CAST(")
 			r.writeStringLit(strconv.FormatFloat(x, 'g', -1, 64))
+			r.w(" AS double precision)")
 			return
 		}
 		s := strconv.FormatFloat(x, 'g', -1, 64)
-		if r.db == ir.PostgreSQL {
-			r.writeStringLit(s)
+		if x < 0 {
+			r.wb('(')
+			r.w(s)
+			r.wb(')')
 		} else {
 			r.w(s)
 		}
@@ -1252,9 +1306,6 @@ func (r *renderer) isReplayablePGTerm(n *ir.Node) bool {
 	if r.db != ir.PostgreSQL || n == nil {
 		return false
 	}
-	if n.Flag()&ir.FlagTypeFromArgs != 0 {
-		return false
-	}
 	switch n.Op() {
 	case ir.OpCast:
 		return true
@@ -1271,6 +1322,17 @@ func (r *renderer) isReplayablePGTerm(n *ir.Node) bool {
 		switch name {
 		case "COALESCE", "NULLIF", "GREATEST", "LEAST":
 			return hasStrongNonParamArg(n)
+		}
+		if n.Flag()&ir.FlagTypeFromArgs != 0 {
+			return r.callArgsSelfTyped(n)
+		}
+		return true
+	case ir.OpSyntax:
+		argc := n.NumArgs()
+		for i := range argc {
+			if !r.nodeSelfTyped(n.ArgAt(i)) {
+				return false
+			}
 		}
 		return true
 	case ir.OpInfix, ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpDiv, ir.OpIntDiv, ir.OpMod,
@@ -1289,6 +1351,45 @@ func (r *renderer) isReplayablePGTerm(n *ir.Node) bool {
 		return rawIsSelfTyped(n.Name())
 	}
 	return false
+}
+
+// callArgsSelfTyped verifies that every argument of a FlagTypeFromArgs call fixes its
+// PostgreSQL parameter type (direct OpParam args are explicitly CAST by renderCall when
+// polyArgCast returns a non-empty type).
+func (r *renderer) callArgsSelfTyped(n *ir.Node) bool {
+	argc := n.NumArgs()
+	for i := range argc {
+		arg := n.ArgAt(i)
+		if arg == nil {
+			continue
+		}
+		if arg.Op() == ir.OpParam {
+			if r.polyArgCast(arg, n) == "" {
+				return false
+			}
+			continue
+		}
+		if !r.nodeSelfTyped(arg) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *renderer) nodeSelfTyped(n *ir.Node) bool {
+	if n == nil {
+		return true
+	}
+	switch n.Op() {
+	case ir.OpColumn, ir.OpLiteral, ir.OpNull, ir.OpDefault, ir.OpIdent, ir.OpKeyword, ir.OpRelation:
+		return true
+	case ir.OpReadAs, ir.OpAlias:
+		return r.nodeSelfTyped(n.X())
+	case ir.OpParam:
+		return false
+	default:
+		return r.isReplayablePGTerm(n)
+	}
 }
 
 func hasStrongNonParamArg(n *ir.Node) bool {
@@ -1770,7 +1871,7 @@ func isRowLockPhrase(phrase string) bool {
 }
 
 func isJoinPhrase(phrase string) bool {
-	return phrase == "JOIN" || strings.HasSuffix(phrase, " JOIN") || strings.Contains(phrase, " JOIN ")
+	return phrase == "JOIN" || strings.HasPrefix(phrase, "JOIN ") || strings.HasSuffix(phrase, " JOIN") || strings.Contains(phrase, " JOIN ")
 }
 
 func (r *renderer) checkColumnRequired(rel *ir.Rel, colName string) {
@@ -1993,6 +2094,20 @@ func (r *renderer) castTypeForGoValue(v any, n *ir.Node) string {
 		return ""
 	}
 	rv := reflect.TypeOf(v)
+	if rec := ir.RegisteredType(rv); rec != nil {
+		idx := 0
+		if r.db == ir.MySQL {
+			idx = 1
+		} else if r.db == ir.SQLite {
+			idx = 2
+		}
+		if nm := rec.Casts[idx]; nm != "" {
+			return nm
+		}
+		if nm := rec.Names[idx]; nm != "" {
+			return stripTypeLen(nm, r.db)
+		}
+	}
 	if rv.Kind() == reflect.Slice {
 		if r.db == ir.PostgreSQL {
 			elem := stripTypeLen(ir.TypeOf(rv.Elem()).Names[0], r.db)
@@ -2012,6 +2127,48 @@ func (r *renderer) castTypeForGoValue(v any, n *ir.Node) string {
 		}
 	}
 	return ""
+}
+
+// pgBareParamCast returns the PostgreSQL CAST type for a bare parameter that has no surrounding type source.
+func (r *renderer) pgBareParamCast(n *ir.Node) string {
+	if r.db != ir.PostgreSQL || n == nil || n.Op() != ir.OpParam {
+		return ""
+	}
+	if n.Kind() == ir.KindJSON {
+		return "jsonb"
+	}
+	v := n.Val()
+	if v != nil {
+		if _, isValuer := v.(driver.Valuer); isValuer && n.Type() == nil && ir.RegisteredType(reflect.TypeOf(v)) == nil {
+			return ""
+		}
+	}
+	cast := r.castTypeForGoValue(v, n)
+	if cast == "text" || cast == "bytea" {
+		return ""
+	}
+	return cast
+}
+
+// renderProjExpr renders a SELECT or RETURNING projection item, casting bare PostgreSQL parameters
+// when no enclosing set operation fixes the column type.
+func (r *renderer) renderProjExpr(n *ir.Node) {
+	if !r.projInferred && r.db == ir.PostgreSQL && n != nil {
+		if n.Op() == ir.OpParam {
+			if cast := r.pgBareParamCast(n); cast != "" {
+				r.renderParam(n, cast)
+				return
+			}
+		} else if n.Op() == ir.OpAlias && n.X() != nil && n.X().Op() == ir.OpParam {
+			if cast := r.pgBareParamCast(n.X()); cast != "" {
+				r.renderParam(n.X(), cast)
+				r.w(" AS ")
+				r.writeIdent(n.Name())
+				return
+			}
+		}
+	}
+	r.renderNode(n)
 }
 
 // stripTypeLen removes (n)/(p,s) while keeping qualifiers and [] suffixes (H-7 / P1-02).

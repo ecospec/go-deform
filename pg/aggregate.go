@@ -7,7 +7,7 @@ import (
 
 // AnyValue writes ANY_VALUE(expr) (PostgreSQL 16+).
 func AnyValue[V any](expr deform.Expr[V]) deform.NullAggExpr[V] {
-	return deform.IRNullAggFromNode[V](db.Agg("ANY_VALUE", expr))
+	return deform.IRNullAggFromNode[V](build.TypeFromArgs(db.Agg("ANY_VALUE", expr)))
 }
 
 // ArrayAgg writes ARRAY_AGG(expr).
@@ -67,7 +67,7 @@ func JSONAgg(expr deform.Node) deform.NullAggExpr[RawJSON] {
 
 // JSONAggStrict writes JSON_AGG_STRICT(expr).
 func JSONAggStrict(expr deform.Node) deform.NullAggExpr[RawJSON] {
-	return deform.IRNullAggFromNode[RawJSON](db.Agg("JSON_AGG_STRICT", expr))
+	return deform.IRNullAggFromNode[RawJSON](build.TypeFromArgs(db.Agg("JSON_AGG_STRICT", expr)))
 }
 
 // JSONBAgg writes JSONB_AGG(expr).
@@ -77,7 +77,7 @@ func JSONBAgg(expr deform.Node) deform.NullAggExpr[RawJSON] {
 
 // JSONBAggStrict writes JSONB_AGG_STRICT(expr).
 func JSONBAggStrict(expr deform.Node) deform.NullAggExpr[RawJSON] {
-	return deform.IRNullAggFromNode[RawJSON](db.Agg("JSONB_AGG_STRICT", expr))
+	return deform.IRNullAggFromNode[RawJSON](build.TypeFromArgs(db.Agg("JSONB_AGG_STRICT", expr)))
 }
 
 // JSONObjectAgg writes JSON_OBJECT_AGG(key, val).
@@ -87,7 +87,7 @@ func JSONObjectAgg(key, val deform.Node) deform.NullAggExpr[RawJSON] {
 
 // JSONObjectAggStrict writes JSON_OBJECT_AGG_STRICT(key, val).
 func JSONObjectAggStrict(key, val deform.Node) deform.NullAggExpr[RawJSON] {
-	return deform.IRNullAggFromNode[RawJSON](db.Agg("JSON_OBJECT_AGG_STRICT", key, val))
+	return deform.IRNullAggFromNode[RawJSON](build.TypeFromArgs(db.Agg("JSON_OBJECT_AGG_STRICT", key, val)))
 }
 
 // JSONBObjectAgg writes JSONB_OBJECT_AGG(key, val).
@@ -97,17 +97,17 @@ func JSONBObjectAgg(key, val deform.Node) deform.NullAggExpr[RawJSON] {
 
 // JSONBObjectAggStrict writes JSONB_OBJECT_AGG_STRICT(key, val).
 func JSONBObjectAggStrict(key, val deform.Node) deform.NullAggExpr[RawJSON] {
-	return deform.IRNullAggFromNode[RawJSON](db.Agg("JSONB_OBJECT_AGG_STRICT", key, val))
+	return deform.IRNullAggFromNode[RawJSON](build.TypeFromArgs(db.Agg("JSONB_OBJECT_AGG_STRICT", key, val)))
 }
 
 // JSONArrayAgg writes PostgreSQL 17 SQL/JSON JSON_ARRAYAGG(expr).
 func JSONArrayAgg(expr deform.Node) deform.NullAggExpr[RawJSON] {
-	return deform.IRNullAggFromNode[RawJSON](db.Agg("JSON_ARRAYAGG", expr))
+	return deform.IRNullAggFromNode[RawJSON](build.TypeFromArgs(db.Agg("JSON_ARRAYAGG", expr)))
 }
 
 // JSONObjectAggSQL writes PostgreSQL 17 SQL/JSON JSON_OBJECTAGG(key VALUE val).
 func JSONObjectAggSQL(key, val deform.Node) deform.NullAggExpr[RawJSON] {
-	return deform.IRNullAggFromNode[RawJSON](db.Agg("JSON_OBJECTAGG", key, val))
+	return deform.IRNullAggFromNode[RawJSON](build.TypeFromArgs(db.Agg("JSON_OBJECTAGG", key, val)))
 }
 
 // RangeAgg writes RANGE_AGG(expr).
@@ -207,7 +207,7 @@ func PercentileCont(fraction deform.Expr[float64]) deform.NullAggExpr[float64] {
 
 // PercentileContArray writes PERCENTILE_CONT(fractions).
 func PercentileContArray(fractions deform.Expr[Array[float64]]) deform.NullAggExpr[Array[float64]] {
-	return deform.IRNullAggFromNode[Array[float64]](db.Agg("PERCENTILE_CONT", fractions))
+	return deform.IRNullAggFromNode[Array[float64]](build.TypeFromArgs(db.Agg("PERCENTILE_CONT", fractions)))
 }
 
 // PercentileDisc writes PERCENTILE_DISC(fraction).
@@ -217,7 +217,7 @@ func PercentileDisc[V any](fraction deform.Expr[float64]) deform.NullAggExpr[V] 
 
 // PercentileDiscArray writes PERCENTILE_DISC(fractions).
 func PercentileDiscArray[V any](fractions deform.Expr[Array[float64]]) deform.NullAggExpr[Array[V]] {
-	return deform.IRNullAggFromNode[Array[V]](db.Agg("PERCENTILE_DISC", fractions))
+	return deform.IRNullAggFromNode[Array[V]](build.TypeFromArgs(db.Agg("PERCENTILE_DISC", fractions)))
 }
 
 // RankWithin writes RANK(args...) for use with .WithinGroup(orders...).

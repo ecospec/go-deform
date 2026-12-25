@@ -225,7 +225,9 @@ func (h *hook) Before(ctx context.Context, info *deform.HookInfo) (context.Conte
 	case deform.OpSavepoint:
 		name = "DB SAVEPOINT"
 	default:
-		if info.Table != "" {
+		if info.Name != "" {
+			name = info.Name
+		} else if info.Table != "" {
 			name += " "
 			if info.Schema != "" {
 				name += info.Schema + "."

@@ -3,6 +3,7 @@ package ir
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 )
@@ -214,6 +215,14 @@ func TypeOf(t reflect.Type) *TypeRecord {
 			rec.Names = names
 			rec.Labels = labels
 		}
+	}
+	if rec.Names[0] == "" && t != nil && t.Kind() == reflect.Slice &&
+		t.PkgPath() == "github.com/ecospec/go-deform" && strings.HasPrefix(t.Name(), "Array[") {
+		pgName := ""
+		if elem := TypeOf(t.Elem()); elem != nil && elem.Names[0] != "" {
+			pgName = elem.Names[0] + "[]"
+		}
+		rec.Names = [3]string{pgName, "json", "TEXT"}
 	}
 	r, _ := types.LoadOrStore(t, rec)
 	return r.(*TypeRecord)

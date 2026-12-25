@@ -90,27 +90,35 @@ type RowWriter struct {
 	err  error
 }
 
+func (w *RowWriter) add(a ir.Assign) {
+	if a.Col == nil {
+		w.SetErr(&reason{"deform: column was not bound by NewTable or NewShape", ErrDefinition})
+		return
+	}
+	w.sets = append(w.sets, a)
+}
+
 // Set writes v into c.
 func (w *RowWriter) Set[GoValue_orSetExpr_orSetPtr any](c WritableCol[GoValue_orSetExpr_orSetPtr], v GoValue_orSetExpr_orSetPtr) {
-	w.sets = append(w.sets, setValue(c, v))
+	w.add(setValue(c, v))
 }
 
 // SetExpr writes an expression into c. An array, a JSON document and pg.CopyFrom hold values only: ErrShape.
 func (w *RowWriter) SetExpr[T any](c WritableCol[T], e Expr[T]) {
-	w.sets = append(w.sets, setExpr(c, e))
+	w.add(setExpr(c, e))
 }
 
 // SetNull writes NULL into c.
-func (w *RowWriter) SetNull(c NullableCol) { w.sets = append(w.sets, setNull(c)) }
+func (w *RowWriter) SetNull(c NullableCol) { w.add(setNull(c)) }
 
 // SetPtr writes *p into c, or NULL when p is nil.
 func (w *RowWriter) SetPtr[T any](c NullableTypedCol[T], p *T) {
-	w.sets = append(w.sets, setPtr(c, p))
+	w.add(setPtr(c, p))
 }
 
 // SetDefault writes DEFAULT into c. SQLite has no DEFAULT in VALUES, and a named row set, an array, a JSON document and
 // pg.CopyFrom take none on any database: ErrUnsupportedByDialect.
-func (w *RowWriter) SetDefault(c Column) { w.sets = append(w.sets, setDefault(c)) }
+func (w *RowWriter) SetDefault(c Column) { w.add(setDefault(c)) }
 
 // SetOrDefault writes *p into c, or DEFAULT when p is nil. Where SetDefault is refused, so is SetOrDefault, whatever
 // the values: a batch without nil must not pass a test that the next batch fails.
@@ -120,7 +128,7 @@ func (w *RowWriter) SetOrDefault[T any](c WritableCol[T], p *T) {
 		a = setValue(c, *p)
 	}
 	a.Maybe = true
-	w.sets = append(w.sets, a)
+	w.add(a)
 }
 
 // SetErr ends the statement with err before anything is sent.
@@ -487,6 +495,11 @@ func (q *MergeQuery) WhenNotMatchedBySourceAnd(c BoolExpr) *MergeWhenMatched {
 // AllowUnscoped writes nothing; it lets ts appear without their required condition.
 func (q *MergeQuery) AllowUnscoped(ts ...Source) *MergeQuery {
 	return &MergeQuery{allowUnscoped(q.s, ts)}
+}
+
+// Ext adds single-database clauses such as pg.ReturningAliases.
+func (q *MergeQuery) Ext(cs ...MergeClause) *MergeQuery {
+	return q.with(bridged(cs, MergeClause.IRMergeClause)...)
 }
 
 // Returning writes RETURNING with the expressions fn reads.
